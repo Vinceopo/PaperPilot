@@ -194,16 +194,19 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
         showComplianceResult={Boolean(scanFlow?.result)}
         onUpload={() => {
           requestLeaveWhileAnalyzing(() => {
-            // Leave results and analysis, and don't resume File details after the manuscript is gone.
+            navigation.navigate("Upload", { face: "mechanics" });
+          });
+        }}
+        onAnalyze={() => {
+          requestLeaveWhileAnalyzing(() => {
             if (scanFlow.step !== "idle" && scanFlow.step !== "fileSelected") {
-              handleBackToDashboard();
-              navigation.navigate("Upload", { fresh: true });
+              navigation.navigate("Upload", { face: "analyze" });
               return;
             }
             if (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlow.file))) {
               resetUploadWizard(1);
             }
-            navigation.navigate("Upload");
+            navigation.navigate("Upload", { face: "analyze" });
           });
         }}
         onManuscripts={() => requestLeaveWhileAnalyzing(() => navigation.navigate("Library"))}

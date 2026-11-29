@@ -4,7 +4,12 @@ import re
 from collections import Counter, defaultdict
 
 from app.documents import parse_alignment
-from app.gemini_client import enrich_compliance_issues
+
+try:
+    from app.gemini_client import enrich_compliance_issues
+except ImportError:  # machinelearning package uses enrichment.py instead
+    from app.enrichment import enrich_compliance_issues
+
 from app.mechanics_options import (
     BODY_CONTINUOUS,
     BODY_RESTART,
@@ -25,6 +30,7 @@ from app.mechanics_options import (
     page_number_only,
     page_position_parts,
     pagination_omits_all_numbers,
+    parse_alignment_page_overrides,
     rule_is_set,
     rule_unset,
     title_page_rule,
@@ -151,6 +157,170 @@ def _dominant_font_sample(unit: dict) -> tuple[str | None, float | None]:
     return shown_font, shown_size
 
 
+# Letters/digits (and simple hyphen/apostrophe compounds). Symbols-only tokens are skipped.
+_FONT_WORD_RE = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*", re.UNICODE)
+
+
+def _pieces_to_char_stream(pieces: list[dict]) -> list[tuple[str, dict | None]]:
+    stream: list[tuple[str, dict | None]] = []
+    for piece in pieces:
+        for ch in str(piece.get("text") or ""):
+            stream.append((ch, piece))
+    return stream
+
+
+def _align_font_stream_to_line(
+    line_text: str, piece_chars: list[tuple[str, dict | None]]
+) -> list[tuple[str, dict | None]]:
+    """Map run/span fonts onto the visual line.
+
+    Soft-wrap keeps spaces on the line text but often drops inter-word spaces from
+    run slices, so exact string equality fails. Align non-space characters in order.
+    When pieces come from a longer paragraph, locate this line's letter window first.
+    """
+    joined = "".join(ch for ch, _ in piece_chars)
+    if not line_text:
+        return piece_chars
+    if joined == line_text:
+        return piece_chars
+    idx = joined.find(line_text)
+    if idx >= 0:
+        return piece_chars[idx : idx + len(line_text)]
+
+    line_ns = [ch for ch in line_text if not ch.isspace()]
+    piece_ns = [(ch, piece) for ch, piece in piece_chars if not ch.isspace()]
+    nonspace: list[tuple[str, dict | None]]
+    if line_ns and piece_ns:
+        start = None
+        width = len(line_ns)
+        for index in range(0, len(piece_ns) - width + 1):
+            if [ch for ch, _ in piece_ns[index : index + width]] == line_ns:
+                start = index
+                break
+        if start is None and len(piece_ns) == width:
+            start = 0
+        if start is None:
+            # Ambiguous window — do not invent fonts for the wrong letters.
+            return [(ch, None) for ch in line_text]
+        nonspace = piece_ns[start : start + width]
+    else:
+        nonspace = []
+
+    stream: list[tuple[str, dict | None]] = []
+    cursor = 0
+    for ch in line_text:
+        if ch.isspace():
+            stream.append((ch, None))
+            continue
+        if cursor < len(nonspace):
+            stream.append((ch, nonspace[cursor][1]))
+            cursor += 1
+        else:
+            stream.append((ch, None))
+    return stream
+
+
+def _line_font_char_stream(unit: dict) -> list[tuple[str, dict | None]]:
+    """(char, piece) for this visual line only; piece holds font/size/color when known."""
+    line_text = str(unit.get("text") or "")
+    pieces = list(unit.get("spans") or []) or list(unit.get("line_runs") or [])
+    if not pieces:
+        pieces = list(unit.get("runs") or [])
+        if not pieces:
+            return [(ch, None) for ch in line_text]
+        stream = _pieces_to_char_stream(pieces)
+        return _align_font_stream_to_line(line_text, stream)
+    return _align_font_stream_to_line(line_text, _pieces_to_char_stream(pieces))
+
+
+def _iter_font_words(unit: dict) -> list[tuple[str, list[dict], int, int]]:
+    """Prose words on this line with pieces and [start, end) offsets in line text."""
+    stream = _line_font_char_stream(unit)
+    text = "".join(ch for ch, _ in stream)
+    if not text.strip():
+        return []
+    words: list[tuple[str, list[dict], int, int]] = []
+    for match in _FONT_WORD_RE.finditer(text):
+        word = match.group()
+        if not _is_prose_font_text(word):
+            continue
+        pieces: list[dict] = []
+        for index in range(match.start(), match.end()):
+            ch, piece = stream[index]
+            if piece is None:
+                continue
+            # Only letters/digits inside the token decide compliance (ignore punctuation glue).
+            if not ch.isalnum():
+                continue
+            pieces.append(piece)
+        words.append((word, pieces, match.start(), match.end()))
+    return words
+
+
+def _estimate_word_bbox(unit: dict, start: int, end: int) -> list[float] | None:
+    """Ink box for characters [start:end) — span box when tight, else proportional line slice."""
+    text = str(unit.get("text") or "")
+    if not text or end <= start or start < 0 or end > len(text):
+        return None
+    word = text[start:end]
+    line_bbox = unit.get("bbox")
+    best: list[float] | None = None
+    cursor = 0
+    for span in unit.get("spans") or unit.get("line_runs") or []:
+        span_text = str(span.get("text") or "")
+        span_box = span.get("bbox")
+        span_start = cursor
+        span_end = cursor + len(span_text)
+        cursor = span_end
+        if not span_box or len(span_box) < 4:
+            continue
+        if span_end <= start or span_start >= end:
+            continue
+        # Whole word lives in this span — use a proportional slice inside the span box.
+        overlap_start = max(start, span_start)
+        overlap_end = min(end, span_end)
+        local_n = max(1, len(span_text))
+        x0, y0, x1, y1 = (float(span_box[0]), float(span_box[1]), float(span_box[2]), float(span_box[3]))
+        left = x0 + (x1 - x0) * ((overlap_start - span_start) / local_n)
+        right = x0 + (x1 - x0) * ((overlap_end - span_start) / local_n)
+        box = [left, y0, right, y1]
+        if best is None:
+            best = box
+        else:
+            best = [
+                min(best[0], box[0]),
+                min(best[1], box[1]),
+                max(best[2], box[2]),
+                max(best[3], box[3]),
+            ]
+    if best is None and line_bbox and len(line_bbox) >= 4:
+        x0, y0, x1, y1 = (float(line_bbox[0]), float(line_bbox[1]), float(line_bbox[2]), float(line_bbox[3]))
+        n = max(1, len(text))
+        best = [
+            x0 + (x1 - x0) * (start / n),
+            y0,
+            x0 + (x1 - x0) * (end / n),
+            y1,
+        ]
+    if not best:
+        return None
+    pad = max(0.75, (best[2] - best[0]) * 0.04)
+    return [
+        round(best[0] - pad, 2),
+        round(best[1], 2),
+        round(best[2] + pad, 2),
+        round(best[3], 2),
+    ]
+
+
+def _font_family_ok(font: str | None, allowed_fonts: set[str]) -> bool:
+    """Unknown, inherited, and decorative fonts do not fail family checks."""
+    if not allowed_fonts or not font or font == "inherited" or _is_decorative_font(font):
+        return True
+    key = _font_key(font)
+    return any(allowed in key or key in allowed for allowed in allowed_fonts)
+
+
 class IssueCollector:
     def __init__(self) -> None:
         self.items: dict[str, dict] = {}
@@ -190,10 +360,28 @@ class IssueCollector:
         # Same violation once. Prefer paragraph_id when present (indentation).
         excerpt_key = " ".join(str(loc.get("excerpt") or "").split())[:80].lower()
         paragraph_id = loc.get("paragraph_id")
+        # Include expected/measured so bold + underline misses on the same caption
+        # both surface (same technique for table and figure caption styles).
+        expected_key = str(
+            loc.get("expected_value") or loc.get("expected") or ""
+        ).strip().lower()
+        measured_key = str(
+            loc.get("measured_value") or loc.get("measured") or ""
+        ).strip().lower()[:40]
+        # word_index keeps repeated same-text words on one line from collapsing.
+        word_index = loc.get("word_index")
         key = (
-            ("paragraph", paragraph_id, loc.get("section"))
+            ("paragraph", paragraph_id, loc.get("section"), expected_key, measured_key, word_index)
             if paragraph_id
-            else (loc.get("page"), loc.get("line"), loc.get("section"), excerpt_key)
+            else (
+                loc.get("page"),
+                loc.get("line"),
+                loc.get("section"),
+                excerpt_key,
+                expected_key,
+                measured_key,
+                word_index,
+            )
         )
         if key in item["_seen"]:
             return
@@ -225,8 +413,7 @@ class CategoryStats:
         self.checked = 0
         self.failed = 0
         # False until a check finds a rule for this category in the mechanics file.
-        # Blank/IGNORE rules still set applicable and pass eligible units (see _pass_all).
-        # Indentation IGNORE leaves applicable False and checked 0 (hidden from score).
+        # Blank / IGNORE / missing rules leave applicable False / checked 0 (not scored).
         self.applicable = False
         # Set by indentation when the PDF cannot be checked reliably.
         self.unreliable = False
@@ -239,7 +426,7 @@ class CategoryStats:
 
 
 def _pass_all(stats: CategoryStats, count: int) -> None:
-    """Blank / IGNORE / missing mechanics: count eligible units as all passed (no issues)."""
+    """Mark every eligible unit passed (used when a real rule requires all-pass, e.g. no page numbers)."""
     stats.applicable = True
     for _ in range(max(0, int(count))):
         stats.observe(True)
@@ -714,6 +901,31 @@ def _document_units(parsed: dict, rules: dict) -> list[dict]:
                         "_sort": (bbox[1] if len(bbox) > 1 else 0, bbox[0] if bbox else 0, 10_000 + image_index),
                     }
                 )
+            # Vector table borders / cell frames (from page.get_drawings).
+            drawing_offset = 20_000
+            for drawing_index, drawing in enumerate(page.get("drawings") or []):
+                bbox = drawing.get("bbox") or [0, 0, 0, 0]
+                page_items.append(
+                    {
+                        "page_index": page_index,
+                        "text": "",
+                        "spans": [],
+                        "bbox": bbox,
+                        "page_width": page.get("width_points"),
+                        "page_height": page.get("height_points"),
+                        "formatting": {},
+                        "style": None,
+                        "source": "figure",
+                        "alignment": None,
+                        "column": column,
+                        "has_drawing": True,
+                        "_sort": (
+                            bbox[1] if len(bbox) > 1 else 0,
+                            bbox[0] if bbox else 0,
+                            drawing_offset + drawing_index,
+                        ),
+                    }
+                )
             page_items.sort(key=lambda item: item["_sort"])
             for line_index, item in enumerate(page_items):
                 item["line_index"] = line_index
@@ -987,8 +1199,12 @@ PROSE_REFERENCE_RE = re.compile(
     r"^\s*(?:[Tt]able|[Ff]igure|TABLE|FIGURE)\s+\d+(?:\.\d+)*\s*(?:[:.\-\u2013]\s*)?(?=[a-z])"
 )
 # Narrative verbs after Table/Figure N (any casing) → body reference, not a caption.
+# Also covers compound refs: "Table 7 & 7.1 presents…", "Tables 7 and 8 show…".
 _CAPTION_NARRATIVE_VERB_RE = re.compile(
-    r"(?i)^\s*(?:table|figure|fig\.?)\s+\d+(?:\.\d+)*\s*[:.\-\u2013]?\s*"
+    r"(?i)^\s*(?:tables?|figures?|fig\.?)\s+"
+    r"\d+(?:\.\d+)*"
+    r"(?:\s*(?:&|and|/|,|;)\s*\d+(?:\.\d+)*)*"
+    r"\s*[:.\-\u2013]?\s*"
     r"(?:"
     r"presents?|shows?|illustrates?|depicts?|displays?|contains?|lists?|"
     r"summarizes?|provides?|describes?|indicates?|demonstrates?|reveals?|"
@@ -1033,13 +1249,21 @@ def _is_caption_prose_reference(text: str) -> bool:
     if PROSE_REFERENCE_RE.match(raw) and len(words) >= 6:
         return True
     return False
-
-
 IN_TEXT_NUMERIC_RE = re.compile(r"\[(?:\d+)(?:\s*[-,]\s*\d+)*\]")
 IN_TEXT_APA_RE = re.compile(
     r"\([A-Z][A-Za-z'’-]+(?:\s+(?:et al\.|&\s+[A-Z][A-Za-z'’-]+))?,?\s+\d{4}[a-z]?(?:,\s*p+\.\s*\d+)?\)"
 )
-IN_TEXT_MLA_RE = re.compile(r"\([A-Z][A-Za-z'’-]+(?:\s+and\s+[A-Z][A-Za-z'’-]+)?\s+\d{1,3}\)")
+# Title-Case author surnames only (not tech labels like "Gen 2" / ALL-CAPS codes).
+# Short 3-letter surnames (Lee) still match when the page token has 2+ digits.
+IN_TEXT_MLA_RE = re.compile(
+    r"\("
+    r"(?:"
+    r"[A-Z][a-z]{3,}(?:\s+and\s+[A-Z][a-z]{3,})?\s+\d{1,3}"
+    r"|"
+    r"[A-Z][a-z]{2}\s+\d{2,3}"
+    r")"
+    r"\)"
+)
 REFERENCE_HEADER_RE = re.compile(
     r"^(?:list\s+of\s+)?(?:references|bibliography|works cited|literature cited)\b",
     re.I,
@@ -1089,25 +1313,14 @@ def _is_toc_entry_line(text: str) -> bool:
     value = (text or "").strip()
     if not value or value.endswith("."):
         return False
-    # "Chapter I" / "CHAPTER 1" / "APPENDIX A" alone are section openers, not TOC rows.
-    # TOC rows have dotted leaders and/or an arabic folio after a longer title.
-    # The chapter number itself is not a page folio ("CHAPTER 1" must stay H1).
+    # "Chapter I" / "CHAPTER 2" / "APPENDIX A" alone are section openers, not TOC rows.
+    # Arabic chapter numbers look like trailing folios, so require dotted leaders for
+    # any chapter/prelim/back-matter label before treating the line as a TOC entry.
     section_label = bool(
         CHAPTER_RE.match(value) or BACK_MATTER_RE.match(value) or PRELIM_HEADING_RE.match(value)
     )
     has_leaders = bool(re.search(r"\.{2,}|…", value))
-    folio_probe = value
-    if CHAPTER_RE.match(value):
-        folio_probe = re.sub(
-            r"^(?:chapter|ch\.?)\s+(?:\d+|[ivxlcdm]+)\b\s*",
-            "",
-            value,
-            flags=re.I,
-        ).strip()
-        if not folio_probe and not has_leaders:
-            return False
-    has_arabic_folio = bool(folio_probe and re.search(r"\s\d{1,4}\s*$", folio_probe))
-    if section_label and not has_leaders and not has_arabic_folio:
+    if section_label and not has_leaders:
         return False
     if TOC_LINE_RE.match(value):
         return True
@@ -1789,182 +2002,6 @@ def _mostly_black(unit: dict) -> bool | None:
     return colored <= 0.5 * total
 
 
-_FONT_PIN_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9''\-]{1,47}")
-
-
-def _font_pin_excerpt(text: str) -> str:
-    """Stable highlight needle from measured text. Never a single character."""
-    collapsed = " ".join(str(text or "").split())
-    if len(collapsed) < 2:
-        return ""
-    # Prefer the full measured span/run when it fits a rematch needle
-    # (keeps "CHAPTER 1 INTRODUCTION" intact instead of truncating to "CHAPTER").
-    if len(collapsed) <= 48:
-        return collapsed
-    words = collapsed.split()
-    head: list[str] = []
-    for word in words:
-        trial = " ".join(head + [word])
-        if len(trial) > 48:
-            break
-        head.append(word)
-        if len(head) >= 4:
-            break
-    pin = " ".join(head) if head else collapsed[:48]
-    return pin if len(pin) >= 2 else ""
-
-
-def _font_pieces(unit: dict) -> list[dict]:
-    """Measured ink pieces for this line (PDF spans preferred, else DOCX runs)."""
-    pieces: list[dict] = []
-    for span in unit.get("spans") or []:
-        text = str(span.get("text") or "")
-        if not text.strip() or not _is_prose_font_text(text):
-            continue
-        font = span.get("font")
-        if font and _is_decorative_font(font):
-            continue
-        size = span.get("size")
-        bbox = span.get("bbox") if len(span.get("bbox") or []) >= 4 else None
-        pieces.append(
-            {
-                "text": text,
-                "font": str(font) if font else None,
-                "size": float(size) if size is not None else None,
-                "color": span.get("color"),
-                "bbox": list(bbox[:4]) if bbox else None,
-            }
-        )
-    if pieces:
-        return pieces
-    runs = unit.get("line_runs")
-    if not runs:
-        runs = unit.get("runs") or []
-    for run in runs:
-        text = str(run.get("text") or "")
-        if not text.strip() or not _is_prose_font_text(text):
-            continue
-        font = run.get("font")
-        if font and _is_decorative_font(font):
-            continue
-        size = run.get("size")
-        pieces.append(
-            {
-                "text": text,
-                "font": str(font) if font else None,
-                "size": float(size) if size is not None else None,
-                "color": run.get("color"),
-                "bbox": None,
-            }
-        )
-    return pieces
-
-
-def _word_occurrence_index(line_text: str, excerpt: str, piece_text: str | None = None) -> int | None:
-    """0-based index of this excerpt among equal tokens on the line (for rematch)."""
-    needle = " ".join(str(excerpt or "").split()).lower()
-    if len(needle) < 2:
-        return None
-    tokens = [token.lower() for token in _FONT_PIN_TOKEN_RE.findall(str(line_text or ""))]
-    if not tokens:
-        return None
-    piece = " ".join(str(piece_text or "").split()).lower()
-    if piece:
-        piece_tokens = [token.lower() for token in _FONT_PIN_TOKEN_RE.findall(piece)]
-        if needle in piece_tokens:
-            piece_start = str(line_text or "").lower().find(piece)
-            if piece_start >= 0:
-                before = str(line_text or "")[:piece_start]
-                prior = sum(
-                    1
-                    for token in _FONT_PIN_TOKEN_RE.findall(before)
-                    if token.lower() == needle
-                )
-                return prior
-    matches = [index for index, token in enumerate(tokens) if token == needle]
-    return matches[0] if matches else None
-
-
-def _pick_failing_font_piece(
-    unit: dict,
-    *,
-    want_family: bool = False,
-    want_size: bool = False,
-    want_color: bool = False,
-    allowed_fonts: set[str] | None = None,
-    expected_size: float | None = None,
-    listed_sizes: set[float] | None = None,
-    role: str = "body",
-    role_sizes: bool = False,
-) -> dict | None:
-    """First measured piece that fails the requested font dimension(s)."""
-    allowed = allowed_fonts or set()
-    listed = listed_sizes or set()
-    for piece in _font_pieces(unit):
-        family_bad = False
-        if want_family and allowed and piece.get("font"):
-            key = _font_key(piece["font"])
-            family_bad = not any(allowed_key in key or key in allowed_key for allowed_key in allowed)
-        size_bad = False
-        size = piece.get("size")
-        if want_size:
-            if expected_size is not None:
-                size_bad = not _size_matches(size, expected_size)
-            elif listed and size is not None and not role_sizes and role == "body":
-                size_bad = not any(abs(size - allowed_size) <= SIZE_TOLERANCE for allowed_size in listed)
-        color_bad = False
-        if want_color:
-            channels = _color_channels(piece.get("color"))
-            color_bad = bool(channels and max(channels) > 0x50)
-        if family_bad or size_bad or color_bad:
-            return piece
-    return None
-
-
-def _font_issue_location(
-    unit: dict,
-    *,
-    piece: dict | None = None,
-    measured=None,
-    expected=None,
-) -> dict:
-    """Location pinned to the failing span/run when possible (any uploaded file)."""
-    loc = _unit_location(unit, "Fonts", measured=measured, expected=expected)
-    unit_text = str(unit.get("text") or "")
-    piece_text = str((piece or {}).get("text") or "") if piece else ""
-    # Prefer readable unit text when a run slice lost interstitial spaces.
-    if (
-        piece_text
-        and unit_text
-        and " " in unit_text
-        and " " not in piece_text.strip()
-        and re.sub(r"\s+", "", piece_text) == re.sub(r"\s+", "", unit_text)
-    ):
-        source_text = unit_text
-    else:
-        source_text = piece_text or unit_text
-    excerpt = _font_pin_excerpt(source_text or "")
-    if not excerpt:
-        excerpt = " ".join(unit_text.split())[:100]
-    if excerpt:
-        loc["excerpt"] = excerpt
-    piece_bbox = (piece or {}).get("bbox") if piece else None
-    if piece_bbox and len(piece_bbox) >= 4:
-        loc["bbox"] = list(piece_bbox[:4])
-        loc["page_index"] = unit.get("page_index")
-        loc["line_index"] = unit.get("line_index")
-        loc["highlight_from"] = "stored_bbox"
-    elif excerpt and 2 <= len(excerpt) <= 48:
-        loc["highlight_from"] = "word_excerpt" if " " not in excerpt else "excerpt"
-        if " " not in excerpt:
-            word_index = _word_occurrence_index(unit_text, excerpt, piece_text)
-            if word_index is not None:
-                loc["word_index"] = word_index
-    else:
-        loc["highlight_from"] = "line"
-    return loc
-
-
 def _check_fonts(units: list[dict], rules: dict, stats: CategoryStats, collector: IssueCollector) -> None:
     font_rule = rules.get("font") or {}
     allowed_fonts = {_font_key(font) for font in font_rule.get("families", [])}
@@ -1989,170 +2026,155 @@ def _check_fonts(units: list[dict], rules: dict, stats: CategoryStats, collector
         re.search(r"black|automatic", color_rule, re.I)
     )
     if not allowed_fonts and not listed_sizes and not role_sizes and not want_black:
-        # Blank / IGNORE font rules: still count prose font units as passed.
-        n = 0
-        for unit in units:
-            role = unit.get("role") or "body"
-            text = (unit.get("text") or "").strip()
-            if not text or not _is_prose_font_text(text) or role in {"empty", "pagination", "figure", "toc"}:
-                continue
-            shown_font, sample_size = _dominant_font_sample(unit)
-            if not shown_font and sample_size is None and not _line_font_samples(unit):
-                continue
-            n += 1
-        _pass_all(stats, n)
+        # Blank / IGNORE font rules: not scored (0 units, leave applicable False).
         return
     stats.applicable = True
     required_families = ", ".join(font_rule.get("families") or [])
+    color_roles = {"body", "caption"}
     for unit in units:
         role = unit.get("role") or "body"
         text = (unit.get("text") or "").strip()
         # Blank / spacing gaps and non-prose lines have nothing meaningful to measure.
-        if not text or not _is_prose_font_text(text) or role in {"empty", "pagination", "figure", "toc"}:
+        if not text or not _is_prose_font_text(text) or role in {
+            "empty",
+            "pagination",
+            "figure",
+            "toc",
+            "heading_uncertain",
+        }:
             continue
-        # Table cells still get family checks; size rules apply only to roles with sizes.
-        shown_font, sample_size = _dominant_font_sample(unit)
-        if not shown_font and sample_size is None and not _line_font_samples(unit):
+        words = _iter_font_words(unit)
+        if not words:
             continue
-        shown_size = unit.get("dominant_size")
-        if shown_size is None:
-            shown_size = sample_size
-        family_ok = True
-        if allowed_fonts and shown_font and not any(
-            allowed in _font_key(shown_font) or _font_key(shown_font) in allowed for allowed in allowed_fonts
-        ):
-            family_ok = False
         # No size rule for a role → automatically OK (nothing to follow).
         # sizes_points is a body-only fallback and must never invent heading sizes.
         expected_size = _expected_size_for_role(role, font_rule)
         # Heading N (or heading_other) with no headingN_size → pass; do not use H2/H3 bag sizes.
-        if role == "heading_other" or (_is_heading_role(role) and expected_size is None):
-            size_ok = True
-        elif expected_size is not None:
-            size_ok = _size_matches(shown_size, expected_size)
-        elif (
-            listed_sizes
-            and shown_size is not None
-            and not role_sizes
-            and role == "body"
-        ):
-            size_ok = any(abs(shown_size - allowed) <= SIZE_TOLERANCE for allowed in listed_sizes)
-        else:
-            size_ok = True
-        if shown_font is None and shown_size is None:
-            continue
-        # Family unknown (inherited) with a measured size: still score size only.
-        if shown_font is None:
-            family_ok = True
-        color_ok = True
-        if want_black and (role in {"body", "caption"} or _is_heading_role(role)):
-            color_ok = _mostly_black(unit) is not False
-        # Prefer concrete span/run evidence over the line dominant sample so mixed
-        # lines (one wrong word in an otherwise compliant paragraph) still pin exactly.
-        size_piece = None
-        if not (
-            role == "heading_other"
-            or (_is_heading_role(role) and expected_size is None)
-        ):
-            size_piece = _pick_failing_font_piece(
-                unit,
-                want_size=True,
-                expected_size=expected_size,
-                listed_sizes=listed_sizes,
-                role=role,
-                role_sizes=role_sizes,
-            )
-        family_piece = (
-            _pick_failing_font_piece(unit, want_family=True, allowed_fonts=allowed_fonts)
-            if allowed_fonts
-            else None
+        heading_size_exempt = role in {"heading_other", "heading_uncertain"} or (
+            _is_heading_role(role) and expected_size is None
         )
-        color_piece = _pick_failing_font_piece(unit, want_color=True) if want_black else None
-        if size_piece is not None:
-            size_ok = False
-            if size_piece.get("size") is not None:
-                shown_size = size_piece["size"]
-        if family_piece is not None:
-            family_ok = False
-            if family_piece.get("font"):
-                shown_font = family_piece["font"]
-        if color_piece is not None:
-            color_ok = False
-        stats.observe(family_ok and size_ok and color_ok)
-        if not color_ok:
-            piece = color_piece
-            loc = _font_issue_location(unit, piece=piece)
-            pin = loc.get("excerpt") or "this text"
-            collector.add(
-                "font_color",
-                "minor",
-                "Font color differs",
-                "Text is not in the font color required by the uploaded format mechanics.",
-                (
-                    f"In “{pin}”, the text is printed in a color other than black; "
-                    f"the format requires {font_rule.get('color')}."
-                ),
-                f"Select “{pin}” and set the font color to Automatic/Black.",
-                loc,
-            )
-        if not family_ok:
-            piece = family_piece
-            measured_font = (piece or {}).get("font") or shown_font
-            loc = _font_issue_location(unit, piece=piece, measured=measured_font)
-            pin = loc.get("excerpt") or "this text"
-            detected = _font_display_name(measured_font)
-            collector.add(
-                "font_family",
-                "critical",
-                "Font family differs",
-                "Text uses a font family not listed by the uploaded format mechanics.",
-                (
-                    f"In “{pin}”, the detected font is {detected}, but the uploaded format mechanics "
-                    f"require {required_families} for the manuscript text."
-                ),
-                f"Select “{pin}” and apply the format-mechanics font family.",
-                loc,
-            )
-        if not size_ok and shown_size is not None:
-            role_label = (
-                _heading_label(role)
-                if _is_heading_role(role)
-                else {"caption": "caption", "body": "body text", "title_page": "title page text"}.get(role, "text")
-            )
-            # Never print raw list brackets (e.g. "[11.0]") - only a scalar or "a or b".
-            expected_text = _format_expected_pt(
-                expected_size if expected_size is not None else sorted(listed_sizes)
-            )
-            if not expected_text:
-                # Unset / unprintable expected size → no issue (check already passed above
-                # when expected_size is None for headings).
+        check_color = want_black and (role in color_roles or _is_heading_role(role))
+        for word_index, (word, pieces, word_start, word_end) in enumerate(words):
+            fonts: list[str] = []
+            sizes: list[float] = []
+            color_ok = True
+            for piece in pieces:
+                font = piece.get("font")
+                if font and not _is_decorative_font(font):
+                    fonts.append(str(font))
+                size = piece.get("size")
+                if size is not None:
+                    sizes.append(float(size))
+                if check_color:
+                    channels = _color_channels(piece.get("color"))
+                    if channels and max(channels) > 0x50:
+                        color_ok = False
+            if not fonts and not sizes and not (check_color and pieces):
+                # Nothing measurable on this word (inherited / empty runs).
                 continue
-            piece = size_piece
-            measured_size = (piece or {}).get("size")
-            if measured_size is None:
-                measured_size = shown_size
-            loc = _font_issue_location(
-                unit,
-                piece=piece,
-                measured=measured_size,
-                expected=expected_text,
-            )
-            pin = loc.get("excerpt") or "this text"
-            # Separate issue types per role so Heading 1/2/body findings are not merged
-            # into one card that reuses the first page's explanation.
-            size_issue_type = f"font_size_{role}" if role and role != "body" else "font_size"
-            collector.add(
-                size_issue_type,
-                "critical",
-                f"{role_label} font size differs",
-                f"This {role_label} does not use the point size required by the uploaded format.",
-                (
-                    f"In “{pin}”, the measured font size is {float(measured_size):g} pt, but the "
-                    f"uploaded format mechanics require {expected_text} pt for the {role_label}."
-                ),
-                f"Select “{pin}” and set the font size to {expected_text} pt.",
-                loc,
-            )
+
+            # Any non-compliant letter/run inside the word fails the whole word.
+            offending_font = next((font for font in fonts if not _font_family_ok(font, allowed_fonts)), None)
+            family_ok = offending_font is None
+            # Family unknown (inherited) with a measured size: still score size only.
+            if not fonts:
+                family_ok = True
+
+            size_ok = True
+            offending_size: float | None = None
+            if heading_size_exempt:
+                size_ok = True
+            elif expected_size is not None:
+                for shown_size in sizes:
+                    if not _size_matches(shown_size, expected_size):
+                        size_ok = False
+                        offending_size = shown_size
+                        break
+            elif listed_sizes and sizes and not role_sizes and role == "body":
+                for shown_size in sizes:
+                    if not any(abs(shown_size - allowed) <= SIZE_TOLERANCE for allowed in listed_sizes):
+                        size_ok = False
+                        offending_size = shown_size
+                        break
+
+            stats.observe(family_ok and size_ok and color_ok)
+            if family_ok and size_ok and color_ok:
+                continue
+
+            pin = " ".join(str(word or "").split())[:100]
+            # Never emit a 1-character excerpt — rematchers skip it and paint the wrong token.
+            if len(pin) < 2:
+                continue
+
+            loc = _unit_location(unit, "Fonts")
+            # Point at the word so a single wrong letter still surfaces clearly.
+            loc["excerpt"] = pin
+            loc["word_index"] = word_index
+            word_box = _estimate_word_bbox(unit, word_start, word_end)
+            if word_box:
+                loc["bbox"] = word_box
+                loc["highlight_from"] = "stored_bbox"
+            else:
+                # Drop full-line bbox so the preview can locate by excerpt word only.
+                loc.pop("bbox", None)
+                loc["highlight_from"] = "word_excerpt"
+            if not color_ok:
+                collector.add(
+                    "font_color",
+                    "minor",
+                    "Font color differs",
+                    "Text is not in the font color required by the uploaded format mechanics.",
+                    (
+                        f"In “{pin}”, the text is printed in a color other than black; "
+                        f"the format requires {font_rule.get('color')}."
+                    ),
+                    f"Select “{pin}” and set the font color to Automatic/Black.",
+                    loc,
+                )
+            if not family_ok:
+                detected = _font_display_name(offending_font)
+                collector.add(
+                    "font_family",
+                    "critical",
+                    "Font family differs",
+                    "Text uses a font family not listed by the uploaded format mechanics.",
+                    (
+                        f"In “{pin}”, the detected font is {detected}, but the uploaded "
+                        f"format mechanics require {required_families} for the manuscript text."
+                    ),
+                    f"Select “{pin}” and apply the format-mechanics font family.",
+                    loc,
+                )
+            if not size_ok and offending_size is not None:
+                role_label = (
+                    _heading_label(role)
+                    if _is_heading_role(role)
+                    else {"caption": "caption", "body": "body text", "title_page": "title page text"}.get(
+                        role, "text"
+                    )
+                )
+                # Never print raw list brackets (e.g. "[11.0]") - only a scalar or "a or b".
+                expected_text = _format_expected_pt(
+                    expected_size if expected_size is not None else sorted(listed_sizes)
+                )
+                if not expected_text:
+                    # Unset / unprintable expected size → no size issue.
+                    continue
+                # Separate issue types per role so Heading 1/2/body findings are not merged
+                # into one card that reuses the first page's explanation.
+                size_issue_type = f"font_size_{role}" if role and role != "body" else "font_size"
+                collector.add(
+                    size_issue_type,
+                    "critical",
+                    f"{role_label} font size differs",
+                    f"This {role_label} does not use the point size required by the uploaded format.",
+                    (
+                        f"In “{pin}”, the measured font size is {offending_size:g} pt, but "
+                        f"the uploaded format mechanics require {expected_text} pt for the {role_label}."
+                    ),
+                    f"Select “{pin}” and set the font size to {expected_text} pt.",
+                    loc,
+                )
 
 
 def _expected_paper(rules: dict) -> tuple[float, float] | None:
@@ -2369,10 +2391,7 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
         # A binding gutter is added to the inside (left) margin.
         expected_margins["left"] = round(expected_margins["left"] + gutter, 3)
     if not expected and not expected_margins:
-        # Blank / IGNORE margins: one passed unit per page side (top/bottom/left/right).
-        is_pdf = (parsed.get("metadata") or {}).get("format") == "pdf"
-        sources = _page_sources(parsed) if is_pdf else _docx_page_sources(parsed, units)
-        _pass_all(stats, len(sources) * 4)
+        # Blank / IGNORE margins: not scored (0 units, leave applicable False).
         return
     stats.applicable = True
 
@@ -2505,14 +2524,57 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
     Multi-column rows get table_row when cell gaps are wide. Wrapped text in the
     left (or middle) column often has no gap on its own line, so it stayed body
     and falsely failed spacing/indent checks. Grow the table region by repeatedly
-    absorbing nearby narrow column-aligned lines.
+    absorbing nearby narrow column-aligned lines. Vector cell frames
+    (``has_drawing``) also seed table membership.
     """
     by_page: dict[int, list[dict]] = defaultdict(list)
     for unit in units:
         by_page[int(unit.get("page_index") or 0)].append(unit)
     for page_units in by_page.values():
+        drawings = [
+            unit
+            for unit in page_units
+            if unit.get("has_drawing") and _has_box(unit) and not (unit.get("text") or "").strip()
+        ]
+        page_w = float((page_units[0].get("page_width") if page_units else 612.0) or 612.0)
+        page_h = float((page_units[0].get("page_height") if page_units else 792.0) or 792.0)
+        page_area = max(1.0, page_w * page_h)
+        for drawing in drawings:
+            db = drawing["bbox"]
+            draw_w = float(db[2]) - float(db[0])
+            draw_h = float(db[3]) - float(db[1])
+            draw_area = max(0.0, draw_w * draw_h)
+            if draw_area >= 0.55 * page_area or draw_w >= 0.92 * page_w:
+                continue
+            pad = 6.0
+            region = [db[0] - pad, db[1] - pad, db[2] + pad, db[3] + pad]
+            inside = []
+            for unit in page_units:
+                if not _has_box(unit) or not (unit.get("text") or "").strip():
+                    continue
+                if unit.get("source") == "table" or unit.get("table_row"):
+                    continue
+                box = unit["bbox"]
+                if box[0] >= region[0] and box[2] <= region[2] and box[1] >= region[1] and box[3] <= region[3]:
+                    inside.append(unit)
+            if len(inside) >= 2 or (
+                len(inside) == 1 and draw_area < 0.35 * page_area and draw_w < 0.7 * page_w
+            ):
+                for unit in inside:
+                    unit["source"] = "table"
+                    unit["table_row"] = True
+
         if not any(unit.get("table_row") or unit.get("source") == "table" for unit in page_units):
-            continue
+            # Still allow tab/grid seeds below when nothing else marked the page.
+            for unit in page_units:
+                if unit.get("source") == "table" or unit.get("table_row"):
+                    continue
+                text = unit.get("text") or ""
+                if "\t" in text or text.count("  ") >= 3:
+                    unit["source"] = "table"
+                    unit["table_row"] = True
+            if not any(unit.get("table_row") or unit.get("source") == "table" for unit in page_units):
+                continue
         # Grow until nearby wrapped cell lines are absorbed.
         for _ in range(8):
             anchors = [
@@ -2523,6 +2585,8 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
             if not anchors:
                 break
             lefts = sorted({round(float(unit["bbox"][0]) / 4.0) * 4.0 for unit in anchors})
+            band_top = min(float(unit["bbox"][1]) for unit in anchors) - 8.0
+            band_bottom = max(float(unit["bbox"][3]) for unit in anchors) + 8.0
             changed = False
             for unit in page_units:
                 if unit.get("source") == "table" or unit.get("table_row"):
@@ -2530,20 +2594,19 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
                 if (unit.get("role") or "body") != "body" or not _has_box(unit):
                     continue
                 bbox = unit["bbox"]
-                page_w = float(unit.get("page_width") or 612.0)
+                page_w_unit = float(unit.get("page_width") or 612.0)
                 width = float(bbox[2]) - float(bbox[0])
                 # Near-full-page prose between tables stays body; wide cells can still join.
-                if width >= 0.85 * page_w:
+                if width >= 0.85 * page_w_unit:
                     continue
                 left = float(bbox[0])
                 if not any(abs(left - edge) <= 10.0 for edge in lefts):
                     continue
-                # Within ~one line of an existing table cell vertically.
-                near = any(
-                    bbox[1] <= anchor["bbox"][3] + 40.0 and bbox[3] >= anchor["bbox"][1] - 40.0
-                    for anchor in anchors
-                )
-                if not near:
+                # Stay inside the seeded vertical band (+ one-line pad for wraps).
+                # Do not absorb "near" body below the table — that cascade marked
+                # real paragraphs after tables/figures as cells (false negatives).
+                wrap_pad = 14.0
+                if bbox[3] < band_top - wrap_pad or bbox[1] > band_bottom + wrap_pad:
                     continue
                 unit["source"] = "table"
                 unit["table_row"] = True
@@ -2657,7 +2720,7 @@ def _prose_paragraphs(units: list[dict]) -> list[list[dict]]:
 
 
 # Word multiples the checker compares against. PDF gap math often lands a little
-# off these (1.5 is commonly measured as about 1.64).
+# off these (1.5 is commonly measured as about 1.64, and sometimes ~1.88).
 _SPACING_STANDARDS = (1.0, 1.15, 1.5, 2.0, 2.5, 3.0)
 
 
@@ -2703,13 +2766,16 @@ def _allowed_line_spacings(rules: dict) -> list[float]:
     return values
 
 
-def _pdf_spacing_multiple(unit: dict, below: dict) -> float | None:
+def _pdf_spacing_multiple(unit: dict, below: dict, *, allow_large: bool = False) -> float | None:
     """Estimate a Word-style line-spacing multiple from consecutive PDF line boxes.
 
     Uses font×1.15 (CSS/Word-like single) as the primary divisor. When an
     under-reported face size would inflate the multiple, also consider the ink
     box height and a plain font-size divisor, then keep the reading closest to a
     standard multiple.
+
+    When ``allow_large`` is set, oversized gaps (after tables/figures or blank
+    bands) still return a multiple so they can be flagged instead of skipped.
     """
     if not (_has_box(unit) and _has_box(below)):
         return None
@@ -2724,16 +2790,34 @@ def _pdf_spacing_multiple(unit: dict, below: dict) -> float | None:
     ]
     if box_h >= 6.0:
         candidates.append(gap / max(box_h, font * 0.85))
+    upper = 12.0 if allow_large else 3.2
     scored: list[tuple[float, float]] = []
     for ratio in candidates:
-        if not (0.6 <= ratio <= 3.2):
+        if not (0.6 <= ratio <= upper):
             continue
         nearest = min(_SPACING_STANDARDS, key=lambda standard: abs(ratio - standard))
         scored.append((abs(ratio - nearest), ratio))
     if not scored:
         return None
     scored.sort(key=lambda item: (item[0], item[1]))
-    return round(scored[0][1], 2)
+    return round(min(scored[0][1], 9.0), 2)
+
+
+def _spacing_pair_skippable(unit: dict, below: dict) -> bool:
+    """True when a consecutive pair should not count as body line spacing."""
+    if (unit.get("page_index") != below.get("page_index")):
+        return True
+    # Internal table-grid pairs are not manuscript line spacing.
+    if (unit.get("table_row") or unit.get("source") == "table") and (
+        below.get("table_row") or below.get("source") == "table"
+    ):
+        return True
+    # Pure drawings / empty figure boxes have no typographic leading.
+    if unit.get("has_drawing") and not (unit.get("text") or "").strip():
+        return True
+    if below.get("has_drawing") and not (below.get("text") or "").strip():
+        return True
+    return False
 
 
 def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collector: IssueCollector) -> None:
@@ -2743,30 +2827,49 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
         return
     stats.applicable = True
     primary = allowed[0]
-    for paragraph in _prose_paragraphs(units):
-        # DOCX (and any unit with explicit paragraph formatting): score once per
-        # paragraph. Single-line body after tables/figures is still one unit, so
-        # pair-wise PDF gap math would skip it entirely.
-        formatted_unit = next(
-            (
-                unit
-                for unit in paragraph
-                if (unit.get("formatting") or {}).get("line_spacing") is not None
-            ),
-            None,
-        )
-        if formatted_unit is not None:
-            measured = float((formatted_unit.get("formatting") or {})["line_spacing"])
+
+    # DOCX / formatted units: every visual line that carries an explicit spacing
+    # value — including blank lines that create large gaps on the page.
+    formatted_units = [
+        unit
+        for unit in units
+        if (unit.get("formatting") or {}).get("line_spacing") is not None
+        and (unit.get("source") or "body") not in {"header", "footer"}
+        and (unit.get("role") or "body") != "pagination"
+        and not (unit.get("table_row") or unit.get("source") == "table")
+    ]
+    if formatted_units:
+        for unit in formatted_units:
+            measured = float((unit.get("formatting") or {})["line_spacing"])
             if any(_spacing_matches(measured, value) for value in allowed):
                 stats.observe(True)
             else:
-                _observe_spacing(formatted_unit, measured, primary, stats, collector)
+                _observe_spacing(unit, measured, primary, stats, collector)
+        return
+
+    # PDF: every consecutive text line on each page (including lines under
+    # tables/figures). Oversized gaps are flagged, not silently skipped.
+    by_page: dict[int, list[dict]] = defaultdict(list)
+    for unit in units:
+        if (unit.get("source") or "body") in {"header", "footer"}:
             continue
-        # PDF: measure consecutive visual lines (last line has no gap below).
-        for unit, below in zip(paragraph, paragraph[1:]):
-            actual = None
-            if _has_box(unit) and _has_box(below) and below["page_index"] == unit["page_index"]:
-                actual = _pdf_spacing_multiple(unit, below)
+        if (unit.get("role") or "body") == "pagination":
+            continue
+        text = (unit.get("text") or "").strip()
+        if not text or not _has_box(unit):
+            continue
+        by_page[int(unit.get("page_index") or 0)].append(unit)
+    for page_units in by_page.values():
+        page_units.sort(
+            key=lambda item: (
+                float((item.get("bbox") or [0, 0])[1]),
+                int(item.get("line_index") or 0),
+            )
+        )
+        for unit, below in zip(page_units, page_units[1:]):
+            if _spacing_pair_skippable(unit, below):
+                continue
+            actual = _pdf_spacing_multiple(unit, below, allow_large=True)
             if actual is None:
                 continue
             measured = float(actual)
@@ -2981,7 +3084,12 @@ def _check_indentation(units: list[dict], rules: dict, stats: CategoryStats, col
     DOCX manuscript plumbing is left unchanged for non-PDF units. Shared helpers
     ``_starts_paragraph`` / ``_prose_paragraphs`` / ``_pdf_text_columns`` are not used.
     """
-    from app.indent_check import check_pdf_indentation, resolve_indent_rule, _is_pdf_units
+    from app.indent_check import (
+        check_pdf_indentation,
+        resolve_indent_rule,
+        _is_pdf_units,
+        _reference_section_line_ids,
+    )
 
     rule = resolve_indent_rule(rules)
     # IGNORE / missing / unclear: 0 units, 0 issues, leave applicable False.
@@ -2997,11 +3105,15 @@ def _check_indentation(units: list[dict], rules: dict, stats: CategoryStats, col
     stats.applicable = True
     body_left = _docx_body_left_indent(units)
     glossary_section = _definition_of_terms_line_keys(units)
+    reference_ids = _reference_section_line_ids(units)
     for paragraph in _prose_paragraphs(units):
         if not _is_indent_eligible_paragraph(paragraph):
             continue
         unit = paragraph[0]
         if (unit.get("page_index"), unit.get("line_index")) in glossary_section:
+            continue
+        # References / Bibliography entries are not body paragraphs.
+        if any(id(line) in reference_ids for line in paragraph):
             continue
         actual = _measured_indent(unit, body_left)
         if actual is None:
@@ -3024,30 +3136,15 @@ def _check_indentation(units: list[dict], rules: dict, stats: CategoryStats, col
 
 def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, collector: IssueCollector) -> None:
     raw = rules.get("alignment")
-    if rule_unset(raw):
-        # Blank / IGNORE: count long body lines as passed (same eligibility as a real rule).
-        n = 0
-        for paragraph in _prose_paragraphs(units):
-            lines = paragraph[:-1] if len(paragraph) > 1 else paragraph
-            for unit in lines:
-                if not _is_body_line(unit) or not _is_alignment_eligible_line(unit, paragraph):
-                    continue
-                n += 1
-        _pass_all(stats, n)
+    page_overrides = parse_alignment_page_overrides(rules.get("alignment_page_overrides"))
+    if rule_unset(raw) and not page_overrides:
+        # Blank / IGNORE / missing alignment: not scored (0 units, leave applicable False).
         return
     # Accept synonyms ("Justified", "flush left", …); exact tokens alone missed legacy rules.
-    expected = parse_alignment(raw)
-    if expected not in {"left", "right", "center", "justify"}:
-        n = 0
-        for paragraph in _prose_paragraphs(units):
-            lines = paragraph[:-1] if len(paragraph) > 1 else paragraph
-            for unit in lines:
-                if not _is_body_line(unit) or not _is_alignment_eligible_line(unit, paragraph):
-                    continue
-                n += 1
-        _pass_all(stats, n)
+    expected = None if rule_unset(raw) else parse_alignment(raw)
+    if expected not in {"left", "right", "center", "justify"} and not page_overrides:
+        # Unparseable alignment with no page overrides: not scored.
         return
-    allowed = {expected}
     stats.applicable = True
     for paragraph in _prose_paragraphs(units):
         # Justified text still ends its last line short, so that line cannot show the alignment.
@@ -3058,6 +3155,12 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
                 continue
             if not _is_alignment_eligible_line(unit, paragraph):
                 continue
+            page_one_based = int(unit.get("page_index") or 0) + 1
+            wanted = page_overrides.get(page_one_based) or expected
+            if wanted not in {"left", "right", "center", "justify"}:
+                stats.observe(True)
+                continue
+            allowed = {wanted}
             # PDF gap math often reads justified lines as left; DOCX alignment is explicit.
             pdf_guess = _has_box(unit) and not (unit.get("formatting") or {}).get("alignment")
             ok = actual in allowed or (
@@ -3368,8 +3471,7 @@ def _check_pagination(
         _pass_all(stats, max(0, page_count))
         return
     if not any((vertical, horizontal, chapter_rule, title_rule, prelim_style, body_numbering)):
-        # Blank / IGNORE pagination: one passed unit per page.
-        _pass_all(stats, max(0, page_count))
+        # Blank / IGNORE / missing pagination rules: not scored (0 units, leave applicable False).
         return
     stats.applicable = True
     markers = set(canonical_chapter_markers(pagination.get("chapter_markers"))) or set(DEFAULT_CHAPTER_MARKERS)
@@ -3380,24 +3482,6 @@ def _check_pagination(
     starts = _section_starts(units)
     chapter_pages = {page for page, kind in starts.items() if kind in markers and page > 0}
     body_start = min((page for page, kind in starts.items() if kind.startswith("chapter_")), default=None)
-    # When chapter-first is "hide number", also treat blank folios that sit in a
-    # restart gap (e.g. 10 → blank → 2) as chapter starts — no CHAPTER label needed.
-    # Continuous gaps (10 → blank → 12) stay ordinary missing-number pages.
-    if chapter_rule == "hidden":
-        shown_marks = [(m["page"], m["value"]) for m in marks if m.get("shown") and m.get("value") is not None]
-        for mark in marks:
-            if mark.get("shown") or mark["page"] in chapter_pages or mark["page"] <= 0:
-                continue
-            page = mark["page"]
-            prev = next(((p, v) for p, v in reversed(shown_marks) if p < page), None)
-            nxt = next(((p, v) for p, v in shown_marks if p > page), None)
-            if not prev or not nxt:
-                continue
-            continuous = nxt[1] == prev[1] + (nxt[0] - prev[0])
-            if continuous:
-                continue
-            if nxt[1] <= prev[1] or nxt[1] < prev[1] + (nxt[0] - prev[0]):
-                chapter_pages.add(page)
     # Cover/title pages usually omit the page number even when mechanics only say "skip first page".
     # Title page stays unset by default: only auto-hide when page 1 looks cover-like, or the field is set.
     cover_like = page_count >= 2 and not _page_has_body_structure(
@@ -3407,6 +3491,37 @@ def _check_pagination(
     if title_rule is None and cover_like:
         # Soft cover skip: hide the mark but keep counting (matches typical Word title sections).
         title_rule = "hidden_counted"
+
+    # When chapter-first is "no number shown", a blank folio between a higher number and a
+    # restart (10 → blank → 2) is a hidden chapter opener even without a CHAPTER label.
+    # A continuous skip (10 → blank → 12) stays a real missing number.
+    if chapter_rule == "hidden":
+        for index, mark in enumerate(marks):
+            page = mark["page"]
+            if page <= 0 or mark.get("shown") or page in chapter_pages:
+                continue
+            previous = next(
+                (
+                    item
+                    for item in reversed(marks[:index])
+                    if item.get("shown") and isinstance(item.get("value"), int)
+                ),
+                None,
+            )
+            following = next(
+                (
+                    item
+                    for item in marks[index + 1 :]
+                    if item.get("shown") and isinstance(item.get("value"), int)
+                ),
+                None,
+            )
+            if not previous or not following:
+                continue
+            if following["page"] - previous["page"] != 2 or page != previous["page"] + 1:
+                continue
+            if following["value"] < previous["value"]:
+                chapter_pages.add(page)
 
     title_counts = title_rule in {"hidden_counted", "shown"}
     split_blocks = bool(body_start)
@@ -3424,27 +3539,22 @@ def _check_pagination(
         expected_style["body"] = "arabic"
 
     def expected_value(page: int) -> int | None:
-        """The number the first numbered page of a block should carry, when the rules pin it down."""
+        """The number the first numbered page of a block should carry, when the rules pin it down.
+
+        Absolute folio pinning requires an explicit body_numbering continuous/restart rule.
+        A title-page hide/count setting alone must not force page N → printed N after chapter gaps.
+        """
         if block_of(page) == "body" and split_blocks:
             if body_numbering == BODY_RESTART:
                 return page - body_start + 1
             if body_numbering == BODY_CONTINUOUS and title_rule:
                 return page + (1 if title_counts else 0)
             return None
-        if title_rule:
+        if body_numbering == BODY_CONTINUOUS and title_rule:
             return page + (1 if title_counts else 0)
-        return None
-        if title_rule and block_of(page) == "prelim":
+        if title_rule and block_of(page) == "prelim" and (prelim_style or split_blocks):
             return page + (1 if title_counts else 0)
-        if title_rule and body_numbering == BODY_CONTINUOUS:
-            return page + (1 if title_counts else 0)
-        if title_rule and not body_numbering:
-            # Absolute folio from page 1 only before any chapter-first boundary.
-            # After a hide-rule chapter gap, last_shown was cleared — do not re-pin
-            # (users restart numbering without always setting body_numbering).
-            if any(chapter_page < page for chapter_page in chapter_pages):
-                return None
-            return page + (1 if title_counts else 0)
+        # body_numbering unset: never absolute-pin from title_page alone.
         return None
 
     last_shown: dict[str, tuple[int, int]] = {}
@@ -3467,33 +3577,33 @@ def _check_pagination(
         checked = want is not None
         ok = True
 
-        if want == "hidden":
-            if shown:
-                ok = False
-                if rule_kind == "title":
-                    collector.add(
-                        "pagination_title_page",
-                        "minor",
-                        "Page number shown on the title page",
-                        "The uploaded format hides the page number on page 1 (the title page).",
-                        f"Page 1 shows the page number “{printed}”.",
-                        "Hide the page number on the title page (Word: Different First Page).",
-                        loc,
-                    )
-                else:
-                    collector.add(
-                        "pagination_chapter_first",
-                        "minor",
-                        "Page number shown on chapter first page",
-                        "The uploaded format hides page numbers on the first page of each chapter.",
-                        f"File page {page + 1} (printed “{printed}”) was treated as a chapter start but shows a page number.",
-                        "Hide the page number on the first page of each chapter (Word: Different First Page).",
-                        loc,
-                    )
-            # Clear sequence anchor so a restart after a hidden chapter is not a false sequence fail
-            # (works without a Body Numbering rule).
-            if rule_kind == "chapter":
-                last_shown.pop(block_of(page), None)
+        if want == "hidden" and rule_kind == "chapter":
+            # Intentionally hidden chapter-first pages break the prior sequence so a
+            # restart (or fresh count) after the gap is not compared to pre-chapter folios.
+            last_shown.pop(block_of(page), None)
+
+        if want == "hidden" and shown:
+            ok = False
+            if rule_kind == "title":
+                collector.add(
+                    "pagination_title_page",
+                    "minor",
+                    "Page number shown on the title page",
+                    "The uploaded format hides the page number on page 1 (the title page).",
+                    f"Page 1 shows the page number “{printed}”.",
+                    "Hide the page number on the title page (Word: Different First Page).",
+                    loc,
+                )
+            else:
+                collector.add(
+                    "pagination_chapter_first",
+                    "minor",
+                    "Page number shown on chapter first page",
+                    "The uploaded format hides page numbers on the first page of each chapter.",
+                    f"File page {page + 1} (printed “{printed}”) was treated as a chapter start but shows a page number.",
+                    "Hide the page number on the first page of each chapter (Word: Different First Page).",
+                    loc,
+                )
         elif want in {"main", "bottom_center"}:
             want_v, want_h = (vertical, horizontal) if want == "main" else ("bottom", "center")
             if not shown:
@@ -3554,8 +3664,12 @@ def _check_pagination(
             # Same printed page can yield two edge tokens; do not invent a sequence jump on itself.
             if previous and previous[0] == page:
                 expected = previous[1]
+            elif body_numbering and previous:
+                # Sequence continuation only when body_numbering is explicitly set.
+                expected = previous[1] + (page - previous[0])
             else:
-                expected = previous[1] + (page - previous[0]) if previous else expected_value(page)
+                # title_page alone must not absolute-pin (avoids page 12→2 false sequence).
+                expected = expected_value(page) if body_numbering else None
             if expected is not None:
                 checked = True
                 if mark["value"] != expected:
@@ -3599,10 +3713,24 @@ _CAPTION_STRUCTURE_LABELS = {
 }
 
 # Template forms like: Table <name[1..n]>  /  Figure <n>  /  Table [1..n]
+# Also schema forms that leave the number tag open before a colon/title:
+#   Figure <number[1..n] : Figure Title <bold, underlined>
+# Nested style tags must not swallow the number placeholder (otherwise structure
+# stays unset and figures look weaker than tables). Tables and figures share this.
 _TEMPLATE_CAPTION_LABEL_RE = re.compile(
     r"(?i)^\s*(table|figure|fig\.?)\s+"
-    # Require a real placeholder token — never the leading "n" inside "number".
-    r"(?:<[^>\n]+>|\[[^\]]+\]|\{\{[^}]+\}\}|\(\s*n\s*\)|\bn\b|#|\d+(?:\.\d+)*)"
+    r"(?:"
+    r"<(?:number|name|n|label)\[[^\]]+\]>"  # <number[1..n]>
+    r"|<(?:number|name|n|label)\[[^\]]+\]"  # unclosed <number[1..n]
+    r"|<(?:number|name|n|label)(?=[\s:>]|$)"  # bare <number before :/space
+    r"|<[^<>\n]+>"  # other closed placeholders (no nested <)
+    r"|\[[^\]]+\]"
+    r"|\{\{[^}]+\}\}"
+    r"|\(\s*n\s*\)"
+    r"|\bn\b"
+    r"|#"
+    r"|\d+(?:\.\d+)*"
+    r")"
     r"\s*[:.\-\u2013]?\s*(.*)$"
 )
 
@@ -3618,11 +3746,24 @@ def _caption_template_label_match(line: str) -> re.Match | None:
     )
 
 
+_STYLE_ONLY_TAG_RE = re.compile(
+    r"(?i)^\s*<\s*(?:bold|italic|underlin(?:e|ed))"
+    r"(?:\s*,\s*(?:bold|italic|underlin(?:e|ed)))*\s*>\s*$"
+)
+
+
 def _caption_template_inline_title(match: re.Match) -> str:
-    """Title text on the same line as the Table/Figure label, if any."""
+    """Title text on the same line as the Table/Figure label, if any.
+
+    Style-only trailing tags (``<bold, underlined>``) are not a title by themselves.
+    """
     if match.re is FIGURE_LABEL_RE:
-        return (match.group(3) or "").strip()
-    return (match.group(2) or "").strip()
+        raw = (match.group(3) or "").strip()
+    else:
+        raw = (match.group(2) or "").strip()
+    if not raw or _STYLE_ONLY_TAG_RE.match(raw):
+        return ""
+    return raw
 
 
 def _structure_from_template_lines(lines: list[str]) -> str | None:
@@ -4438,24 +4579,13 @@ def _check_citations(
 ) -> None:
     style = str(rules.get("citation_style") or "").upper()
     if not style or rule_unset(rules.get("citation_style")):
-        # Blank / IGNORE citations: pass each line that has a citation marker; invent none.
-        n = 0
-        for unit in units:
-            if _citation_marker_families(unit.get("text") or ""):
-                n += 1
-        if stats is not None:
-            _pass_all(stats, n)
+        # Blank / IGNORE / missing citation style: not scored (0 units, leave applicable False).
         return
     from app.citation_ml import classify_citation
 
     allowed = _expected_citation_families(style)
     if not allowed:
-        n = 0
-        for unit in units:
-            if _citation_marker_families(unit.get("text") or ""):
-                n += 1
-        if stats is not None:
-            _pass_all(stats, n)
+        # Unrecognized citation style: not scored.
         return
 
     numeric = len(IN_TEXT_NUMERIC_RE.findall(text or ""))
@@ -4470,10 +4600,23 @@ def _check_citations(
     if stats is not None:
         stats.applicable = True
 
+    def _skip_citation_unit(unit: dict) -> bool:
+        """Tables / grid cells are not in-text citation targets (avoids 'Gen 2' FPs)."""
+        if unit.get("source") == "table" or unit.get("role") in {"table", "caption", "figure"}:
+            return True
+        if unit.get("table_row") or unit.get("has_drawing"):
+            return True
+        text = unit.get("text") or ""
+        if "\t" in text or text.count("  ") >= 3:
+            return True
+        return False
+
     # Per-marker (per-unit): flag any line that contains a marker family the
     # uploaded style does not allow. Minority wrong citations are no longer
     # hidden by document-level majority vote.
     for unit in units:
+        if _skip_citation_unit(unit):
+            continue
         raw = unit.get("text") or ""
         families = _citation_marker_families(raw)
         if not families:
@@ -4570,6 +4713,8 @@ def _check_citations(
                 current_entry_parts = [raw]
             else:
                 current_entry_parts.append(raw)
+            continue
+        if _skip_citation_unit(unit):
             continue
         matches = IN_TEXT_NUMERIC_RE.findall(raw) + IN_TEXT_APA_RE.findall(raw) + IN_TEXT_MLA_RE.findall(raw)
         if not matches:
@@ -4788,32 +4933,10 @@ def _word_spacing_problem(text: str, rule: str) -> tuple[int, str] | None:
 def _check_word_spacing(
     units: list[dict], parsed: dict, rules: dict, stats: CategoryStats, collector: IssueCollector
 ) -> None:
-    rule = canonical_word_spacing(rules.get("word_spacing"))
+    raw_word = rules.get("word_spacing")
+    rule = canonical_word_spacing(raw_word)
     if rule not in {WORD_SPACING_SINGLE, WORD_SPACING_TWO}:
-        # Blank / IGNORE word spacing: pass eligible body paragraphs.
-        paragraph_text = {
-            paragraph.get("paragraph_index"): str(paragraph.get("text") or "")
-            for paragraph in parsed.get("paragraphs") or []
-        }
-        seen: set = set()
-        n = 0
-        for unit in units:
-            if unit.get("role") not in {"body", "caption"} and not _is_heading_role(unit.get("role")):
-                continue
-            if (unit.get("source") or "body") != "body":
-                continue
-            key = unit.get("paragraph_index")
-            if key is not None:
-                if key in seen:
-                    continue
-                seen.add(key)
-                text = paragraph_text.get(key, unit.get("text") or "")
-            else:
-                text = unit.get("text") or ""
-            if len(text.strip()) < 2 or "\t" in text.strip() or re.search(r"\.{3,}|…", text):
-                continue
-            n += 1
-        _pass_all(stats, n)
+        # Blank / IGNORE / missing word spacing: not scored (0 units, leave applicable False).
         return
     stats.applicable = True
     paragraph_text = {
@@ -4902,16 +5025,19 @@ def _coerce_mechanics_rules(mechanics_rules) -> dict:
 
 
 def run_compliance_scan(
-    parsed: dict, mechanics_rules: dict, tier: str = "free", on_progress=None
+    parsed: dict,
+    mechanics_rules: dict,
+    tier: str = "free",
+    on_progress=None,
+    assist_items: list | None = None,
 ) -> dict:
     mechanics_rules = _coerce_mechanics_rules(mechanics_rules)
     parsed = parsed if isinstance(parsed, dict) else {"text": "", "metadata": {}, "pages": []}
     units = _document_units(parsed, mechanics_rules)
     _annotate_roles(units, mechanics_rules)
     _mark_title_page(units, mechanics_rules)
-    # Canonical keys match api/app/scoring.BREAKDOWN_ORDER ("Spacing", not "Line Spacing").
+    # Keys must match BREAKDOWN_ORDER exactly ("Spacing", never "Line Spacing").
     stats = {name: CategoryStats() for name in BREAKDOWN_ORDER}
-    # Defensive aliases if an older deploy mixed "Line Spacing" into checks.
     if "Spacing" not in stats and "Line Spacing" in stats:
         stats["Spacing"] = stats["Line Spacing"]
     stats.setdefault("Spacing", CategoryStats())
@@ -4945,12 +5071,39 @@ def run_compliance_scan(
         page_count = max(page_count, len(parsed.get("pages") or []))
     pagination = _pagination_meta(parsed, mechanics_rules)
     result = build_scoring_payload(stats, issues)
+    # Visual/image assist is independent of scoring — never merge into issues or units.
+    assist_findings: list = []
+    marked = [
+        item
+        for item in (assist_items or [])
+        if isinstance(item, dict) and item.get("assist_required") is not False
+    ]
+    if marked:
+        try:
+            from app.mechanics_gemini import assist_visual_mechanics
+
+            assist_findings = assist_visual_mechanics(marked, parsed, mechanics_rules)
+        except Exception:
+            # Never silent when custom assist_items exist — surface unavailable explicitly.
+            assist_findings = [
+                {
+                    "assist_item_id": item.get("id"),
+                    "kind": item.get("kind") or "other",
+                    "title": "AI assist unavailable",
+                    "summary": "Gemini assist could not run for this requirement.",
+                    "recommendation": "Review this visual/image requirement manually.",
+                    "confidence": 0.0,
+                    "status": "unavailable",
+                }
+                for item in marked[:40]
+            ]
     result.update(
         {
             "issues": issues,
             "sections": build_sections(result["scoring"]),
             "page_count": page_count,
             "pagination": pagination,
+            "assist_findings": assist_findings,
         }
     )
     return result

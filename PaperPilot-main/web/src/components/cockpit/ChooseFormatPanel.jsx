@@ -1,0 +1,515 @@
+import { useEffect, useMemo, useState } from "react";
+import FormatMechanicsFields from "./FormatMechanicsFields.jsx";
+import ConfirmDialog from "../ConfirmDialog.jsx";
+import Spinner from "../Spinner.jsx";
+import { FilePenLine, Search, Trash2 } from "../icons.jsx";
+import {
+  emptyMechanicsForm,
+  formHasAnyRule,
+  formToRulesForPlan,
+  rulesToForm,
+  sampleMechanicsForm,
+} from "../../lib/formatMechanicsForm.js";
+import {
+  applyIgnoredFieldsToForm,
+  ignoredFieldsFromForm,
+} from "../../lib/mechanicsValidation.js";
+import { APP_TIME_ZONE } from "../../lib/timeZone.js";
+import { ShowStepsRow } from "./UploadJourneyModal.jsx";
+
+function formFromSaved(item) {
+  if (!item) return emptyMechanicsForm();
+  const ignored = Array.isArray(item.ignored_fields) ? item.ignored_fields : [];
+  const mapped = applyIgnoredFieldsToForm(
+    rulesToForm(item.rules || {}, item.name || item.source_filename || ""),
+    ignored
+  );
+  if (!formHasAnyRule(mapped) && !ignored.length) {
+    return sampleMechanicsForm(item.name || "Saved Format");
+  }
+  return mapped;
+}
+
+function formatDate(iso) {
+  if (!iso) return "—";
+  try {
+    return new Date(iso + (iso.length <= 10 ? "T12:00:00" : "")).toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      timeZone: APP_TIME_ZONE,
+    });
+  } catch {
+    return iso;
+  }
+}
+
+/**
+ * Choose a Format & Analyze — List of Uploaded Formats (My Manuscripts-style).
+ * Select a saved format, review fields, then continue to manuscript upload.
+ */
+export default function ChooseFormatPanel({
+  items = [],
+  selectedId,
+  onSelect,
+  onUpdateProfile,
+  onRename,
+  onDelete,
+  onContinue,
+  onGoUploadMechanics,
+  onShowSteps,
+  busy,
+  tier = "free",
+}) {
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [form, setForm] = useState(() => emptyMechanicsForm());
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [confirmAction, setConfirmAction] = useState(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const selected = items.find((item) => item.id === selectedId);
+  const selectedRulesKey = JSON.stringify({
+    rules: selected?.rules || {},
+    ignored_fields: selected?.ignored_fields || [],
+  });
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((item) => {
+      const name = String(item.name || item.source_filename || "").toLowerCase();
+      const source = String(item.source_filename || "").toLowerCase();
+      return name.includes(q) || source.includes(q);
+    });
+  }, [items, query]);
+
+  useEffect(() => {
+    if (!selected) {
+      setForm(emptyMechanicsForm());
+      setEditing(false);
+      return;
+    }
+    setForm(formFromSaved(selected));
+    setEditing(false);
+  }, [selectedId, selectedRulesKey]);
+
+  function buildUpdatePayload() {
+    if (!selectedId || !selected) {
+      setError("Select a format from the list first.");
+      return null;
+    }
+    const name = String(form.name || "").trim();
+    if (!name) {
+      setError("Enter a profile name before continuing.");
+      return null;
+    }
+    if (
+      items.some(
+        (item) => item.id !== selectedId && item.name.toLowerCase() === name.toLowerCase()
+      )
+    ) {
+      setError("A format with this name already exists.");
+      return null;
+    }
+    if (!formHasAnyRule(form)) {
+      setError("Add at least one format rule before continuing.");
+      return null;
+    }
+    return {
+      name,
+      rules: formToRulesForPlan(form, tier),
+      ignored_fields: ignoredFieldsFromForm(form),
+    };
+  }
+
+  function requestContinue(e) {
+    e?.preventDefault?.();
+    setError("");
+    setSuccess("");
+    const payload = buildUpdatePayload();
+    if (!payload) return;
+    setConfirmAction({
+      id: "continue",
+      title: "Continue with this format?",
+      message: `Use “${payload.name}” and continue to Upload Manuscript? Any edits to Format Fields will be saved.`,
+      confirmLabel: "Select & Continue to Analyze",
+      tone: "primary",
+      payload,
+    });
+  }
+
+  function requestDelete() {
+    if (!selected) return;
+    setConfirmAction({
+      id: "delete",
+      title: "Delete format mechanics?",
+      message: `“${selected.name}” will be removed permanently. Manuscripts that used it will keep their files, but this format profile will be gone.`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+  }
+
+  function requestRename(e) {
+    e.preventDefault();
+    if (!editName.trim()) {
+      setError("Enter a format name.");
+      return;
+    }
+    if (
+      items.some(
+        (item) =>
+          item.id !== selectedId &&
+          item.name.toLowerCase() === editName.trim().toLowerCase()
+      )
+    ) {
+      setError("A format with this name already exists.");
+      return;
+    }
+    setError("");
+    setConfirmAction({
+      id: "rename",
+      title: "Rename format mechanics?",
+      message: `Rename “${selected?.name}” to “${editName.trim()}”?`,
+      confirmLabel: "Save name",
+      tone: "primary",
+      name: editName.trim(),
+    });
+  }
+
+  async function runConfirmedAction() {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    setError("");
+    try {
+      if (confirmAction.id === "continue") {
+        try {
+          if (!onUpdateProfile) {
+            throw new Error("Updating format mechanics is not available.");
+          }
+          await onUpdateProfile(selectedId, confirmAction.payload);
+          setSuccess("Format selected.");
+          setConfirmAction(null);
+          onContinue?.();
+        } catch (err) {
+          setConfirmAction(null);
+          setError(err.message || "Could not update format mechanics. Please try again.");
+        }
+        return;
+      }
+      if (confirmAction.id === "delete") {
+        try {
+          const ok = await onDelete(selected.id);
+          if (ok !== false) {
+            setConfirmAction(null);
+            setSuccess("Format mechanics deleted.");
+            setForm(emptyMechanicsForm());
+          } else {
+            setConfirmAction(null);
+            setError(
+              "Could not delete this format. It may still be linked to a manuscript - try again."
+            );
+          }
+        } catch (err) {
+          setConfirmAction(null);
+          setError(err.message || "Could not delete format mechanics.");
+        }
+        return;
+      }
+      if (confirmAction.id === "rename") {
+        const ok = await onRename(selectedId, confirmAction.name);
+        if (ok) {
+          setEditing(false);
+          setForm((current) => ({ ...current, name: confirmAction.name }));
+          setSuccess("Format renamed.");
+          setConfirmAction(null);
+        }
+      }
+    } catch (err) {
+      setError(err.message || "Action failed.");
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  const panelBusy = Boolean(busy);
+
+  if (!items.length) {
+    return (
+      <section className="relative flex min-h-[calc(100dvh-7.5rem)] w-full flex-col rounded-xl border border-slate-200 bg-white p-8 shadow-sm md:p-10">
+        <ShowStepsRow step={1} onShowSteps={onShowSteps} />
+        <h2 className="mt-2 text-2xl font-bold text-[#172033]">Choose a Format &amp; Analyze</h2>
+        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-500">
+          Select a saved format from your List of Uploaded Formats, then upload a manuscript to
+          analyze.
+        </p>
+
+        <div
+          className="mt-8 flex flex-1 flex-col items-center justify-center rounded-xl border border-[#16bfa8]/35 bg-[#f4fbfa] px-6 py-14 text-center"
+          role="status"
+        >
+          <div className="grid h-14 w-14 place-items-center rounded-full bg-[#dcf7f2] text-[#109b89]">
+            <FilePenLine className="h-7 w-7" strokeWidth={2} />
+          </div>
+          <p className="mt-5 text-lg font-bold text-[#172033]">No format mechanics yet</p>
+          <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-600">
+            Upload a format guide or customize a new format under{" "}
+            <span className="font-semibold text-[#109b89]">Upload Mechanics</span> first. Once
+            saved, it appears here in your List of Uploaded Formats so you can continue with a
+            manuscript.
+          </p>
+          {typeof onGoUploadMechanics === "function" && (
+            <button
+              type="button"
+              onClick={onGoUploadMechanics}
+              className="mt-6 inline-flex h-12 items-center justify-center rounded-lg bg-[#16bfa8] px-6 text-sm font-bold text-white hover:bg-[#12ae99]"
+            >
+              Go to Upload Mechanics
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="relative flex min-h-[calc(100dvh-7.5rem)] w-full flex-col">
+      {panelBusy && !confirmBusy && (
+        <div className="absolute inset-0 z-10 grid place-items-center rounded-xl bg-white/70 backdrop-blur-[1px]">
+          <div className="flex flex-col items-center gap-3 text-[#16bfa8]">
+            <Spinner className="h-8 w-8" />
+            <p className="text-base font-bold text-slate-700">Processing…</p>
+          </div>
+        </div>
+      )}
+
+      <div className="mb-4">
+        <ShowStepsRow step={1} onShowSteps={onShowSteps} />
+        <h2 className="mt-2 text-2xl font-bold text-[#172033]">Choose a Format &amp; Analyze</h2>
+        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-500">
+          Pick a format from your List of Uploaded Formats, review the fields if needed, then
+          continue to upload your manuscript.
+        </p>
+      </div>
+
+      <div className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <label className="relative block w-full max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search formats..."
+            className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-700 outline-none transition focus:border-[#16bfa8] focus:ring-2 focus:ring-[#16bfa8]/20"
+          />
+        </label>
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+          {items.length} format{items.length === 1 ? "" : "s"} saved
+        </p>
+      </div>
+
+      <div className="mt-4 grid min-h-0 flex-1 gap-4 lg:grid-cols-2">
+        <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="flex items-center gap-2 border-b border-slate-100 bg-[#F8FAFC] px-5 py-3">
+            <FilePenLine className="h-4 w-4 shrink-0 text-[#109b89]" strokeWidth={2} aria-hidden />
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              List of Uploaded Formats
+            </h3>
+          </div>
+          <ul className="divide-y divide-slate-100 overflow-y-auto">
+            {filtered.length === 0 ? (
+              <li className="px-5 py-10 text-center text-sm text-slate-400">
+                No formats match your search.
+              </li>
+            ) : (
+              filtered.map((item) => {
+                const active = item.id === selectedId;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      disabled={panelBusy}
+                      onClick={() => {
+                        onSelect(item.id);
+                        setEditing(false);
+                        setError("");
+                        setSuccess("");
+                      }}
+                      className={`flex w-full items-start gap-3 px-5 py-3.5 text-left transition disabled:opacity-40 ${
+                        active
+                          ? "bg-[#eefbf8] ring-inset ring-1 ring-[#16bfa8]/40"
+                          : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg ${
+                          active
+                            ? "bg-[#16bfa8] text-white"
+                            : "bg-slate-100 text-slate-500"
+                        }`}
+                        aria-hidden
+                      >
+                        <FilePenLine className="h-4 w-4" strokeWidth={2} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-bold text-[#172033]">
+                          {item.name || item.source_filename || "Untitled format"}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-slate-400">
+                          {item.source_filename
+                            ? `${item.source_filename} · `
+                            : ""}
+                          {formatDate(item.updated_at || item.created_at)}
+                        </span>
+                      </span>
+                      {active && (
+                        <span className="shrink-0 rounded-full bg-[#dcf7f2] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#109b89]">
+                          Selected
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
+          {selected ? (
+            <>
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    Selected format
+                  </p>
+                  {!editing ? (
+                    <p className="mt-1 truncate text-lg font-bold text-[#172033]">
+                      {selected.name || selected.source_filename}
+                    </p>
+                  ) : (
+                    <form onSubmit={requestRename} className="mt-2 flex flex-wrap gap-2">
+                      <input
+                        autoFocus
+                        maxLength={200}
+                        value={editName}
+                        disabled={panelBusy}
+                        onChange={(e) => setEditName(e.target.value)}
+                        className="h-9 min-w-0 flex-1 rounded-lg border border-[#16bfa8] bg-white px-3 text-sm text-slate-700 outline-none disabled:opacity-40"
+                        aria-label="New format name"
+                      />
+                      <button
+                        type="submit"
+                        disabled={panelBusy || !editName.trim()}
+                        className="rounded-lg bg-[#16bfa8] px-3 text-xs font-bold text-white disabled:opacity-40"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        disabled={panelBusy}
+                        onClick={() => setEditing(false)}
+                        className="rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-500 disabled:opacity-40"
+                      >
+                        Cancel
+                      </button>
+                    </form>
+                  )}
+                </div>
+                {!editing && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={panelBusy}
+                      onClick={() => {
+                        setEditName(selected.name || "");
+                        setEditing(true);
+                      }}
+                      className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#129c8a] hover:bg-emerald-50 disabled:opacity-40"
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      disabled={panelBusy}
+                      onClick={requestDelete}
+                      className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-rose-500 hover:bg-rose-50 disabled:opacity-40"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Delete
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-4">
+                <FormatMechanicsFields
+                  form={form}
+                  onChange={setForm}
+                  disabled={panelBusy}
+                  title="Format Fields (from uploaded format)"
+                  tier={tier}
+                />
+              </div>
+
+              <button
+                type="button"
+                disabled={!selectedId || panelBusy}
+                onClick={requestContinue}
+                className="mt-4 inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#16bfa8] px-4 text-sm font-bold text-white hover:bg-[#12ae99] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+              >
+                {busy ? (
+                  <>
+                    <Spinner /> Saving…
+                  </>
+                ) : (
+                  "Select & Continue to Analyze"
+                )}
+              </button>
+            </>
+          ) : (
+            <div className="flex h-full min-h-[16rem] flex-col items-center justify-center text-center">
+              <p className="text-sm font-semibold text-slate-600">Select a format to continue</p>
+              <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-400">
+                Choose an item from the List of Uploaded Formats to review its rules and start
+                analysis.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(error)}
+        title="Something went wrong"
+        message={error}
+        confirmLabel="OK"
+        cancelLabel={null}
+        tone="danger"
+        onConfirm={() => setError("")}
+        onCancel={() => setError("")}
+      />
+      {success && !error && (
+        <p className="mt-3 text-xs font-semibold text-emerald-600" role="status">
+          {success}
+        </p>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        title={confirmAction?.title || ""}
+        message={confirmAction?.message || ""}
+        confirmLabel={confirmAction?.confirmLabel || "Confirm"}
+        tone={confirmAction?.tone || "primary"}
+        busy={confirmBusy || busy}
+        onCancel={() => {
+          if (confirmBusy) return;
+          setConfirmAction(null);
+        }}
+        onConfirm={() => void runConfirmedAction()}
+      />
+    </section>
+  );
+}

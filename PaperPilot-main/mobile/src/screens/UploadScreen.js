@@ -57,13 +57,13 @@ import { isPaidTier, planName, resetWindow } from "../lib/plans";
 import AnalyzeProgressBar from "../components/cockpit/AnalyzeProgressBar";
 import DocumentLoader from "../components/ui/DocumentLoader";
 import PaperPlaneLoader from "../components/ui/PaperPlaneLoader";
-import { TriangleAlertIcon } from "../components/shell/icons";
+import { FilePenLineIcon, TriangleAlertIcon } from "../components/shell/icons";
 
-const MODES = [
-  { id: "saved", label: "Use a Saved Format" },
+const MECHANICS_MODES = [
   { id: "upload", label: "Upload a New Format" },
   { id: "customize", label: "Customize a New Format" },
 ];
+const ANALYZE_MODES = [{ id: "saved", label: "List of Uploaded Formats" }];
 
 function validateMechanicsFile(file, maxBytes) {
   if (!file) return "Choose a mechanics document.";
@@ -183,8 +183,12 @@ export default function UploadScreen({ navigation }) {
     scanFlow,
   } = useAppData();
   const maxBytes = maxUploadBytesForPlan(tier);
+  const uploadFace = route.params?.face === "mechanics" ? "mechanics" : "analyze";
+  const visibleModes = uploadFace === "mechanics" ? MECHANICS_MODES : ANALYZE_MODES;
 
-  const [mode, setMode] = useState(mechanics.length ? "saved" : "upload");
+  const [mode, setMode] = useState(() =>
+    route.params?.face === "mechanics" ? "upload" : "saved"
+  );
   const [mechError, setMechError] = useState("");
   const [mechSuccess, setMechSuccess] = useState("");
   const [editing, setEditing] = useState(false);
@@ -269,7 +273,7 @@ export default function UploadScreen({ navigation }) {
     setEditing(false);
   }, [mode, selectedMechanicsId, selectedRulesKey]);
 
-  // Upload New / sidebar Upload pass { fresh: true } so we land on Format Mechanics
+  // Upload New / sidebar pass { fresh: true } so we land on choose-format step 1
   // instead of bouncing back to Results while scanFlow state is still flushing.
   useEffect(() => {
     if (route.params?.fresh) {
@@ -293,9 +297,18 @@ export default function UploadScreen({ navigation }) {
     resetUploadWizard,
   ]);
 
+  useEffect(() => {
+    if (uploadFace === "mechanics") {
+      setMode((current) => (current === "upload" || current === "customize" ? current : "upload"));
+      return;
+    }
+    setMode("saved");
+  }, [uploadFace]);
+
   const showingUploadFace = scanFlow.step === "idle" || scanFlow.step === "fileSelected";
 
   useEffect(() => {
+    if (uploadFace === "mechanics") return;
     if (!showingUploadFace || uploadJourneySeen()) return;
     setJourneyOpen(true);
   }, [showingUploadFace]);
@@ -481,15 +494,18 @@ export default function UploadScreen({ navigation }) {
     if (!payload) return;
     const savingMode = mode;
     setConfirm({
-      title: "Save & use as-is?",
-      message: `Save “${payload.name}” with the current Format Fields (editing is optional) and continue to Upload Manuscript?`,
-      confirmLabel: "Save & use as-is",
+      title: "Save this format?",
+      message: `“${payload.name}” will be saved to List of Uploaded Formats under Choose a Format & Analyze. You can select it there when you are ready to upload a manuscript and run analysis.`,
+      confirmLabel: "Confirm",
+      cancelLabel: "Cancel",
       onConfirm: async () => {
         try {
           await onSaveMechanicsProfile(payload);
           if (savingMode === "upload") clearUploadDraft();
           else setCustomizeForm(sampleMechanicsForm("My Custom Format"));
-          advanceUploadWizard(2);
+          setMechSuccess(
+            "Saved to List of Uploaded Formats. Open Choose a Format & Analyze to select it and continue."
+          );
         } catch (err) {
           setMechError(err.message || "Could not save format mechanics. Please try again.");
         }
@@ -793,7 +809,11 @@ export default function UploadScreen({ navigation }) {
     });
   }
 
-  const activeNav = showingUploadFace ? "upload" : null;
+  const activeNav = showingUploadFace
+    ? uploadFace === "mechanics"
+      ? "upload"
+      : "analyze"
+    : null;
 
   if (scanFlow.step === "analyzing") {
     return (
@@ -849,74 +869,87 @@ export default function UploadScreen({ navigation }) {
           </View>
         ) : (
           <>
-            {uploadWizardStep === 1 && (
+            {(uploadFace === "mechanics" || uploadWizardStep === 1) && (
               <View style={styles.card}>
-                <ShowStepsRow step={1} onShowSteps={() => setJourneyOpen(true)} />
-                <Text style={styles.cardTitle}>Upload Format Mechanics</Text>
+                {uploadFace === "analyze" ? (
+                  <ShowStepsRow step={1} onShowSteps={() => setJourneyOpen(true)} />
+                ) : null}
+                <Text style={styles.cardTitle}>
+                  {uploadFace === "mechanics" ? "Upload Mechanics" : "Choose a Format & Analyze"}
+                </Text>
                 <Text style={styles.cardHint}>
-                  Choose a saved format, upload a guide for extraction, or customize fields manually.
-                  Format Fields always reflect the rules inside the mechanics you select or upload.
+                  {uploadFace === "mechanics"
+                    ? "Upload a format guide or customize fields. Saved formats appear in List of Uploaded Formats under Choose a Format & Analyze."
+                    : "Select a format from your List of Uploaded Formats, then continue to upload your manuscript."}
                 </Text>
 
-                <View style={styles.sampleBanner}>
-                  <View>
-                    <Text style={styles.sampleTitle}>Don’t have a format guide yet?</Text>
-                    <Text style={styles.sampleBody}>
-                      Download a sample DOCX, then upload it here or use Customize to edit the
-                      starter rules.
-                    </Text>
+                {uploadFace === "mechanics" ? (
+                  <View style={styles.sampleBanner}>
+                    <View>
+                      <Text style={styles.sampleTitle}>Don’t have a format guide yet?</Text>
+                      <Text style={styles.sampleBody}>
+                        Download a sample DOCX, then upload it here or use Customize to edit the
+                        starter rules.
+                      </Text>
+                    </View>
+                    <Pressable
+                      style={({ pressed }) => [
+                        styles.sampleBtn,
+                        pressed && styles.sampleBtnPressed,
+                        (sampleBusy || mechBusy) && styles.disabled,
+                      ]}
+                      disabled={sampleBusy || mechBusy}
+                      onPress={onDownloadSample}
+                    >
+                      {sampleBusy ? (
+                        <>
+                          <ActivityIndicator size="small" color={colors.accentText} />
+                          <Text style={styles.sampleBtnText}>Downloading…</Text>
+                        </>
+                      ) : (
+                        <Text style={styles.sampleBtnText}>⬇ Download sample format</Text>
+                      )}
+                    </Pressable>
                   </View>
-                  <Pressable
-                    style={({ pressed }) => [
-                      styles.sampleBtn,
-                      pressed && styles.sampleBtnPressed,
-                      (sampleBusy || mechBusy) && styles.disabled,
-                    ]}
-                    disabled={sampleBusy || mechBusy}
-                    onPress={onDownloadSample}
-                  >
-                    {sampleBusy ? (
-                      <>
-                        <ActivityIndicator size="small" color={colors.accentText} />
-                        <Text style={styles.sampleBtnText}>Downloading…</Text>
-                      </>
-                    ) : (
-                      <Text style={styles.sampleBtnText}>⬇ Download sample format</Text>
-                    )}
-                  </Pressable>
-                </View>
+                ) : null}
 
-                <View style={styles.segment}>
-                  {MODES.map((item) => {
-                    const active = mode === item.id;
-                    return (
-                      <Pressable
-                        key={item.id}
-                        style={[styles.segmentBtn, active && styles.segmentBtnActive]}
-                        onPress={() => switchMode(item.id)}
-                        disabled={mechBusy}
-                      >
-                        <Text
-                          style={[styles.segmentText, active && styles.segmentTextActive]}
-                          numberOfLines={2}
+                {visibleModes.length > 1 ? (
+                  <View style={styles.segment}>
+                    {visibleModes.map((item) => {
+                      const active = mode === item.id;
+                      return (
+                        <Pressable
+                          key={item.id}
+                          style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+                          onPress={() => switchMode(item.id)}
+                          disabled={mechBusy}
                         >
-                          {item.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                          <Text
+                            style={[styles.segmentText, active && styles.segmentTextActive]}
+                            numberOfLines={2}
+                          >
+                            {item.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : (
+                  <View style={{ marginTop: 16, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <FilePenLineIcon size={14} color={colors.accentText} />
+                    <Text style={styles.label}>List of Uploaded Formats</Text>
+                  </View>
+                )}
 
                 {mode === "saved" && (
                   <View style={{ marginTop: 16 }}>
                     {mechanics.length ? (
                       <>
-                        <Text style={styles.label}>Saved mechanics</Text>
                         <SelectField
-                          title="Saved mechanics"
+                          title="List of Uploaded Formats"
                           value={selectedMechanicsId}
                           options={mechanicsOptions}
-                          placeholder="Select a mechanics document"
+                          placeholder="Select a format"
                           disabled={mechBusy}
                           onChange={(value) => {
                             setSelectedMechanicsId(value);
@@ -1007,9 +1040,18 @@ export default function UploadScreen({ navigation }) {
                         />
                       </>
                     ) : (
-                      <Text style={styles.muted}>
-                        No saved formats yet. Download the sample, upload a guide, or customize a new format.
-                      </Text>
+                      <View style={styles.emptyFormats}>
+                        <Text style={styles.emptyFormatsTitle}>No format mechanics yet</Text>
+                        <Text style={styles.muted}>
+                          Upload a format guide or customize a new format under Upload Mechanics
+                          first. Once saved, it appears here in your List of Uploaded Formats.
+                        </Text>
+                        <PrimaryButton
+                          title="Go to Upload Mechanics"
+                          onPress={() => navigation.navigate("Upload", { face: "mechanics" })}
+                          style={{ marginTop: 14 }}
+                        />
+                      </View>
                     )}
                   </View>
                 )}
@@ -1079,7 +1121,7 @@ export default function UploadScreen({ navigation }) {
                         {/* assist_items still saved/used on scan; label chips hidden from UI */}
                         <View style={styles.editorActions}>
                           <PrimaryButton
-                            title={mechanicsBusy ? "Saving…" : "Save & use as-is"}
+                            title={mechanicsBusy ? "Saving…" : "Save"}
                             onPress={requestSaveProfile}
                             busy={mechanicsBusy}
                             disabled={mechBusy}
@@ -1117,7 +1159,7 @@ export default function UploadScreen({ navigation }) {
                       nameInputRef={nameInputRef}
                     />
                     <PrimaryButton
-                      title={mechanicsBusy ? "Saving…" : "Save customized format & continue"}
+                      title={mechanicsBusy ? "Saving…" : "Save"}
                       onPress={requestSaveProfile}
                       busy={mechanicsBusy}
                       disabled={mechBusy}
@@ -1140,7 +1182,7 @@ export default function UploadScreen({ navigation }) {
               </View>
             )}
 
-            {uploadWizardStep === 2 && (
+            {uploadFace === "analyze" && uploadWizardStep === 2 && (
               <View style={[styles.card, !mechanicsSelected && styles.cardDisabled]}>
                 <ShowStepsRow step={2} onShowSteps={() => setJourneyOpen(true)} />
                 <Text style={styles.cardTitle}>Upload Manuscript</Text>
@@ -1244,7 +1286,10 @@ export default function UploadScreen({ navigation }) {
               </View>
             )}
 
-            {uploadWizardStep === 3 && manuscriptReady && (currentVersion || scanFlow.file) && (
+            {uploadFace === "analyze" &&
+              uploadWizardStep === 3 &&
+              manuscriptReady &&
+              (currentVersion || scanFlow.file) && (
               <View style={[styles.card, fileDetailsNotice ? styles.cardAccent : null]}>
                 <ShowStepsRow step={3} onShowSteps={() => setJourneyOpen(true)} />
                 <View style={styles.detailsHead}>
@@ -1349,7 +1394,9 @@ export default function UploadScreen({ navigation }) {
               </View>
             )}
 
-            {uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlow.file)) && (
+            {uploadFace === "analyze" &&
+              uploadWizardStep === 3 &&
+              !(manuscriptReady && (currentVersion || scanFlow.file)) && (
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>No manuscript ready yet</Text>
                 <Text style={styles.cardHint}>Upload a manuscript in Step 2 to continue.</Text>
@@ -1727,6 +1774,20 @@ const styles = StyleSheet.create({
   },
   cancelText: { fontSize: 11, fontWeight: "600", color: colors.slate },
   muted: { fontSize: 12, color: colors.muted },
+  emptyFormats: {
+    marginTop: 8,
+    borderWidth: 1,
+    borderColor: "rgba(22,191,168,0.35)",
+    backgroundColor: "#f4fbfa",
+    borderRadius: 12,
+    padding: 16,
+  },
+  emptyFormatsTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: colors.text,
+    marginBottom: 6,
+  },
   input: {
     marginTop: 8,
     height: 42,

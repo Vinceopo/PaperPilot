@@ -25,7 +25,9 @@ import AuthScreen from "./components/AuthScreen.jsx";
 import PaperPilotLogo, { PaperPilotMark } from "./components/PaperPilotLogo.jsx";
 import RegistrationSuccessScreen from "./components/auth/RegistrationSuccessScreen.jsx";
 import MechanicsPanel from "./components/cockpit/MechanicsPanel.jsx";
+import ChooseFormatPanel from "./components/cockpit/ChooseFormatPanel.jsx";
 import ManuscriptPanel from "./components/cockpit/ManuscriptPanel.jsx";
+import { FileStack, FileUp, LogOut, ScrollText, UserRound } from "./components/icons.jsx";
 import ScanResultsScreen from "./components/cockpit/ScanResultsScreen.jsx";
 import AnalysisProgress from "./components/cockpit/AnalysisProgress.jsx";
 import PaperCarryAway, { PAPER_CARRY_HOLD_MS } from "./components/cockpit/PaperCarryAway.jsx";
@@ -98,7 +100,14 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const DASHBOARD_PAGES = new Set(["manuscripts", "upload", "account", "subscription", "notifications"]);
+const DASHBOARD_PAGES = new Set([
+  "manuscripts",
+  "upload",
+  "analyze",
+  "account",
+  "subscription",
+  "notifications",
+]);
 
 /** Raw hash segment (e.g. "results", "upload") without the leading #/. */
 function hashSegment() {
@@ -200,7 +209,7 @@ export default function App() {
   const [registrationSuccess, setRegistrationSuccess] = useState(() => pendingRegistration());
   const [activePage, setActivePage] = useState(() =>
     typeof window === "undefined" ? "manuscripts" : pageFromHash()
-  ); // "manuscripts" | "upload" | "account" | "subscription" | "notifications"
+  ); // "manuscripts" | "upload" | "analyze" | "account" | "subscription" | "notifications"
   const [manuscriptDetailOpen, setManuscriptDetailOpen] = useState(false);
   const closeManuscriptDetailRef = useRef(null);
   const [sidebarExpanded, setSidebarExpanded] = useState(() => {
@@ -408,12 +417,12 @@ export default function App() {
     });
   }
 
-  /** Always open Upload at Format Mechanics (step 1), leaving any prior results view. */
+  /** Start a new scan from My Manuscripts → Choose a Format & Analyze. */
   function beginFreshUpload() {
     requestLeaveWhileAnalyzing(() => {
       clearUploadSession();
       closeManuscriptDetailRef.current?.();
-      setActivePage("upload");
+      setActivePage("analyze");
     });
   }
 
@@ -742,7 +751,7 @@ export default function App() {
   useEffect(() => {
     const onResults =
       Boolean(scanFlow.result) &&
-      activePage === "upload" &&
+      activePage === "analyze" &&
       (scanFlow.step === "results" || scanFlow.step === "tracing" || scanFlow.step === "summary");
     const wanted = onResults ? "#/results" : hashForPage(activePage);
     if (window.location.hash === wanted) return;
@@ -869,12 +878,12 @@ export default function App() {
           window.history.replaceState(
             {},
             "",
-            `${window.location.pathname}${window.location.search}${hashForPage("upload")}`
+            `${window.location.pathname}${window.location.search}${hashForPage("analyze")}`
           );
           setLeaveAnalyzingConfirm({
             run: () => {
               if (scanFlowRef.current?.result) {
-                setActivePage("upload");
+                setActivePage("analyze");
                 scanFlowRef.current.openFullResults?.();
               } else {
                 setActivePage("manuscripts");
@@ -884,7 +893,7 @@ export default function App() {
           return;
         }
         if (scanFlowRef.current?.result) {
-          setActivePage("upload");
+          setActivePage("analyze");
           scanFlowRef.current.openFullResults?.();
         } else {
           // Hard refresh / cold open of results with no session → dashboard.
@@ -893,11 +902,11 @@ export default function App() {
         return;
       }
       const page = pageFromHash();
-      if (analyzingRef.current && page !== "upload") {
+      if (analyzingRef.current && page !== "analyze") {
         window.history.replaceState(
           {},
           "",
-          `${window.location.pathname}${window.location.search}${hashForPage("upload")}`
+          `${window.location.pathname}${window.location.search}${hashForPage("analyze")}`
         );
         setLeaveAnalyzingConfirm({
           run: () => setActivePage(page),
@@ -1088,7 +1097,7 @@ export default function App() {
         mechanicsChange = mechanicsChangeRef.current;
         // Load each resource independently - a 503 on manuscripts/subscription
         // must not wipe a successful mechanics list (that caused "already exists"
-        // saves while Use a Saved Format looked empty).
+        // saves while List of Uploaded Formats looked empty).
         [mechanicsResult, manuscriptsResult, subscriptionResult, scansResult] =
           await Promise.allSettled([
             listMechanics(),
@@ -1341,7 +1350,7 @@ export default function App() {
 
   useEffect(() => {
     const wizard =
-      activePage === "upload" &&
+      activePage === "analyze" &&
       (scanFlow.step === "idle" || scanFlow.step === "fileSelected");
     if (!wizard || uploadJourneySeen()) return;
     setJourneyOpen(true);
@@ -1411,7 +1420,7 @@ export default function App() {
           // Keep original save error.
         }
         const conflict = new Error(
-          "This format is already saved. Open “Use a Saved Format” to select it, or change the profile name."
+          "This format is already saved. Open Choose a Format & Analyze to select it from List of Uploaded Formats, or change the profile name."
         );
         conflict.status = 409;
         throw conflict;
@@ -1719,13 +1728,17 @@ export default function App() {
             ? manuscriptDetailOpen
               ? "Manuscript Detail"
               : "My Manuscripts"
-            : activePage === "upload" && (scanFlow.step === "results" || scanFlow.step === "tracing")
-              ? "Scan Results"
-              : activePage === "upload" && scanFlow.step === "analyzing"
-                ? "Analysing Document"
-                : activePage === "upload" && scanFlow.step === "error"
-                  ? "Analysis Failed"
-                  : "Dashboard";
+            : activePage === "upload"
+              ? "Upload Mechanics"
+              : activePage === "analyze" && (scanFlow.step === "results" || scanFlow.step === "tracing")
+                ? "Scan Results"
+                : activePage === "analyze" && scanFlow.step === "analyzing"
+                  ? "Analysing Document"
+                  : activePage === "analyze" && scanFlow.step === "error"
+                    ? "Analysis Failed"
+                    : activePage === "analyze"
+                      ? "Choose a Format & Analyze"
+                      : "Dashboard";
   const breadcrumb =
     activePage === "account"
       ? "Dashboard / Settings"
@@ -1737,26 +1750,35 @@ export default function App() {
             ? manuscriptDetailOpen
               ? "Dashboard / My Manuscripts / Detail"
               : "Dashboard / My Manuscripts"
-            : "Dashboard";
+            : activePage === "upload"
+              ? "Dashboard / Upload Mechanics"
+              : activePage === "analyze"
+                ? "Dashboard / Choose a Format & Analyze"
+                : "Dashboard";
   // Manuscript detail is a full page under My Manuscripts; its own heading covers title + back.
   const hidePageHeading =
     activePage === "subscription" ||
     (activePage === "manuscripts" && manuscriptDetailOpen) ||
-    (activePage === "upload" &&
+    activePage === "upload" ||
+    (activePage === "analyze" &&
       ["idle", "fileSelected", "analyzing"].includes(scanFlow.step));
 
   function openUploadMechanics() {
-    // Leave results / analysis / error and start (or resume) the upload wizard.
-    // Do not bounce to My Manuscripts - sidebar "Upload & Analyze" must stay on Upload.
+    requestLeaveWhileAnalyzing(() => {
+      closeManuscriptDetailRef.current?.();
+      setActivePage("upload");
+    });
+  }
+
+  function openChooseFormatAnalyze() {
+    // Resume the analyze wizard / results; do not bounce to My Manuscripts.
     requestLeaveWhileAnalyzing(() => {
       const step = scanFlowRef.current?.step;
       if (step !== "idle" && step !== "fileSelected") {
-        clearUploadSession();
-        closeManuscriptDetailRef.current?.();
-        setActivePage("upload");
+        setActivePage("analyze");
         return;
       }
-      setActivePage("upload");
+      setActivePage("analyze");
       if (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlowRef.current?.file))) {
         resetUploadWizard(1);
       }
@@ -1774,16 +1796,14 @@ export default function App() {
     requestLeaveWhileAnalyzing(() => setActivePage("account"));
   }
 
-  const showingUploadFace =
-    activePage === "upload" && (scanFlow.step === "idle" || scanFlow.step === "fileSelected");
   // After analysis (or opening a saved version), offer a sidebar jump back to results.
   const hasComplianceResult = Boolean(scanFlow.result);
   const viewingComplianceResult =
     hasComplianceResult &&
-    activePage === "upload" &&
+    activePage === "analyze" &&
     (scanFlow.step === "results" || scanFlow.step === "tracing" || scanFlow.step === "summary");
-  // Only light Upload & Analyze while that pageface is open - not on Manuscripts/Account.
-  const uploadNavActive = activePage === "upload" && !viewingComplianceResult;
+  const uploadNavActive = activePage === "upload";
+  const analyzeNavActive = activePage === "analyze" && !viewingComplianceResult;
 
   function openComplianceResult() {
     if (!scanFlow.result) return;
@@ -1791,11 +1811,11 @@ export default function App() {
     // instead of asking the user to abort a completed scan.
     if (scanFlow.step === "analyzing") {
       setLeaveAnalyzingConfirm(null);
-      setActivePage("upload");
+      setActivePage("analyze");
       scanFlow.openFullResults();
       return;
     }
-    setActivePage("upload");
+    setActivePage("analyze");
     scanFlow.openFullResults();
   }
 
@@ -1915,8 +1935,8 @@ export default function App() {
             }}
             className={`mt-2 ${navItemClass(activePage === "manuscripts")}`}
           >
-            <span className="grid h-5 w-5 shrink-0 place-items-center text-base leading-none" aria-hidden>
-              ▣
+            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
+              <FileStack className="h-4 w-4" strokeWidth={2} />
             </span>
             <span className={navLabelClass}>My Manuscripts</span>
           </a>
@@ -1938,7 +1958,7 @@ export default function App() {
           ) : null}
           <a
             href="#/upload"
-            title="Upload & Analyze"
+            title="Upload Mechanics"
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
@@ -1947,14 +1967,24 @@ export default function App() {
             className={`mt-1 ${navItemClass(uploadNavActive)}`}
           >
             <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
-              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M14 2v6h6" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 18v-6" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="m9 15 3-3 3 3" />
-              </svg>
+              <FileUp className="h-4 w-4" strokeWidth={2} />
             </span>
-            <span className={navLabelClass}>Upload &amp; Analyze</span>
+            <span className={navLabelClass}>Upload Mechanics</span>
+          </a>
+          <a
+            href="#/analyze"
+            title="Choose a Format & Analyze"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              openChooseFormatAnalyze();
+            }}
+            className={`mt-1 ${navItemClass(analyzeNavActive)}`}
+          >
+            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
+              <ScrollText className="h-4 w-4" strokeWidth={2} />
+            </span>
+            <span className={navLabelClass}>Choose a Format &amp; Analyze</span>
           </a>
         </nav>
 
@@ -1972,8 +2002,8 @@ export default function App() {
             }}
             className={`mt-2 ${navItemClass(activePage === "account" || activePage === "subscription")}`}
           >
-            <span className="grid h-5 w-5 shrink-0 place-items-center text-base leading-none" aria-hidden>
-              ♟
+            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
+              <UserRound className="h-4 w-4" strokeWidth={2} />
             </span>
             <span className={navLabelClass}>Account</span>
           </a>
@@ -1985,7 +2015,9 @@ export default function App() {
             }`}
             onClick={requestSignOut}
           >
-            <span aria-hidden>↪</span>
+            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
+              <LogOut className="h-4 w-4" strokeWidth={2} />
+            </span>
             <span className={navLabelClass}>Log out</span>
           </button>
         </nav>
@@ -2023,7 +2055,7 @@ export default function App() {
                 </span>
               )}
             </div>
-            {activePage === "upload" &&
+            {activePage === "analyze" &&
             (scanFlow.step === "results" || scanFlow.step === "tracing") ? (
               <BackToDashboardButton onClick={handleBackToDashboard} className="mt-1" />
             ) : null}
@@ -2155,7 +2187,7 @@ export default function App() {
             onOpenSavedResult={async (manuscript, version) => {
               const saved = await resolveSavedResult(manuscript, version);
               if (!saved) return;
-              setActivePage("upload");
+              setActivePage("analyze");
               scanFlow.showSavedResult(saved, version?.versionNumber);
               if (saved.cloudinaryUrl || !isServerId(saved.scanId)) return;
               getScanDocument(saved.scanId)
@@ -2213,8 +2245,19 @@ export default function App() {
         {/* ══════════════════════════════════════════════════════════════════
             SCAN FLOW - takes over the main area; sidebar + header stay visible
         ═══════════════════════════════════════════════════════════════════ */}
+        {/* Upload Mechanics — add / customize format guides */}
+        {activePage === "upload" && (
+          <MechanicsPanel
+            items={mechanics}
+            onExtract={onMechanicsExtract}
+            onSaveProfile={onMechanicsSaveProfile}
+            busy={mechanicsBusy}
+            tier={tier}
+          />
+        )}
+
         {/* Kept mounted while on other pages so an in-progress upload (step, picked file, title) survives. */}
-        <div hidden={activePage !== "upload"}>
+        <div hidden={activePage !== "analyze"}>
 
         {/* ── Results screen (opened directly when analysis completes) ────── */}
         {(scanFlow.step === "results" || scanFlow.step === "tracing") && (
@@ -2272,23 +2315,22 @@ export default function App() {
           </div>
         )}
 
-        {/* ── Upload flow (idle / fileSelected) ──────────────────────────── */}
+        {/* ── Analyze flow (idle / fileSelected) ─────────────────────────── */}
         {(scanFlow.step === "idle" || scanFlow.step === "fileSelected") && (
           <>
                 {uploadWizardStep === 1 && (
-                  <MechanicsPanel
+                  <ChooseFormatPanel
                     items={mechanics}
                     selectedId={selectedMechanicsId}
                     onSelect={(id) => {
                       setSelectedMechanicsId(id);
                       setCurrentVersion(null);
                     }}
-                    onExtract={onMechanicsExtract}
-                    onSaveProfile={onMechanicsSaveProfile}
                     onUpdateProfile={onMechanicsUpdateProfile}
                     onRename={onMechanicsRename}
                     onDelete={onMechanicsDelete}
                     onContinue={() => advanceUploadWizard(2)}
+                    onGoUploadMechanics={openUploadMechanics}
                     onShowSteps={() => setJourneyOpen(true)}
                     busy={mechanicsBusy}
                     tier={tier}

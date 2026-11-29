@@ -9,14 +9,14 @@ Vocabulary
 formatting unit
     One measured element inside a category (a text line or a heading's style for Fonts,
     one page side for Margins, the first line of a multi-line paragraph for Indentation,
-    a pair of adjacent lines or a paragraph's word spacing for Spacing, a long body line
-    for Alignment, one page-number placement for Pagination).
+    each visual line (DOCX) or each pair of adjacent visual lines (PDF) for Spacing,
+    a long body line for Alignment, one page-number placement for Pagination).
     A unit either passes or fails its category's rule.
     Captions units are caption lines (style/form) and table/figure objects (placement)
     when table/figure layout rules are set.
 issue occurrence
     One detected violation of one issue type at one location. A failed unit produces at
-    least one occurrence and may produce several (a line in the wrong font family *and*
+    least one occurrence and may produce several (a word in the wrong font family *and*
     size is one failed Fonts unit but two occurrences). Some checks are document-level and
     produce occurrences without any unit (paper size/orientation). Citations use marker-line
     units when a style is set. Captions use caption-line and object-placement units.

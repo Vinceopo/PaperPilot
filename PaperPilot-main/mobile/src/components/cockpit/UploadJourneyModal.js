@@ -5,8 +5,9 @@ import { colors } from "../../theme";
 export const UPLOAD_JOURNEY = [
   {
     step: 1,
-    label: "Upload Mechanics",
-    description: "Choose the format rules: a saved guide, a new upload, or fields you set yourself.",
+    label: "Choose Format",
+    description:
+      "Select a format from your List of Uploaded Formats (add new ones under Upload Mechanics).",
   },
   {
     step: 2,
