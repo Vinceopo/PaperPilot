@@ -201,6 +201,8 @@ export default function UploadScreen({ navigation }) {
   );
   const [oversizeBytes, setOversizeBytes] = useState(null);
   const [rejection, setRejection] = useState(null);
+  /** Persistent note under the Browse filename (survives dismissing the error dialog). */
+  const [mechFileStatus, setMechFileStatus] = useState("");
   const [extractMeta, setExtractMeta] = useState(null);
   const [extracting, setExtracting] = useState(false);
   const [conflictNotice, setConflictNotice] = useState(null);
@@ -375,6 +377,7 @@ export default function UploadScreen({ navigation }) {
 
   function clearUploadDraft() {
     setMechFile(null);
+    setMechFileStatus("");
     setExtractMeta(null);
     setConflictNotice(null);
     setUploadForm(emptyMechanicsForm());
@@ -387,12 +390,17 @@ export default function UploadScreen({ navigation }) {
     setConflictNotice(null);
     setNameError("");
     setMechFile(file);
+    setMechFileStatus("");
     setExtractMeta(null);
     setExtracting(true);
     try {
       const data = await onExtractMechanics(file);
       if (!data) {
-        setMechError("Could not extract format mechanics from this file.");
+        const message = "Could not extract format mechanics from this file.";
+        setMechFile(file);
+        setExtractMeta(null);
+        setMechFileStatus(message);
+        setMechError(message);
         return;
       }
       setExtractMeta({
@@ -406,6 +414,7 @@ export default function UploadScreen({ navigation }) {
         gemini_available: data.gemini_available !== false,
         gemini_used: Boolean(data.gemini_used),
       });
+      setMechFileStatus("");
       // Fill found rules; any field the guide omits becomes IGNORE (auto-pass).
       // Chosen conflict values are already in data.rules, so they stay filled (not ignored).
       setUploadForm(
@@ -418,7 +427,13 @@ export default function UploadScreen({ navigation }) {
       );
       setConflictNotice(conflictNoticeFromExtract(data.conflicts));
     } catch (err) {
-      setMechError(err.message || "Extraction failed.");
+      // Keep mechFile so Browse still shows the filename after rejection
+      // (e.g. multi-column layouts). Clear extract meta so Format Fields stay hidden.
+      const message = err.message || "Extraction failed.";
+      setExtractMeta(null);
+      setMechFile(file);
+      setMechFileStatus(message);
+      setMechError(message);
     } finally {
       setExtracting(false);
     }
@@ -429,18 +444,24 @@ export default function UploadScreen({ navigation }) {
     const issue = validateMechanicsFile(file, maxBytes);
     if (issue === "oversize") {
       setMechFile(null);
+      setMechFileStatus("");
       setMechError("");
       setMechSuccess("");
       setConflictNotice(null);
       setOversizeBytes(file.size);
       return;
     }
+    // Show the picked file name on Browse immediately (kept even if extract fails).
+    setMechFile(file);
+    setExtractMeta(null);
+    setMechSuccess("");
+    setMechFileStatus("");
     if (issue) {
+      setMechFileStatus(issue);
       setMechError(issue);
-      setMechSuccess("");
-      setMechFile(file);
       return;
     }
+    setMechError("");
     setConfirm({
       title: "Extract format fields?",
       message: `PaperPilot will analyze “${file.name}” and fill Format Fields from the rules in that guide. Editing afterward is optional — you can save as-is.`,
@@ -1073,12 +1094,14 @@ export default function UploadScreen({ navigation }) {
                           <View style={styles.dropIcon}>
                             <Text style={styles.dropIconText}>↑</Text>
                           </View>
-                          <Text style={styles.dropTitle}>
+                          <Text style={styles.dropTitle} numberOfLines={3}>
                             {mechFile?.name || "Drop your format guide here"}
                           </Text>
-                          <Text style={styles.dropSub}>
+                          <Text style={[styles.dropSub, mechFileStatus ? { color: "#e11d48" } : null]}>
                             {mechFile
-                              ? `${formatFileSize(mechFile.size)} · Confirm extraction to fill Format Fields below`
+                              ? mechFileStatus
+                                ? `${formatFileSize(mechFile.size)} · ${mechFileStatus}`
+                                : `${formatFileSize(mechFile.size)} · Confirm extraction to fill Format Fields below`
                               : `Tap to browse · .pdf and .docx · Max ${formatFileSize(maxBytes)}`}
                           </Text>
                           <View style={styles.browsePill}>

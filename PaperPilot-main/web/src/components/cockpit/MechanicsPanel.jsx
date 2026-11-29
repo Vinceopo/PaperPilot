@@ -68,6 +68,8 @@ export default function MechanicsPanel({
   const [file, setFile] = useState(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  /** Persistent note under the Browse filename (survives dismissing the error dialog). */
+  const [fileStatus, setFileStatus] = useState("");
   const [uploadForm, setUploadForm] = useState(() => emptyMechanicsForm());
   const [customizeForm, setCustomizeForm] = useState(() => sampleMechanicsForm("My Custom Format"));
   const [extractMeta, setExtractMeta] = useState(null);
@@ -85,6 +87,7 @@ export default function MechanicsPanel({
 
   function clearUploadDraft() {
     setFile(null);
+    setFileStatus("");
     setExtractMeta(null);
     setConflictNotice(null);
     setUploadForm(emptyMechanicsForm());
@@ -115,6 +118,7 @@ export default function MechanicsPanel({
 
   function rejectOversize(nextFile) {
     setFile(null);
+    setFileStatus("");
     setExtractMeta(null);
     setConflictNotice(null);
     setError("");
@@ -139,6 +143,7 @@ export default function MechanicsPanel({
     setConflictNotice(null);
     const fileChanged = file !== nextFile;
     setFile(nextFile);
+    setFileStatus(issue && issue !== "oversize" ? issue : "");
     // Keep the previous preview mounted while a new extract runs so the PDF/DOCX
     // does not unmount and reload from scratch. Clear meta only when switching files.
     if (fileChanged) {
@@ -149,7 +154,11 @@ export default function MechanicsPanel({
     try {
       const data = await onExtract(nextFile);
       if (!data) {
-        setError("Could not extract format mechanics from this file.");
+        const message = "Could not extract format mechanics from this file.";
+        setFile(nextFile);
+        setExtractMeta(null);
+        setFileStatus(message);
+        setError(message);
         return;
       }
       setExtractMeta({
@@ -163,6 +172,7 @@ export default function MechanicsPanel({
         gemini_available: data.gemini_available !== false,
         gemini_used: Boolean(data.gemini_used),
       });
+      setFileStatus("");
       // Fill found rules; any field the guide omits becomes IGNORE (auto-pass).
       // Chosen conflict values are already in data.rules, so they stay filled (not ignored).
       setUploadForm(
@@ -175,7 +185,13 @@ export default function MechanicsPanel({
       );
       setConflictNotice(conflictNoticeFromExtract(data.conflicts));
     } catch (err) {
-      setError(err.message || "Extraction failed.");
+      // Keep `file` so Browse / drop zone still shows the filename after rejection
+      // (e.g. multi-column layouts). Clear extract meta so Format Fields stay hidden.
+      const message = err.message || "Extraction failed.";
+      setExtractMeta(null);
+      setFile(nextFile);
+      setFileStatus(message);
+      setError(message);
     } finally {
       setExtracting(false);
     }
@@ -188,11 +204,17 @@ export default function MechanicsPanel({
       rejectOversize(nextFile);
       return;
     }
+    // Show the picked file name on Browse / drop zone immediately (kept even if extract fails).
+    setFile(nextFile);
+    setExtractMeta(null);
+    setSuccess("");
+    setFileStatus("");
     if (issue) {
+      setFileStatus(issue);
       setError(issue);
-      setFile(nextFile);
       return;
     }
+    setError("");
     setConfirmAction({
       id: "extract",
       title: "Extract format fields?",
@@ -410,16 +432,18 @@ export default function MechanicsPanel({
                   <span className="grid h-11 w-11 place-items-center rounded-full bg-[#dcf7f2] text-3xl font-light text-[#16bfa8]">
                     ↑
                   </span>
-                  <span className="mt-3 text-sm font-bold text-slate-700">
+                  <span className="mt-3 max-w-full break-all text-sm font-bold text-slate-700">
                     {dragOver
                       ? "Release to upload"
                       : file
                         ? file.name
                         : "Drop your format guide here"}
                   </span>
-                  <span className="mt-2 text-sm text-slate-500">
+                  <span className={`mt-2 text-sm ${fileStatus ? "text-rose-600" : "text-slate-500"}`}>
                     {file
-                      ? `${formatFileSize(file.size)} · Confirm extraction to fill Format Fields beside this panel`
+                      ? fileStatus
+                        ? `${formatFileSize(file.size)} · ${fileStatus}`
+                        : `${formatFileSize(file.size)} · Confirm extraction to fill Format Fields beside this panel`
                       : `Drag & drop or browse · ${mechanicsPickerLimitHint(tier, maxBytes)}`}
                   </span>
                   <span className="mt-4 rounded-full border border-[#16bfa8] bg-white px-6 py-2 text-sm font-semibold text-[#109b89]">

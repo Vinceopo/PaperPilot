@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import fitz
@@ -49,6 +50,30 @@ class DocumentError(ValueError):
     pass
 
 
+MULTI_COLUMN_MESSAGE = (
+    "Multi-column layouts are not supported. Upload a single-column document."
+)
+# Horizontal gap (pt) between body column left edges — above typical first-line indent (~0.5–0.85").
+_COLUMN_SEPARATION_PT = 72.0
+# Minimum lines in each side-by-side cluster (avoids short TOC/table/callout rows).
+_COLUMN_MIN_LINES = 6
+# Absolute and relative vertical overlap required between the two column clusters.
+_COLUMN_Y_OVERLAP_PT = 72.0
+_COLUMN_Y_OVERLAP_PAGE_SHARE = 0.12
+# Each body column is typically ≤ ~55% of page width; full-width prose is wider.
+_COLUMN_MAX_WIDTH_PAGE_SHARE = 0.58
+# Require a visible gutter between the two column x-ranges (pt).
+_COLUMN_MIN_GUTTER_PT = 12.0
+# Ignore header/footer bands when clustering (pt from page edges).
+_COLUMN_EDGE_BAND_PT = 56.0
+# Ignore tiny labels (page numbers, lone markers) when clustering.
+_COLUMN_MIN_LINE_WIDTH_PT = 36.0
+# Column line-count balance: neither side may be a tiny satellite next to body text.
+_COLUMN_COUNT_RATIO_MAX = 4.0
+# Probe may skip deep pages; still scan enough body to catch journal layouts.
+_COLUMN_PROBE_MAX_PAGES = 8
+
+
 def validate_document(filename: str, data: bytes, max_bytes: int) -> str:
     suffix = Path(filename or "").suffix.lower()
     if suffix not in {".pdf", ".docx"}:
@@ -77,6 +102,7 @@ def validate_document(filename: str, data: bytes, max_bytes: int) -> str:
 
 def parse_document(data: bytes, file_type: str, on_progress=None) -> dict:
     try:
+        assert_single_column_document(data, file_type)
         if file_type == "pdf":
             return _parse_pdf(data, on_progress=on_progress)
         if on_progress:
@@ -102,6 +128,172 @@ def is_deferred_parse(parsed: dict | None) -> bool:
     return not (parsed.get("pages") or parsed.get("paragraphs"))
 
 
+def assert_single_column_document(
+    data: bytes,
+    file_type: str,
+    *,
+    max_pages: int | None = None,
+) -> None:
+    """Reject side-by-side body columns (journal / newspaper layout).
+
+    Tables with multiple cells are allowed; only true multi-column page layout
+    is blocked for Format Mechanics and Manuscript uploads.
+    """
+    kind = (file_type or "").strip().lower()
+    if kind == "pdf":
+        _assert_pdf_single_column(data, max_pages=max_pages)
+        return
+    if kind == "docx":
+        _assert_docx_single_column(data)
+        return
+
+
+def _assert_docx_single_column(data: bytes) -> None:
+    document = Document(io.BytesIO(data))
+    for section in document.sections:
+        cols = section._sectPr.find(qn("w:cols"))
+        if cols is None:
+            continue
+        num_raw = cols.get(qn("w:num"))
+        if num_raw is not None:
+            try:
+                if int(num_raw) > 1:
+                    raise DocumentError(MULTI_COLUMN_MESSAGE)
+            except (TypeError, ValueError):
+                pass
+        # Explicit per-column definitions (Word sometimes omits w:num).
+        if len(cols.findall(qn("w:col"))) > 1:
+            raise DocumentError(MULTI_COLUMN_MESSAGE)
+
+
+def _assert_pdf_single_column(data: bytes, *, max_pages: int | None = None) -> None:
+    with fitz.open(stream=data, filetype="pdf") as document:
+        if document.needs_pass:
+            raise DocumentError("Password-protected PDFs are not supported.")
+        page_count = int(document.page_count or 0)
+        if page_count <= 0:
+            return
+        if max_pages is None:
+            limit = page_count
+        else:
+            limit = min(page_count, max(1, int(max_pages)))
+        for page_index in range(limit):
+            page = document.load_page(page_index)
+            page_width = float(page.rect.width or 0) or 612.0
+            page_height = float(page.rect.height or 0) or 792.0
+            boxes = _pdf_page_line_boxes(page, page_width=page_width, page_height=page_height)
+            if _page_has_side_by_side_columns(boxes, page_width=page_width, page_height=page_height):
+                raise DocumentError(MULTI_COLUMN_MESSAGE)
+
+
+def _pdf_page_line_boxes(
+    page,
+    *,
+    page_width: float | None = None,
+    page_height: float | None = None,
+) -> list[list[float]]:
+    """Collect body text line bboxes from a PyMuPDF page (skip header/footer crumbs)."""
+    width = float(page_width if page_width is not None else (page.rect.width or 612.0)) or 612.0
+    height = float(page_height if page_height is not None else (page.rect.height or 792.0)) or 792.0
+    top_cut = _COLUMN_EDGE_BAND_PT
+    bottom_cut = max(0.0, height - _COLUMN_EDGE_BAND_PT)
+    boxes: list[list[float]] = []
+    raw = page.get_text("dict", sort=True) or {}
+    for block in raw.get("blocks") or []:
+        if block.get("type") != 0:
+            continue
+        for source_line in block.get("lines") or []:
+            spans = source_line.get("spans") or []
+            text = "".join(str(span.get("text") or "") for span in spans).strip()
+            if not text:
+                continue
+            bbox = source_line.get("bbox") or []
+            if len(bbox) < 4:
+                continue
+            x0, y0, x1, y1 = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+            # Skip header/footer bands and tiny markers (page numbers, lone dots).
+            if y1 <= top_cut or y0 >= bottom_cut:
+                continue
+            if (x1 - x0) < _COLUMN_MIN_LINE_WIDTH_PT:
+                continue
+            # Full-bleed titles rarely participate in column clustering.
+            if (x1 - x0) > 0.85 * width:
+                continue
+            boxes.append([x0, y0, x1, y1])
+    return boxes
+
+
+def _median(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return float(ordered[mid])
+    return float((ordered[mid - 1] + ordered[mid]) / 2.0)
+
+
+def _page_has_side_by_side_columns(
+    boxes: list[list[float]],
+    *,
+    page_width: float = 612.0,
+    page_height: float = 792.0,
+) -> bool:
+    """True for journal-style side-by-side body columns.
+
+    Single-column manuscripts (including indented paragraphs, short TOC rows,
+    and full-width prose plus a small side callout) must stay accepted.
+    """
+    width = float(page_width or 612.0) or 612.0
+    height = float(page_height or 792.0) or 792.0
+    if len(boxes) < _COLUMN_MIN_LINES * 2:
+        return False
+
+    lefts = [round(box[0] / 4) * 4 for box in boxes]
+    modes = [edge for edge, _count in Counter(lefts).most_common(4)]
+    if len(modes) < 2:
+        return False
+    left_mode, right_mode = sorted(modes[:2])
+    if (right_mode - left_mode) < _COLUMN_SEPARATION_PT:
+        return False
+
+    groups: dict[float, list[list[float]]] = {left_mode: [], right_mode: []}
+    for box in boxes:
+        anchor = min((left_mode, right_mode), key=lambda edge: abs(edge - box[0]))
+        groups[anchor].append(box)
+
+    left_boxes = groups[left_mode]
+    right_boxes = groups[right_mode]
+    if len(left_boxes) < _COLUMN_MIN_LINES or len(right_boxes) < _COLUMN_MIN_LINES:
+        return False
+
+    # Balance: a skinny sidebar next to full body text is not a two-column page.
+    ratio = max(len(left_boxes), len(right_boxes)) / max(
+        1.0, float(min(len(left_boxes), len(right_boxes)))
+    )
+    if ratio > _COLUMN_COUNT_RATIO_MAX:
+        return False
+
+    # True columns are narrow; full-width prose spanning most of the page is not.
+    max_col_width = _COLUMN_MAX_WIDTH_PAGE_SHARE * width
+    left_widths = [max(0.0, box[2] - box[0]) for box in left_boxes]
+    right_widths = [max(0.0, box[2] - box[0]) for box in right_boxes]
+    if _median(left_widths) > max_col_width or _median(right_widths) > max_col_width:
+        return False
+
+    # Require a clear gutter between the two x-ranges (not overlapping cells).
+    left_right_edge = max(box[2] for box in left_boxes)
+    right_left_edge = min(box[0] for box in right_boxes)
+    if (right_left_edge - left_right_edge) < _COLUMN_MIN_GUTTER_PT:
+        return False
+
+    ys0 = [box[1] for box in left_boxes]
+    ys1 = [box[1] for box in right_boxes]
+    overlap = min(max(ys0), max(ys1)) - max(min(ys0), min(ys1))
+    min_overlap = max(_COLUMN_Y_OVERLAP_PT, _COLUMN_Y_OVERLAP_PAGE_SHARE * height)
+    return overlap > min_overlap
+
+
 def probe_document(data: bytes, file_type: str, *, max_probe_pages: int = 2) -> dict:
     """Fast create-time check: password, page count, extractable text sample.
 
@@ -123,6 +315,17 @@ def _probe_pdf(data: bytes, max_probe_pages: int = 2) -> dict:
         if document.needs_pass:
             raise DocumentError("Password-protected PDFs are not supported.")
         page_count = int(document.page_count or 0)
+        # Column check covers more pages than the text sample (cheap bbox scan).
+        column_limit = min(page_count, max(_COLUMN_PROBE_MAX_PAGES, int(max_probe_pages or 2)))
+        for page_index in range(column_limit):
+            page = document.load_page(page_index)
+            page_width = float(page.rect.width or 0) or 612.0
+            page_height = float(page.rect.height or 0) or 792.0
+            boxes = _pdf_page_line_boxes(page, page_width=page_width, page_height=page_height)
+            if _page_has_side_by_side_columns(
+                boxes, page_width=page_width, page_height=page_height
+            ):
+                raise DocumentError(MULTI_COLUMN_MESSAGE)
         sample_parts: list[str] = []
         limit = min(page_count, max(1, int(max_probe_pages or 2)))
         for page_index in range(limit):
@@ -145,6 +348,7 @@ def _probe_pdf(data: bytes, max_probe_pages: int = 2) -> dict:
 
 
 def _probe_docx(data: bytes) -> dict:
+    _assert_docx_single_column(data)
     document = Document(io.BytesIO(data))
     parts: list[str] = []
     for paragraph in document.paragraphs[:50]:

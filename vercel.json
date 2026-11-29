@@ -1,8 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npm install --prefix PaperPilot-main/web && npm run build --prefix PaperPilot-main/web",
-  "outputDirectory": "PaperPilot-main/web/dist",
-  "installCommand": "npm install --prefix PaperPilot-main/web",
+  "buildCommand": "npm install --prefix PaperPilot-main/web && npm run build --prefix PaperPilot-main/web && rm -rf public && mkdir -p public && cp -R PaperPilot-main/web/dist/. public/",
   "headers": [
     {
       "source": "/index.html",
@@ -27,7 +25,7 @@
     "api/index.py": {
       "maxDuration": 300,
       "memory": 1024,
-      "includeFiles": "{PaperPilot-main/api/app/**,PaperPilot-main/api/requirements.txt}"
+      "includeFiles": "{PaperPilot-main/api/app/**,PaperPilot-main/api/requirements.txt,public/**}"
     },
     "api/webhooks/paymongo.py": {
       "maxDuration": 30,
@@ -37,14 +35,14 @@
   "rewrites": [
     {
       "source": "/api/((?!webhooks(?:/|$)).*)",
-      "destination": "/api/index"
+      "destination": "/api/index/$1"
     },
     {
       "source": "/api",
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api(?:/|$)|assets(?:/|$)).*)",
+      "source": "/((?!api(?:/|$)|assets(?:/|$)|favicon\\.ico$|favicon\\.svg$|apple-touch-icon\\.png$|icon-192\\.png$|icon-512\\.png$|site\\.webmanifest$).*)",
       "destination": "/index.html"
     }
   ]
