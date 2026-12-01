@@ -374,7 +374,6 @@ export default function FormatMechanicsFields({
   disabled,
   title = "Format Fields",
   tier = "free",
-  fillHeight = false,
 }) {
   const citationOptions = citationStylesForPlan(tier);
   const citationValue = (() => {
@@ -429,12 +428,8 @@ export default function FormatMechanicsFields({
     setHeadings(headings.filter((_, i) => i !== index));
   }
 
-  const shellClass = fillHeight
-    ? "flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#f8f9fb]"
-    : "flex max-h-[min(36rem,72vh)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#f8f9fb]";
-
   return (
-    <div className={shellClass}>
+    <div className="flex max-h-[min(32rem,70vh)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#f8f9fb]">
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3">
         <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">{title}</p>
         <p className="text-[10px] text-slate-400">Type any value — suggestions are optional</p>

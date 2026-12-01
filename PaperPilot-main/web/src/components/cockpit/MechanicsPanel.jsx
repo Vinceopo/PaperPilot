@@ -405,12 +405,8 @@ export default function MechanicsPanel({
       </div>
 
       {mode === "upload" && (
-        <div
-          className={`mt-6 grid gap-4 ${
-            showUploadEditor ? "lg:grid-cols-2 lg:items-stretch" : ""
-          }`}
-        >
-          <div className="flex min-h-0 flex-col">
+        <div className={`mt-6 grid gap-4 ${showUploadEditor ? "lg:grid-cols-2" : ""}`}>
+          <div>
             <label
               ref={dropRef}
               tabIndex={-1}
@@ -504,22 +500,19 @@ export default function MechanicsPanel({
           </div>
 
           {showUploadEditor && (
-            <div className="flex min-h-0 flex-col lg:h-full">
-              <p className="mb-2 shrink-0 text-xs text-slate-500">
+            <div>
+              <p className="mb-2 text-xs text-slate-500">
                 Review (optional) — primary action is to save the extracted fields as-is.
               </p>
-              <div className="min-h-0 flex-1">
-                <FormatMechanicsFields
-                  form={form}
-                  onChange={setForm}
-                  disabled={busy || extracting}
-                  title="Format Fields (from uploaded guide)"
-                  tier={tier}
-                  fillHeight
-                />
-              </div>
+              <FormatMechanicsFields
+                form={form}
+                onChange={setForm}
+                disabled={busy || extracting}
+                title="Format Fields (from uploaded guide)"
+                tier={tier}
+              />
               {/* assist_items still saved/used on scan; label chips hidden from UI */}
-              <div className="mt-3 flex shrink-0 flex-col gap-2 sm:flex-row">
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                 <button
                   type="button"
                   disabled={busy || extracting}
