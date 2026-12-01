@@ -125,6 +125,22 @@ export default function ChooseFormatPanel({
     };
   }
 
+  function requestSaveChanges(e) {
+    e?.preventDefault?.();
+    setError("");
+    setSuccess("");
+    const payload = buildUpdatePayload();
+    if (!payload) return;
+    setConfirmAction({
+      id: "save",
+      title: "Save format field changes?",
+      message: `Save your Format Fields edits to “${payload.name}”? These saved rules are what Analyze will use for any manuscript you check with this format.`,
+      confirmLabel: "Save changes",
+      tone: "primary",
+      payload,
+    });
+  }
+
   function requestContinue(e) {
     e?.preventDefault?.();
     setError("");
@@ -184,15 +200,19 @@ export default function ChooseFormatPanel({
     setConfirmBusy(true);
     setError("");
     try {
-      if (confirmAction.id === "continue") {
+      if (confirmAction.id === "save" || confirmAction.id === "continue") {
         try {
           if (!onUpdateProfile) {
             throw new Error("Updating format mechanics is not available.");
           }
           await onUpdateProfile(selectedId, confirmAction.payload);
-          setSuccess("Format selected.");
+          setSuccess(
+            confirmAction.id === "save"
+              ? "Format Fields saved. Analyze will use these rules for this format."
+              : "Format selected."
+          );
           setConfirmAction(null);
-          onContinue?.();
+          if (confirmAction.id === "continue") onContinue?.();
         } catch (err) {
           setConfirmAction(null);
           setError(err.message || "Could not update format mechanics. Please try again.");
@@ -454,20 +474,36 @@ export default function ChooseFormatPanel({
                 />
               </div>
 
-              <button
-                type="button"
-                disabled={!selectedId || panelBusy}
-                onClick={requestContinue}
-                className="mt-4 inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#16bfa8] px-4 text-sm font-bold text-white hover:bg-[#12ae99] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
-              >
-                {busy ? (
-                  <>
-                    <Spinner /> Saving…
-                  </>
-                ) : (
-                  "Select & Continue to Analyze"
-                )}
-              </button>
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  disabled={!selectedId || panelBusy || !onUpdateProfile}
+                  onClick={requestSaveChanges}
+                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-lg border border-[#16bfa8] bg-white px-4 text-sm font-bold text-[#129c8a] hover:bg-[#eefbf8] disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
+                >
+                  {busy ? (
+                    <>
+                      <Spinner /> Saving…
+                    </>
+                  ) : (
+                    "Save Format Fields"
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedId || panelBusy}
+                  onClick={requestContinue}
+                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-lg bg-[#16bfa8] px-4 text-sm font-bold text-white hover:bg-[#12ae99] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                >
+                  {busy ? (
+                    <>
+                      <Spinner /> Saving…
+                    </>
+                  ) : (
+                    "Select & Continue to Analyze"
+                  )}
+                </button>
+              </div>
             </>
           ) : (
             <div className="flex h-full min-h-[16rem] flex-col items-center justify-center text-center">

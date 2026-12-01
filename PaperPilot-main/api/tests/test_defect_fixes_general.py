@@ -144,6 +144,29 @@ class PageNumberDetectionTests(unittest.TestCase):
         marks = _pdf_page_marks({"metadata": {"format": "pdf"}}, [unit], 1)
         self.assertFalse(marks[0]["shown"])
 
+    def test_cover_date_year_near_bottom_is_not_a_page_folio(self):
+        """Body cover dates in the footer band must not count as printed page numbers."""
+        year = _pdf_line("2019", x0=280.0, y0=740.0, width=40.0, source="body", role="body")
+        dated = _pdf_line(
+            "October 2019",
+            x0=240.0,
+            y0=740.0,
+            width=140.0,
+            source="body",
+            role="title_page",
+        )
+        self.assertIsNone(_page_token_from_unit(year, page_count=12))
+        self.assertIsNone(_page_token_from_unit(dated, page_count=12))
+        marks = _pdf_page_marks({"metadata": {"format": "pdf"}}, [year, dated], 12)
+        self.assertFalse(marks[0]["shown"])
+
+    def test_real_footer_folio_still_wins_over_nearby_year(self):
+        year = _pdf_line("2019", x0=280.0, y0=720.0, width=40.0, source="body")
+        folio = _pdf_line("12", x0=300.0, y0=760.0, width=20.0, source="footer", role="pagination")
+        marks = _pdf_page_marks({"metadata": {"format": "pdf"}}, [year, folio], 20)
+        self.assertTrue(marks[0]["shown"])
+        self.assertEqual(marks[0]["value"], 12)
+
 
 class CaptionScopeAndLocationTests(unittest.TestCase):
     def test_heading_title_case_list_entry_does_not_arm_caption_casing(self):

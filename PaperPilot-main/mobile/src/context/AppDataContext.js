@@ -612,23 +612,35 @@ export function AppDataProvider({ children }) {
         assistItems: payload.assist_items || payload.assistItems,
       });
       mechanicsChangeRef.current += 1;
-      if (created?.id) {
+      const savedProfile = created?.id
+        ? {
+            ...created,
+            rules: created.rules || payload.rules || {},
+            ignored_fields: Array.isArray(created.ignored_fields)
+              ? created.ignored_fields
+              : Array.isArray(payload.ignored_fields)
+                ? payload.ignored_fields
+                : Array.isArray(payload.ignoredFields)
+                  ? payload.ignoredFields
+                  : [],
+          }
+        : null;
+      if (savedProfile?.id) {
         setMechanics((current) => {
-          const next = [created, ...current.filter((item) => item.id !== created.id)];
+          const next = [savedProfile, ...current.filter((item) => item.id !== savedProfile.id)];
           const uid = auth?.currentUser?.uid;
           if (uid) void saveCachedMechanics(next, uid);
           return next;
         });
-        setSelectedMechanicsId(created.id);
+        setSelectedMechanicsId(savedProfile.id);
       }
       try {
         const data = await listMechanics();
         const listed = withoutDeletedMechanics(itemsFrom(data, "mechanics"));
-        const merged =
-          created?.id && !listed.some((item) => item.id === created.id)
-            ? [created, ...listed]
-            : listed;
-        applyMechanicsList(merged, { allowEmpty: false, preferId: created?.id || "" });
+        const merged = savedProfile?.id
+          ? [savedProfile, ...listed.filter((item) => item.id !== savedProfile.id)]
+          : listed;
+        applyMechanicsList(merged, { allowEmpty: false, preferId: savedProfile?.id || "" });
       } catch {
         // The saved format is already on screen; the next refresh brings the full list.
       }
@@ -660,9 +672,21 @@ export function AppDataProvider({ children }) {
       });
       mechanicsChangeRef.current += 1;
       setMechanics((current) => {
-        const next = current.map((item) =>
-          item.id === mechanicsId ? { ...item, ...updated } : item
-        );
+        const next = current.map((item) => {
+          if (item.id !== mechanicsId) return item;
+          return {
+            ...item,
+            ...updated,
+            rules: updated?.rules != null ? updated.rules : payload.rules || {},
+            ignored_fields: Array.isArray(updated?.ignored_fields)
+              ? updated.ignored_fields
+              : Array.isArray(payload.ignored_fields)
+                ? payload.ignored_fields
+                : Array.isArray(payload.ignoredFields)
+                  ? payload.ignoredFields
+                  : [],
+          };
+        });
         const uid = auth?.currentUser?.uid;
         if (uid) void saveCachedMechanics(next, uid);
         return next;

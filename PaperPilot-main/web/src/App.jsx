@@ -1401,24 +1401,35 @@ export default function App() {
         assistItems: payload.assist_items,
       });
       mechanicsChangeRef.current += 1;
-      if (created?.id) {
+      // Just-saved profile is the source of truth for Format Fields the user edited.
+      const savedProfile = created?.id
+        ? {
+            ...created,
+            rules: created.rules || payload.rules || {},
+            ignored_fields: Array.isArray(created.ignored_fields)
+              ? created.ignored_fields
+              : Array.isArray(payload.ignored_fields)
+                ? payload.ignored_fields
+                : [],
+          }
+        : null;
+      if (savedProfile?.id) {
         setMechanics((current) => {
-          const next = [created, ...current.filter((item) => item.id !== created.id)];
+          const next = [savedProfile, ...current.filter((item) => item.id !== savedProfile.id)];
           const uid = auth?.currentUser?.uid;
           if (uid) saveCachedMechanics(next, uid);
           return next;
         });
-        setSelectedMechanicsId(created.id);
+        setSelectedMechanicsId(savedProfile.id);
       }
       try {
         const data = await listMechanics();
         const listed = withoutDeletedMechanics(itemsFrom(data, "mechanics"));
-        // Keep the just-saved profile even if the list endpoint lags behind the write.
-        const merged =
-          created?.id && !listed.some((item) => item.id === created.id)
-            ? [created, ...listed]
-            : listed;
-        applyMechanicsList(merged, { allowEmpty: false, preferId: created?.id || "" });
+        // Prefer the just-saved object over a list row that may lag or omit edits.
+        const merged = savedProfile?.id
+          ? [savedProfile, ...listed.filter((item) => item.id !== savedProfile.id)]
+          : listed;
+        applyMechanicsList(merged, { allowEmpty: false, preferId: savedProfile?.id || "" });
       } catch {
         // The saved format is already on screen; the next refresh brings the full list.
       }
@@ -1459,9 +1470,21 @@ export default function App() {
       });
       mechanicsChangeRef.current += 1;
       setMechanics((current) => {
-        const next = current.map((item) =>
-          item.id === mechanicsId ? { ...item, ...updated } : item
-        );
+        const next = current.map((item) => {
+          if (item.id !== mechanicsId) return item;
+          // Replace rules / ignored_fields entirely — never keep stale IGNORE flags
+          // from a previous extract when the user edited Format Fields.
+          return {
+            ...item,
+            ...updated,
+            rules: updated?.rules != null ? updated.rules : payload.rules || {},
+            ignored_fields: Array.isArray(updated?.ignored_fields)
+              ? updated.ignored_fields
+              : Array.isArray(payload.ignored_fields)
+                ? payload.ignored_fields
+                : [],
+          };
+        });
         const uid = auth?.currentUser?.uid;
         if (uid) saveCachedMechanics(next, uid);
         return next;

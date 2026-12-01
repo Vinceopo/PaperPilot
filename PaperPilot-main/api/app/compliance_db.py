@@ -220,11 +220,16 @@ def _mechanics_public(item: dict) -> dict:
         "source_filename": item["source_filename"],
         "file_type": item["file_type"],
         "rules": item.get("rules") or {},
+        # Always return a list so clients can clear stale IGNORE flags after edits.
+        "ignored_fields": [
+            str(value).strip()
+            for value in (item.get("ignored_fields") or [])
+            if str(value or "").strip()
+        ]
+        if isinstance(item.get("ignored_fields"), list)
+        else [],
         "created_at": item["created_at"],
     }
-    ignored = item.get("ignored_fields")
-    if isinstance(ignored, list) and ignored:
-        out["ignored_fields"] = [str(value) for value in ignored if str(value or "").strip()]
     assist = _sanitize_assist_items(item.get("assist_items"))
     if assist:
         out["assist_items"] = assist
@@ -278,12 +283,12 @@ def create_mechanics(
         "source_filename": filename,
         "file_type": file_type,
         "rules": rules,
+        # Persist whatever the user set in Format Fields (including an empty IGNORE list).
+        "ignored_fields": [
+            str(value).strip() for value in (ignored_fields or []) if str(value or "").strip()
+        ],
         "created_at": created,
     }
-    if ignored_fields:
-        item["ignored_fields"] = [
-            str(value).strip() for value in ignored_fields if str(value or "").strip()
-        ]
     cleaned_assist = _sanitize_assist_items(assist_items)
     if cleaned_assist:
         item["assist_items"] = cleaned_assist

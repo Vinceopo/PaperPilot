@@ -577,6 +577,27 @@ export default function UploadScreen({ navigation }) {
     };
   }
 
+  function requestSaveSavedFields() {
+    setMechError("");
+    setMechSuccess("");
+    const payload = buildUpdatePayload();
+    if (!payload) return;
+    const mechanicsId = selectedMechanicsId;
+    setConfirm({
+      title: "Save format field changes?",
+      message: `Save your Format Fields edits to “${payload.name}”? These saved rules are what Analyze will use for any manuscript you check with this format.`,
+      confirmLabel: "Save changes",
+      onConfirm: async () => {
+        try {
+          await onMechanicsUpdateProfile(mechanicsId, payload);
+          setMechSuccess("Format Fields saved. Analyze will use these rules for this format.");
+        } catch (err) {
+          setMechError(err.message || "Could not update format mechanics. Please try again.");
+        }
+      },
+    });
+  }
+
   function requestUpdateSaved() {
     setMechError("");
     setMechSuccess("");
@@ -1065,11 +1086,18 @@ export default function UploadScreen({ navigation }) {
                         ) : null}
 
                         <PrimaryButton
+                          title={mechanicsBusy ? "Saving…" : "Save Format Fields"}
+                          onPress={requestSaveSavedFields}
+                          busy={mechanicsBusy}
+                          disabled={!selectedMechanicsId || mechBusy}
+                          style={{ marginTop: 14 }}
+                        />
+                        <PrimaryButton
                           title={mechanicsBusy ? "Saving…" : "Select and Continue"}
                           onPress={requestUpdateSaved}
                           busy={mechanicsBusy}
                           disabled={!selectedMechanicsId || mechBusy}
-                          style={{ marginTop: 14 }}
+                          style={{ marginTop: 10 }}
                         />
                       </>
                     ) : (

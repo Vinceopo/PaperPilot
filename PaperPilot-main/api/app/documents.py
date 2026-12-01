@@ -77,8 +77,12 @@ _COLUMN_WIDTH_RATIO_MAX = 1.7
 _COLUMN_MIN_SPAN_PAGE_SHARE = 0.28
 # Most body lines on the page should belong to the two column clusters.
 _COLUMN_MIN_PARTICIPATION = 0.55
-# Row-aligned left/right partners are tables/forms/callouts, not flowing columns.
+# Row-aligned left/right partners are usually tables/forms/callouts, not flowing columns.
 _COLUMN_ROW_PAIR_MAX = 0.82
+# When baselines do align, a wide empty middle still means table/form — not journal columns.
+# Journal gutters stay tight; Word/PDF dual columns may share leading across both sides.
+_COLUMN_TABLE_GUTTER_PT = 55.0
+_COLUMN_TABLE_GUTTER_PAGE_SHARE = 0.09
 # Left-edge membership band around a column mode (pt).
 _COLUMN_ASSIGN_TOL_PT = 40.0
 # Probe may skip deep pages; still scan enough body to catch journal layouts.
@@ -299,6 +303,11 @@ def _modes_form_flowing_columns(
     right_boxes = _column_boxes_for_mode(
         boxes, right_mode, tol=tol, min_width=min_width, max_width=max_width
     )
+    # Drop spanning title/abstract/author lines that cross the gutter into the
+    # other column — those destroy gutter math on ACM-style first pages.
+    gutter_cut = max(_COLUMN_MIN_GUTTER_PT * 0.5, 8.0)
+    left_boxes = [box for box in left_boxes if float(box[2]) <= right_mode - gutter_cut]
+    right_boxes = [box for box in right_boxes if float(box[0]) >= left_mode + gutter_cut]
     if len(left_boxes) < _COLUMN_MIN_LINES or len(right_boxes) < _COLUMN_MIN_LINES:
         return False
 
@@ -337,16 +346,28 @@ def _modes_form_flowing_columns(
         return False
 
     # Tables/forms/callouts keep left/right partners on the same baseline.
-    # Flowing journal columns wrap independently, so same-y pairing stays lower.
+    # Flowing journal columns usually wrap independently (lower same-y pairing).
+    # Some generators keep equal leading across both columns, so high pairing alone
+    # is not enough — only treat as table/form when the empty middle is wide.
     paired = 0
     for left_box in left_boxes:
         left_y = float(left_box[1])
         if any(abs(left_y - float(right_box[1])) <= 2.5 for right_box in right_boxes):
             paired += 1
     if (paired / float(len(left_boxes))) >= _COLUMN_ROW_PAIR_MAX:
-        return False
+        gutter = right_left_edge - left_right_edge
+        table_gutter = max(_COLUMN_TABLE_GUTTER_PT, _COLUMN_TABLE_GUTTER_PAGE_SHARE * width)
+        if gutter > table_gutter:
+            return False
 
-    participation = (len(left_boxes) + len(right_boxes)) / float(len(boxes))
+    # Score participation only inside the column overlap band so full-width
+    # title/abstract chrome above the columns cannot hide a real dual layout.
+    band_lo = max(min(ys0), min(ys1)) - 6.0
+    band_hi = min(max(ys0), max(ys1)) + 6.0
+    region = [box for box in boxes if band_lo <= float(box[1]) <= band_hi]
+    if len(region) < _COLUMN_MIN_LINES * 2:
+        return False
+    participation = (len(left_boxes) + len(right_boxes)) / float(len(region))
     return participation >= _COLUMN_MIN_PARTICIPATION
 
 

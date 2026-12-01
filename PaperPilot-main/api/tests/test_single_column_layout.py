@@ -162,6 +162,59 @@ def _journal_two_column_with_title_pdf() -> bytes:
     return data
 
 
+def _acm_like_first_page_pdf() -> bytes:
+    """ACM-style first page: full-width title/authors/abstract, then two body columns.
+
+    Must be rejected — spanning chrome above the columns must not hide the layout.
+    """
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    y = 54.0
+    page.insert_text((72, y), "A LONG FULL WIDTH TITLE FOR AN ACM STYLE ARTICLE ABOUT SYSTEMS")
+    y += 28.0
+    for index in range(3):
+        page.insert_text(
+            (72, y),
+            f"Author Name {index + 1}, Affiliation Line Details University Campus",
+        )
+        y += 14.0
+    y += 10.0
+    abstract = fitz.Rect(72, y, 540, y + 120)
+    page.insert_textbox(
+        abstract,
+        "\n".join(
+            f"Abstract sentence number {index + 1} continuing with enough words."
+            for index in range(8)
+        ),
+        fontsize=9,
+        fontname="helv",
+    )
+    y = abstract.y1 + 20.0
+    left = fitz.Rect(54, y, 286, 760)
+    right = fitz.Rect(312, y, 558, 760)
+    page.insert_textbox(
+        left,
+        "\n".join(
+            f"Left body column line {index + 1} with journal prose content here."
+            for index in range(18)
+        ),
+        fontsize=9,
+        fontname="helv",
+    )
+    page.insert_textbox(
+        right,
+        "\n".join(
+            f"Right body column line {index + 1} with journal prose content here."
+            for index in range(18)
+        ),
+        fontsize=9,
+        fontname="helv",
+    )
+    data = document.tobytes()
+    document.close()
+    return data
+
+
 def _docx_bytes(*, columns: int = 1) -> bytes:
     document = Document()
     document.add_paragraph("Format mechanics sample body text for column layout tests.")
@@ -240,6 +293,15 @@ class SingleColumnLayoutTests(unittest.TestCase):
         with self.assertRaises(DocumentError) as raised:
             assert_single_column_document(data, "pdf")
         self.assertEqual(str(raised.exception), MULTI_COLUMN_MESSAGE)
+
+    def test_acm_like_first_page_with_abstract_is_rejected(self):
+        data = _acm_like_first_page_pdf()
+        with self.assertRaises(DocumentError) as raised:
+            assert_single_column_document(data, "pdf")
+        self.assertEqual(str(raised.exception), MULTI_COLUMN_MESSAGE)
+        with self.assertRaises(DocumentError) as raised_probe:
+            probe_document(data, "pdf")
+        self.assertEqual(str(raised_probe.exception), MULTI_COLUMN_MESSAGE)
 
     def test_short_side_clusters_are_not_rejected(self):
         data = _short_two_cluster_pdf()

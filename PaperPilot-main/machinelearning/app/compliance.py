@@ -1190,6 +1190,8 @@ def _line_fonts(unit: dict) -> list[tuple[str | None, float | None]]:
 SIZE_TOLERANCE = 0.75
 MARGIN_TOLERANCE = 0.15  # inches - Word/PDF rounding and printer offsets
 PAGE_NUMBER_RE = re.compile(r"^(?:page\s+)?\d{1,4}(?:\s*[/\-]\s*\d{1,4})?$", re.I)
+# Same 19xx/20xx band as year-range heading rejection — calendar years are body dates, not folios.
+CALENDAR_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
 CHAPTER_RE = re.compile(r"^(?:chapter|ch\.?)\s+(?:\d+|[ivxlcdm]+)\b", re.I)
 TABLE_CAPTION_RE = re.compile(r"^\s*table\s+\d+\b", re.I)
 FIGURE_CAPTION_RE = re.compile(r"^\s*figure\s+\d+\b", re.I)
@@ -1825,7 +1827,7 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
         if not text:
             unit["role"] = "empty"
             continue
-        if PAGE_NUMBER_RE.match(text) or _is_running_edge(unit, rules):
+        if _is_page_number_text(text) or _is_running_edge(unit, rules):
             unit["role"] = "pagination"
             continue
         # Table cells are never headings — including cells that mention "Chapter I".
@@ -2313,7 +2315,7 @@ def _pdf_body_lines(page: dict, rules: dict) -> list[dict]:
         if not bbox or len(bbox) < 4:
             continue
         text = (line.get("text") or "").strip()
-        if not text or PAGE_NUMBER_RE.match(text):
+        if not text or _is_page_number_text(text):
             continue
         fallback.append(line)
         if bbox[1] <= header_band or bbox[3] >= height - footer_band:
@@ -3225,26 +3227,61 @@ def _format_page_value(value: int, style: str) -> str:
     return str(value)
 
 
-def _page_token(text: str) -> tuple[int, str] | None:
+def _arabic_folio_plausible(value: int, page_count: int | None = None) -> bool:
+    """True when an arabic token can be a printed folio for this file (not a body date/ID).
+
+    Rule #1: no sample-specific values — only calendar-year shape + length relative to
+    the manuscript page count.
+    """
+    if value <= 0:
+        return False
+    if CALENDAR_YEAR_RE.match(str(value)):
+        # Accept a year-sized folio only when the file itself is long enough to need it.
+        if page_count is None or value > page_count:
+            return False
+    if page_count is not None and page_count > 0 and value > max(page_count + 50, page_count * 2):
+        return False
+    return True
+
+
+def _is_page_number_text(text: str, page_count: int | None = None) -> bool:
+    """PAGE_NUMBER_RE plus folio plausibility (bare calendar years are body dates)."""
+    value = (text or "").strip()
+    if not value or not PAGE_NUMBER_RE.match(value):
+        return False
+    if CALENDAR_YEAR_RE.match(value):
+        return _arabic_folio_plausible(int(value), page_count)
+    if value.isdigit():
+        return _arabic_folio_plausible(int(value), page_count)
+    return True
+
+
+def _page_token(text: str, page_count: int | None = None) -> tuple[int, str] | None:
     """A printed page number ('7', 'iv', 'Page 3 of 10', '- 12 -') -> (value, style)."""
     match = PAGE_TOKEN_RE.match((text or "").strip())
     if not match:
         return None
     token = match.group(1)
     if token.isdigit():
-        return int(token), "arabic"
+        number = int(token)
+        if not _arabic_folio_plausible(number, page_count):
+            return None
+        return number, "arabic"
     if not ROMAN_RE.match(token):
         return None
     style = "roman_lower" if token.islower() else "roman_upper" if token.isupper() else "other"
     return _roman_to_int(token), style
 
 
-def _page_token_style(token: str) -> tuple[int, str] | None:
+def _page_token_style(token: str, page_count: int | None = None) -> tuple[int, str] | None:
     value = (token or "").strip()
     if not value:
         return None
     if value.isdigit():
-        return int(value), "arabic"
+        number = int(value)
+        if not _arabic_folio_plausible(number, page_count):
+            return None
+        return number, "arabic"
     if not ROMAN_RE.match(value):
         return None
     style = "roman_lower" if value.islower() else "roman_upper" if value.isupper() else "other"
@@ -3263,14 +3300,16 @@ NOT_RUNNING_HEAD_RE = re.compile(
 )
 
 
-def _page_token_from_unit(unit: dict) -> tuple[tuple[int, str], dict] | None:
+def _page_token_from_unit(
+    unit: dict, page_count: int | None = None
+) -> tuple[tuple[int, str], dict] | None:
     """Find a folio on an edge-band unit, including surname+number and multi-span headers.
 
     Returns ((value, style), geometry_unit) where geometry_unit carries the bbox used for
     placement (prefer the number span when present).
     """
     text = (unit.get("text") or "").strip()
-    whole = _page_token(text)
+    whole = _page_token(text, page_count)
     if whole:
         return whole, unit
 
@@ -3283,7 +3322,7 @@ def _page_token_from_unit(unit: dict) -> tuple[tuple[int, str], dict] | None:
         bare = BARE_PAGE_TOKEN_RE.match(span_text)
         if not bare:
             continue
-        token = _page_token_style(bare.group(1))
+        token = _page_token_style(bare.group(1), page_count)
         if not token:
             continue
         bbox = span.get("bbox") or unit.get("bbox")
@@ -3329,7 +3368,7 @@ def _page_token_from_unit(unit: dict) -> tuple[tuple[int, str], dict] | None:
             and not NOT_RUNNING_HEAD_RE.match(head)
             and not NOT_RUNNING_HEAD_RE.match(text)
         ):
-            token = _page_token_style(match.group("folio"))
+            token = _page_token_style(match.group("folio"), page_count)
             if token:
                 return token, unit
     return None
@@ -3540,7 +3579,7 @@ def _pdf_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[di
                     break
             if not in_band:
                 continue
-            found = _page_token_from_unit(unit)
+            found = _page_token_from_unit(unit, page_count)
             if not found:
                 continue
             token, geo_unit = found
