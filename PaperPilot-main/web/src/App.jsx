@@ -748,6 +748,9 @@ export default function App() {
 
   // Keep the URL hash in sync so dashboard links are real destinations.
   // Compliance results use `#/results` so a hard refresh can fall back to My Manuscripts.
+  // Only mirror state → URL here. Never call leaveResultsForWizard / openFullResults
+  // (that fought the sidebar: opening Compliance Result while hash was still
+  // `#/analyze` got immediately undone).
   useEffect(() => {
     const onResults =
       Boolean(scanFlow.result) &&
@@ -911,6 +914,16 @@ export default function App() {
         setLeaveAnalyzingConfirm({
           run: () => setActivePage(page),
         });
+        return;
+      }
+      // `#/analyze` must open the Choose Format wizard even while a compliance
+      // result is still in memory (sidebar "Compliance Result" can reopen it).
+      if (page === "analyze") {
+        const step = scanFlowRef.current?.step;
+        if (step === "results" || step === "tracing" || step === "summary") {
+          scanFlowRef.current?.leaveResultsForWizard?.();
+        }
+        setActivePage("analyze");
         return;
       }
       setActivePage((current) => (current === page ? current : page));
@@ -1770,16 +1783,34 @@ export default function App() {
     });
   }
 
+  function setDashboardHash(hash) {
+    try {
+      if (window.location.hash === hash) return;
+      window.history.replaceState(
+        {},
+        "",
+        `${window.location.pathname}${window.location.search}${hash}`
+      );
+    } catch {
+      // Ignore environments without history/hash.
+    }
+  }
+
   function openChooseFormatAnalyze() {
-    // Resume the analyze wizard / results; do not bounce to My Manuscripts.
+    // Sidebar is source of truth: always open the Choose Format wizard.
+    // Keep any saved compliance result so "Compliance Result" still works.
     requestLeaveWhileAnalyzing(() => {
       const step = scanFlowRef.current?.step;
-      if (step !== "idle" && step !== "fileSelected") {
-        setActivePage("analyze");
-        return;
+      const leavingResults = step === "results" || step === "tracing" || step === "summary";
+      if (leavingResults) {
+        scanFlowRef.current?.leaveResultsForWizard?.();
       }
       setActivePage("analyze");
-      if (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlowRef.current?.file))) {
+      setDashboardHash(hashForPage("analyze"));
+      if (
+        leavingResults ||
+        (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlowRef.current?.file)))
+      ) {
         resetUploadWizard(1);
       }
     });
@@ -1806,17 +1837,15 @@ export default function App() {
   const analyzeNavActive = activePage === "analyze" && !viewingComplianceResult;
 
   function openComplianceResult() {
-    if (!scanFlow.result) return;
+    if (!scanFlow.result && !scanFlowRef.current?.result) return;
     // If the API finished while the analyzing screen is still up, open results
     // instead of asking the user to abort a completed scan.
-    if (scanFlow.step === "analyzing") {
+    if (scanFlow.step === "analyzing" || analyzingRef.current) {
       setLeaveAnalyzingConfirm(null);
-      setActivePage("analyze");
-      scanFlow.openFullResults();
-      return;
     }
     setActivePage("analyze");
-    scanFlow.openFullResults();
+    scanFlowRef.current?.openFullResults?.();
+    setDashboardHash("#/results");
   }
 
   const navLabelClass = sidebarExpanded ? "" : "md:hidden";

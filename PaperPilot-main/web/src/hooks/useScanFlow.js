@@ -197,12 +197,12 @@ export function useScanFlow({
   }, [result]);
 
   const openFullResults = useCallback(() => {
-    if (result) setStep("results");
-  }, [result]);
+    if (resultRef.current) setStep("results");
+  }, []);
 
   const backToSummary = useCallback(() => {
-    if (result) setStep("results");
-  }, [result]);
+    if (resultRef.current) setStep("results");
+  }, []);
 
   const retry = useCallback(() => {
     setError("");
@@ -275,6 +275,14 @@ export function useScanFlow({
     setStep("idle");
   }, []);
 
+  /** Leave Compliance Result / tracing for the Choose Format wizard without clearing the saved result. */
+  const leaveResultsForWizard = useCallback(() => {
+    setError("");
+    setDownloadError("");
+    setScanProgress(INITIAL_PROGRESS);
+    setStep(file ? "fileSelected" : "idle");
+  }, [file]);
+
   return {
     step,
     file,
@@ -293,6 +301,7 @@ export function useScanFlow({
     downloadReport,
     uploadNewVersion,
     backToDashboard,
+    leaveResultsForWizard,
     showSavedResult,
     patchResult,
     syncVersionNumber,

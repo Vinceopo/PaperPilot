@@ -249,19 +249,15 @@ function ScanResultBody({ navigation }) {
       displayIssueCount,
     };
   });
-  // Total Units stay unit-based; Non-Compliant must equal Total issues found (traced cards).
-  const tracedTotal = Object.values(tracedByCategory).reduce(
-    (sum, n) => sum + Math.max(0, Number(n) || 0),
-    0
-  );
-  const { total: totalUnits } = reconcileDisplayedUnits(
+  // Units vs issue cards are separate metrics — keep header tiles unit-consistent.
+  const {
+    total: totalUnits,
+    compliant: compliantUnits,
+    nonCompliant: nonCompliantUnits,
+  } = reconcileDisplayedUnits(
     { unitsChecked, unitsPassed, unitsFailed },
     categoryCards,
   );
-  const nonCompliantUnits = Math.max(0, Math.round(Number(tracedTotal) || 0));
-  const compliantUnits = hasValue(totalUnits)
-    ? Math.max(0, Math.round(Number(totalUnits)) - nonCompliantUnits)
-    : null;
   // Bar shares only - percent numbers are not shown in the public results UI.
   const fromOverallUnits =
     hasValue(totalUnits) && totalUnits > 0 && hasValue(nonCompliantUnits)

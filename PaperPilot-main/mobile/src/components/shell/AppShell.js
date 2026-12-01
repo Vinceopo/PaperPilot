@@ -199,24 +199,29 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
         }}
         onAnalyze={() => {
           requestLeaveWhileAnalyzing(() => {
-            if (scanFlow.step !== "idle" && scanFlow.step !== "fileSelected") {
-              navigation.navigate("Upload", { face: "analyze" });
-              return;
-            }
-            if (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlow.file))) {
+            const step = scanFlow.step;
+            if (step === "results" || step === "documentTrace" || step === "summary") {
+              scanFlow.leaveResultsForWizard?.();
+              resetUploadWizard(1);
+            } else if (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlow.file))) {
               resetUploadWizard(1);
             }
-            navigation.navigate("Upload", { face: "analyze" });
+            navigation.navigate("Upload", { face: "analyze", chooseFormat: true });
           });
         }}
         onManuscripts={() => requestLeaveWhileAnalyzing(() => navigation.navigate("Library"))}
         onComplianceResult={() => {
-          if (isAnalyzing && scanFlow?.result) {
+          if (!scanFlow?.result) return;
+          if (isAnalyzing) {
             setLeaveAnalyzingConfirm(null);
+            scanFlow.openFullResult?.();
             navigation.navigate("Results");
             return;
           }
-          requestLeaveWhileAnalyzing(() => navigation.navigate("Results"));
+          requestLeaveWhileAnalyzing(() => {
+            scanFlow.openFullResult?.();
+            navigation.navigate("Results");
+          });
         }}
         onAccount={() => requestLeaveWhileAnalyzing(() => navigation.navigate("Account"))}
         onSignOut={() => requestLeaveWhileAnalyzing(() => signOutUser(auth))}

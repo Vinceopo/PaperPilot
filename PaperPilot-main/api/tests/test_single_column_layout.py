@@ -96,6 +96,72 @@ def _side_callout_pdf() -> bytes:
     return data
 
 
+def _two_column_table_pdf() -> bytes:
+    """Row-aligned two-column table — tables must stay accepted."""
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    y = 72.0
+    for row in range(20):
+        page.insert_text((54, y), f"Left table cell content row {row + 1} value")
+        page.insert_text((320, y), f"Right table cell content row {row + 1} value")
+        y += 18
+    data = document.tobytes()
+    document.close()
+    return data
+
+
+def _mechanics_field_value_pdf() -> bytes:
+    """Format-mechanics style field/value rows — must stay accepted."""
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    y = 72.0
+    page.insert_text((72, y), "FORMAT MECHANICS")
+    y += 28
+    for index in range(16):
+        page.insert_text((72, y), f"Field {index + 1} left label name")
+        page.insert_text((340, y), f"Value {index + 1} right side data")
+        y += 20
+    data = document.tobytes()
+    document.close()
+    return data
+
+
+def _blockquote_short_lines_pdf() -> bytes:
+    """Body + deeper short quote lines — must stay accepted as single column."""
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    y = 72.0
+    for index in range(24):
+        x = 72.0 if index % 3 == 0 else 180.0
+        page.insert_text((x, y), f"Line number {index} with some words")
+        y += 16
+    data = document.tobytes()
+    document.close()
+    return data
+
+
+def _journal_two_column_with_title_pdf() -> bytes:
+    """True two-column journal page with a spanning title — must still reject."""
+    document = fitz.open()
+    page = document.new_page(width=612, height=792)
+    page.insert_text((72, 60), "Journal Article Title That Spans The Full Width Of The Page Area")
+    left = fitz.Rect(48, 100, 280, 720)
+    right = fitz.Rect(312, 100, 564, 720)
+    left_text = "\n".join(
+        f"Left column sentence {index + 1} fills this narrow column of text."
+        for index in range(14)
+    )
+    right_text = "\n".join(
+        f"Right column sentence {index + 1} fills this narrow column of text."
+        for index in range(14)
+    )
+    page.insert_textbox(left, left_text, fontsize=10, fontname="helv")
+    page.insert_textbox(right, right_text, fontsize=10, fontname="helv")
+    data = document.tobytes()
+    document.close()
+    return data
+
+
 def _docx_bytes(*, columns: int = 1) -> bytes:
     document = Document()
     document.add_paragraph("Format mechanics sample body text for column layout tests.")
@@ -139,6 +205,22 @@ class SingleColumnLayoutTests(unittest.TestCase):
         assert_single_column_document(data, "pdf")
         parse_document(data, "pdf")
 
+    def test_two_column_table_is_not_rejected(self):
+        data = _two_column_table_pdf()
+        assert_single_column_document(data, "pdf")
+        parse_document(data, "pdf")
+        probe_document(data, "pdf")
+
+    def test_mechanics_field_value_rows_are_not_rejected(self):
+        data = _mechanics_field_value_pdf()
+        assert_single_column_document(data, "pdf")
+        parse_document(data, "pdf")
+
+    def test_blockquote_short_lines_are_not_rejected(self):
+        data = _blockquote_short_lines_pdf()
+        assert_single_column_document(data, "pdf")
+        parse_document(data, "pdf")
+
     def test_two_column_pdf_is_rejected_on_parse_and_probe(self):
         data = _two_column_pdf()
         with self.assertRaises(DocumentError) as raised:
@@ -152,6 +234,12 @@ class SingleColumnLayoutTests(unittest.TestCase):
         with self.assertRaises(DocumentError) as raised_probe:
             probe_document(data, "pdf")
         self.assertEqual(str(raised_probe.exception), MULTI_COLUMN_MESSAGE)
+
+    def test_journal_two_column_with_title_is_rejected(self):
+        data = _journal_two_column_with_title_pdf()
+        with self.assertRaises(DocumentError) as raised:
+            assert_single_column_document(data, "pdf")
+        self.assertEqual(str(raised.exception), MULTI_COLUMN_MESSAGE)
 
     def test_short_side_clusters_are_not_rejected(self):
         data = _short_two_cluster_pdf()

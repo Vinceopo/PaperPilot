@@ -173,7 +173,8 @@ export default function MechanicsPanel({
         gemini_used: Boolean(data.gemini_used),
       });
       setFileStatus("");
-      // Fill found rules; any field the guide omits becomes IGNORE (auto-pass).
+      // Fill found rules; any field the guide omits becomes IGNORE (excluded from
+      // checking, scoring, and Score Breakdown categories — not a pass).
       // Chosen conflict values are already in data.rules, so they stay filled (not ignored).
       setUploadForm(
         fillEmptyFieldsWithIgnore(

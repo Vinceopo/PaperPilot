@@ -153,9 +153,9 @@ export function useScanFlow({
   }, []);
 
   const openFullResult = useCallback(() => {
-    if (!result) return;
+    if (!resultRef.current) return;
     setStep("results");
-  }, [result]);
+  }, []);
 
   const openDocumentTrace = useCallback((highlight) => {
     // null clears any prior pin so the preview does not jump until the user picks an issue.
@@ -248,6 +248,15 @@ export function useScanFlow({
     setStep("idle");
   }, []);
 
+  /** Leave Compliance Result for the Choose Format wizard without clearing the saved result. */
+  const leaveResultsForWizard = useCallback(() => {
+    setError("");
+    setDownloadError("");
+    setTraceHighlight(null);
+    setAnalyzeProgress(INITIAL_PROGRESS);
+    setStep(file ? "fileSelected" : "idle");
+  }, [file]);
+
   return {
     step,
     file,
@@ -267,6 +276,7 @@ export function useScanFlow({
     downloadReport,
     uploadNewVersion,
     backToDashboard,
+    leaveResultsForWizard,
     showSavedResult,
     patchResult,
     revealSummary,

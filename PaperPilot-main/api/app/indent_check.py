@@ -74,6 +74,43 @@ BACK_MATTER_LEAVE_RE = re.compile(
     re.I,
 )
 HEADING_ROLE_PREFIX = "heading"
+# Roles that are never body paragraphs for first-line / hanging indent rules.
+NON_BODY_INDENT_ROLES = frozenset({
+    "title_page",
+    "toc",
+    "caption",
+    "pagination",
+    "table",
+    "figure",
+    "header",
+    "footer",
+})
+# Standalone date / calendar lines (any locale-ish numeric or month form) — not body prose.
+DATE_LINE_RE = re.compile(
+    r"^(?:"
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"jan\.?|feb\.?|mar\.?|apr\.?|jun\.?|jul\.?|aug\.?|sep(?:t)?\.?|oct\.?|nov\.?|dec\.?)"
+    r"\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?"
+    r"|\d{1,2}(?:st|nd|rd|th)?\s+"
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"jan\.?|feb\.?|mar\.?|apr\.?|jun\.?|jul\.?|aug\.?|sep(?:t)?\.?|oct\.?|nov\.?|dec\.?)"
+    r"(?:,?\s+\d{4})?"
+    r"|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}"
+    r"|\d{4}[/-]\d{1,2}[/-]\d{1,2}"
+    r"|\d{4}"
+    r")\.?$",
+    re.I,
+)
+# Short byline / affiliation / metadata stubs that are not indented body paragraphs.
+METADATA_LINE_RE = re.compile(
+    r"^(?:"
+    r"(?:by|prepared\s+by|submitted\s+by|authored?\s+by)\b.+"
+    r"|(?:dr|mr|mrs|ms|prof)\.?\s+[A-Z][\w'.-]+(?:\s+[A-Z][\w'.-]+){0,4}"
+    r"|[\w.&' -]{2,60}\s+university\b"
+    r"|[\w.&' -]{2,60}\s+college\b"
+    r")$",
+    re.I,
+)
 
 
 def _has_box(unit: dict) -> bool:
@@ -824,6 +861,31 @@ def _reference_section_line_ids(units: list[dict]) -> set[int]:
     return ids
 
 
+def _non_body_role(unit: dict) -> str | None:
+    """Return a skip reason when the unit role is not a body paragraph target."""
+    role = str(unit.get("role") or "body").strip().lower()
+    if role.startswith(HEADING_ROLE_PREFIX):
+        return "heading"
+    if role in NON_BODY_INDENT_ROLES:
+        return role
+    source = str(unit.get("source") or "").strip().lower()
+    if source in {"header", "footer", "chrome", "toc"}:
+        return source or "chrome"
+    return None
+
+
+def _looks_like_non_body_metadata(text: str, *, single_line: bool) -> str | None:
+    """Structural / pattern gates for dates and bylines — not sample-specific text."""
+    value = (text or "").strip()
+    if not value:
+        return "empty"
+    if DATE_LINE_RE.match(value):
+        return "date"
+    if single_line and METADATA_LINE_RE.match(value):
+        return "metadata"
+    return None
+
+
 def eligibility(
     paragraph: dict,
     units: list[dict],
@@ -850,6 +912,23 @@ def eligibility(
     page = int(first.get("page_index") or 0)
     if start_page is not None and (page + 1) < int(start_page):
         return False, "before_start_page"
+
+    role_skip = _non_body_role(first)
+    if role_skip:
+        return False, role_skip
+    # Dates / bylines before nested-role checks so a merged front-matter block
+    # still reports the primary non-body reason for the opening line.
+    meta_skip = _looks_like_non_body_metadata(text, single_line=True)
+    if meta_skip:
+        return False, meta_skip
+    # Any non-body role inside the paragraph (merged caption/title wrappers).
+    for line in lines[1:]:
+        nested = _non_body_role(line)
+        if nested:
+            return False, nested
+        nested_meta = _looks_like_non_body_metadata(_text(line), single_line=True)
+        if nested_meta:
+            return False, nested_meta
 
     if first.get("table_row") or first.get("source") == "table" or _looks_like_table_row(first):
         return False, "table"

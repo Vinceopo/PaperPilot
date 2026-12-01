@@ -214,15 +214,16 @@ export default function ScanResultsScreen({
     };
   });
 
-  // Total Units stay unit-based; Non-Compliant must equal Total issues found (traced cards).
-  const { total: totalUnits } = reconcileDisplayedUnits(
+  // Units and issue cards are different metrics (scoring.py). Header tiles use units only.
+  // Issue Tracing uses traced.total separately — never subtract issue cards from unit totals.
+  const {
+    total: totalUnits,
+    compliant: compliantUnits,
+    nonCompliant: nonCompliantUnits,
+  } = reconcileDisplayedUnits(
     { unitsChecked, unitsPassed, unitsFailed },
     categoryCards,
   );
-  const nonCompliantUnits = Math.max(0, Math.round(Number(traced.total) || 0));
-  const compliantUnits = hasValue(totalUnits)
-    ? Math.max(0, Math.round(Number(totalUnits)) - nonCompliantUnits)
-    : null;
   // Format Mechanics profile name only — never fall back to citation style (e.g. APA).
   const formatLabel = String(formatMechanicsName || "").trim() || "Format mechanics";
   // Bar shares only - percent numbers are not shown in the public results UI.

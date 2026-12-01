@@ -277,11 +277,21 @@ export default function UploadScreen({ navigation }) {
 
   // Upload New / sidebar pass { fresh: true } so we land on choose-format step 1
   // instead of bouncing back to Results while scanFlow state is still flushing.
+  // Sidebar "Choose a Format" passes { chooseFormat: true } — stay on the wizard.
   useEffect(() => {
     if (route.params?.fresh) {
       handleBackToDashboard();
       resetUploadWizard(1);
       navigation.setParams({ fresh: undefined });
+      return;
+    }
+    if (route.params?.chooseFormat) {
+      // leaveResultsForWizard may not have flushed yet — keep the flag until
+      // step leaves results, otherwise clearing it early bounces back to Results.
+      if (scanFlow.step === "results" || scanFlow.step === "documentTrace" || scanFlow.step === "summary") {
+        return;
+      }
+      navigation.setParams({ chooseFormat: undefined });
       return;
     }
     if (scanFlow.step === "results" && scanFlow.result) {
@@ -295,6 +305,7 @@ export default function UploadScreen({ navigation }) {
     scanFlow.result,
     navigation,
     route.params?.fresh,
+    route.params?.chooseFormat,
     handleBackToDashboard,
     resetUploadWizard,
   ]);
@@ -415,7 +426,8 @@ export default function UploadScreen({ navigation }) {
         gemini_used: Boolean(data.gemini_used),
       });
       setMechFileStatus("");
-      // Fill found rules; any field the guide omits becomes IGNORE (auto-pass).
+      // Fill found rules; any field the guide omits becomes IGNORE (excluded from
+      // checking, scoring, and Score Breakdown categories — not a pass).
       // Chosen conflict values are already in data.rules, so they stay filled (not ignored).
       setUploadForm(
         fillEmptyFieldsWithIgnore(

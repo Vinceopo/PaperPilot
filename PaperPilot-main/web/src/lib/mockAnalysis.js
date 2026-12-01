@@ -157,15 +157,15 @@ export async function downloadReport(result, opts = {}) {
   // ── Derived stats ─────────────────────────────────────────────────────────
   const issueRows = formatChecks.filter((c) => c && c.result !== "PASS");
   const issueTypes = issueRows.length;
-  // Non-Compliant must equal Total issues found (traced cards), same as live results UI.
-  const { total: totalUnits } = reconcileDisplayedUnits(
+  // Units vs issue cards are separate metrics — keep header tiles unit-consistent.
+  const {
+    total: totalUnits,
+    compliant: compliantUnits,
+    nonCompliant: nonCompliantUnits,
+  } = reconcileDisplayedUnits(
     { unitsChecked, unitsPassed, unitsFailed },
     categoryCards,
   );
-  const nonCompliantUnits = Math.max(0, Math.round(Number(traced.total) || 0));
-  const compliantUnits = hasValue(totalUnits)
-    ? Math.max(0, Math.round(Number(totalUnits)) - nonCompliantUnits)
-    : null;
 
   async function loadBrandLogo() {
     try {

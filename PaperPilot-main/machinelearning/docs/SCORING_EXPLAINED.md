@@ -76,7 +76,7 @@ overall_score = average(scores of categories that were actually measured)
 
 Only categories with `checked > 0` are included. Unmeasured categories do not drag the average.
 
-Blank / IGNORE / N/A mechanics fields still **measure** eligible units and mark them all **passed** (typically 100% on Score Breakdown). They count toward Overall. “Not applicable” is only for categories with nothing to measure — not for intentionally unset rules.
+Blank / IGNORE / N/A mechanics fields are **not checked**: `applicable: false`, `units_checked: 0`, status `not_applicable`. They do **not** count toward Overall and are **hidden** on Score Breakdown. That is exclusion, not a pass.
 
 ### Scan summary (Errors / Warnings / Checks)
 

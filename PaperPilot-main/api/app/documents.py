@@ -53,23 +53,34 @@ class DocumentError(ValueError):
 MULTI_COLUMN_MESSAGE = (
     "Multi-column layouts are not supported. Upload a single-column document."
 )
-# Horizontal gap (pt) between body column left edges — above typical first-line indent (~0.5–0.85").
-_COLUMN_SEPARATION_PT = 72.0
-# Minimum lines in each side-by-side cluster (avoids short TOC/table/callout rows).
-_COLUMN_MIN_LINES = 6
+# Horizontal gap (pt) between body column left edges — above deep block quotes (~1").
+_COLUMN_SEPARATION_PT = 90.0
+# Minimum prose lines in each flowing column (avoids short TOC/callout/table stubs).
+_COLUMN_MIN_LINES = 8
 # Absolute and relative vertical overlap required between the two column clusters.
-_COLUMN_Y_OVERLAP_PT = 72.0
-_COLUMN_Y_OVERLAP_PAGE_SHARE = 0.12
-# Each body column is typically ≤ ~55% of page width; full-width prose is wider.
-_COLUMN_MAX_WIDTH_PAGE_SHARE = 0.58
+_COLUMN_Y_OVERLAP_PT = 100.0
+_COLUMN_Y_OVERLAP_PAGE_SHARE = 0.18
+# Journal body columns sit in a mid-width band; labels/forms are narrower, full prose wider.
+_COLUMN_MIN_WIDTH_PAGE_SHARE = 0.26
+_COLUMN_MAX_WIDTH_PAGE_SHARE = 0.52
 # Require a visible gutter between the two column x-ranges (pt).
-_COLUMN_MIN_GUTTER_PT = 12.0
+_COLUMN_MIN_GUTTER_PT = 14.0
 # Ignore header/footer bands when clustering (pt from page edges).
 _COLUMN_EDGE_BAND_PT = 56.0
 # Ignore tiny labels (page numbers, lone markers) when clustering.
 _COLUMN_MIN_LINE_WIDTH_PT = 36.0
 # Column line-count balance: neither side may be a tiny satellite next to body text.
-_COLUMN_COUNT_RATIO_MAX = 4.0
+_COLUMN_COUNT_RATIO_MAX = 3.5
+# Median column widths should be similar for true dual body columns.
+_COLUMN_WIDTH_RATIO_MAX = 1.7
+# Each column must cover a real vertical run of the page (not a short inset).
+_COLUMN_MIN_SPAN_PAGE_SHARE = 0.28
+# Most body lines on the page should belong to the two column clusters.
+_COLUMN_MIN_PARTICIPATION = 0.55
+# Row-aligned left/right partners are tables/forms/callouts, not flowing columns.
+_COLUMN_ROW_PAIR_MAX = 0.82
+# Left-edge membership band around a column mode (pt).
+_COLUMN_ASSIGN_TOL_PT = 40.0
 # Probe may skip deep pages; still scan enough body to catch journal layouts.
 _COLUMN_PROBE_MAX_PAGES = 8
 
@@ -233,6 +244,112 @@ def _median(values: list[float]) -> float:
     return float((ordered[mid - 1] + ordered[mid]) / 2.0)
 
 
+def _percentile(values: list[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    clamped = min(1.0, max(0.0, float(fraction)))
+    index = int(round((len(ordered) - 1) * clamped))
+    return float(ordered[index])
+
+
+def _column_boxes_for_mode(
+    boxes: list[list[float]],
+    mode: float,
+    *,
+    tol: float,
+    min_width: float,
+    max_width: float,
+) -> list[list[float]]:
+    """Lines whose left edge sits on a column mode and whose width looks like body measure."""
+    matched: list[list[float]] = []
+    for box in boxes:
+        if abs(float(box[0]) - mode) > tol:
+            continue
+        width = max(0.0, float(box[2]) - float(box[0]))
+        if width < min_width or width > max_width:
+            continue
+        matched.append(box)
+    return matched
+
+
+def _modes_form_flowing_columns(
+    boxes: list[list[float]],
+    left_mode: float,
+    right_mode: float,
+    *,
+    page_width: float,
+    page_height: float,
+) -> bool:
+    """True when two left-edge modes behave like independent journal body columns."""
+    width = float(page_width or 612.0) or 612.0
+    height = float(page_height or 792.0) or 792.0
+    separation = right_mode - left_mode
+    if separation < _COLUMN_SEPARATION_PT:
+        return False
+
+    tol = min(_COLUMN_ASSIGN_TOL_PT, separation * 0.30)
+    min_width = _COLUMN_MIN_WIDTH_PAGE_SHARE * width
+    max_width = _COLUMN_MAX_WIDTH_PAGE_SHARE * width
+    left_boxes = _column_boxes_for_mode(
+        boxes, left_mode, tol=tol, min_width=min_width, max_width=max_width
+    )
+    right_boxes = _column_boxes_for_mode(
+        boxes, right_mode, tol=tol, min_width=min_width, max_width=max_width
+    )
+    if len(left_boxes) < _COLUMN_MIN_LINES or len(right_boxes) < _COLUMN_MIN_LINES:
+        return False
+
+    # Balance: a skinny sidebar next to body text is not a two-column page.
+    ratio = max(len(left_boxes), len(right_boxes)) / max(
+        1.0, float(min(len(left_boxes), len(right_boxes)))
+    )
+    if ratio > _COLUMN_COUNT_RATIO_MAX:
+        return False
+
+    left_widths = [max(0.0, box[2] - box[0]) for box in left_boxes]
+    right_widths = [max(0.0, box[2] - box[0]) for box in right_boxes]
+    median_left = _median(left_widths)
+    median_right = _median(right_widths)
+    width_ratio = max(median_left, median_right) / max(1.0, min(median_left, median_right))
+    if width_ratio > _COLUMN_WIDTH_RATIO_MAX:
+        return False
+
+    # Percentile gutter ignores rare outliers that still passed the width band.
+    left_right_edge = _percentile([box[2] for box in left_boxes], 0.90)
+    right_left_edge = _percentile([box[0] for box in right_boxes], 0.10)
+    if (right_left_edge - left_right_edge) < _COLUMN_MIN_GUTTER_PT:
+        return False
+
+    ys0 = [box[1] for box in left_boxes]
+    ys1 = [box[1] for box in right_boxes]
+    span_left = max(ys0) - min(ys0)
+    span_right = max(ys1) - min(ys1)
+    min_span = _COLUMN_MIN_SPAN_PAGE_SHARE * height
+    if span_left < min_span or span_right < min_span:
+        return False
+
+    overlap = min(max(ys0), max(ys1)) - max(min(ys0), min(ys1))
+    min_overlap = max(_COLUMN_Y_OVERLAP_PT, _COLUMN_Y_OVERLAP_PAGE_SHARE * height)
+    if overlap <= min_overlap:
+        return False
+
+    # Tables/forms/callouts keep left/right partners on the same baseline.
+    # Flowing journal columns wrap independently, so same-y pairing stays lower.
+    paired = 0
+    for left_box in left_boxes:
+        left_y = float(left_box[1])
+        if any(abs(left_y - float(right_box[1])) <= 2.5 for right_box in right_boxes):
+            paired += 1
+    if (paired / float(len(left_boxes))) >= _COLUMN_ROW_PAIR_MAX:
+        return False
+
+    participation = (len(left_boxes) + len(right_boxes)) / float(len(boxes))
+    return participation >= _COLUMN_MIN_PARTICIPATION
+
+
 def _page_has_side_by_side_columns(
     boxes: list[list[float]],
     *,
@@ -241,8 +358,10 @@ def _page_has_side_by_side_columns(
 ) -> bool:
     """True for journal-style side-by-side body columns.
 
-    Single-column manuscripts (including indented paragraphs, short TOC rows,
-    and full-width prose plus a small side callout) must stay accepted.
+    Single-column manuscripts must stay accepted, including:
+    - first-line / block-quote indents
+    - short TOC rows and side callouts
+    - two-column tables, field/value forms, and row-aligned comparison boxes
     """
     width = float(page_width or 612.0) or 612.0
     height = float(page_height or 792.0) or 792.0
@@ -250,48 +369,25 @@ def _page_has_side_by_side_columns(
         return False
 
     lefts = [round(box[0] / 4) * 4 for box in boxes]
-    modes = [edge for edge, _count in Counter(lefts).most_common(4)]
+    mode_counts = Counter(lefts)
+    # Need enough repeats to be a real column edge; try several frequent modes.
+    min_mode_count = max(4, _COLUMN_MIN_LINES // 2)
+    modes = [edge for edge, count in mode_counts.most_common(8) if count >= min_mode_count]
     if len(modes) < 2:
         return False
-    left_mode, right_mode = sorted(modes[:2])
-    if (right_mode - left_mode) < _COLUMN_SEPARATION_PT:
-        return False
 
-    groups: dict[float, list[list[float]]] = {left_mode: [], right_mode: []}
-    for box in boxes:
-        anchor = min((left_mode, right_mode), key=lambda edge: abs(edge - box[0]))
-        groups[anchor].append(box)
-
-    left_boxes = groups[left_mode]
-    right_boxes = groups[right_mode]
-    if len(left_boxes) < _COLUMN_MIN_LINES or len(right_boxes) < _COLUMN_MIN_LINES:
-        return False
-
-    # Balance: a skinny sidebar next to full body text is not a two-column page.
-    ratio = max(len(left_boxes), len(right_boxes)) / max(
-        1.0, float(min(len(left_boxes), len(right_boxes)))
-    )
-    if ratio > _COLUMN_COUNT_RATIO_MAX:
-        return False
-
-    # True columns are narrow; full-width prose spanning most of the page is not.
-    max_col_width = _COLUMN_MAX_WIDTH_PAGE_SHARE * width
-    left_widths = [max(0.0, box[2] - box[0]) for box in left_boxes]
-    right_widths = [max(0.0, box[2] - box[0]) for box in right_boxes]
-    if _median(left_widths) > max_col_width or _median(right_widths) > max_col_width:
-        return False
-
-    # Require a clear gutter between the two x-ranges (not overlapping cells).
-    left_right_edge = max(box[2] for box in left_boxes)
-    right_left_edge = min(box[0] for box in right_boxes)
-    if (right_left_edge - left_right_edge) < _COLUMN_MIN_GUTTER_PT:
-        return False
-
-    ys0 = [box[1] for box in left_boxes]
-    ys1 = [box[1] for box in right_boxes]
-    overlap = min(max(ys0), max(ys1)) - max(min(ys0), min(ys1))
-    min_overlap = max(_COLUMN_Y_OVERLAP_PT, _COLUMN_Y_OVERLAP_PAGE_SHARE * height)
-    return overlap > min_overlap
+    for index, first in enumerate(modes):
+        for second in modes[index + 1 :]:
+            left_mode, right_mode = sorted((first, second))
+            if _modes_form_flowing_columns(
+                boxes,
+                left_mode,
+                right_mode,
+                page_width=width,
+                page_height=height,
+            ):
+                return True
+    return False
 
 
 def probe_document(data: bytes, file_type: str, *, max_probe_pages: int = 2) -> dict:
@@ -1450,13 +1546,98 @@ def _clip_value(value: str, stop_words: tuple[str, ...]) -> str:
 
 def _looks_like_layout_rule(value: str) -> bool:
     """True when text is about table/figure captions or titles - not incidental mentions."""
+    text = value or ""
+    low = " ".join(text.lower().split())
+    # Manuscript packaging ("all sections / tables in one document") is not a caption rule.
+    if re.search(
+        r"(?i)\b(?:one|single|same)\s+document\b|"
+        r"\b(?:tables?|figures?|sections?)\b.{0,40}\b(?:included|contain(?:ed|s)?)\b|"
+        r"\bcontain(?:ed|s)?\b.{0,40}\b(?:one|single|same)\s+document\b",
+        low,
+    ) and not re.search(
+        r"(?i)\b(?:caption|table\s+title|figure\s+title|above|below|under|beneath|"
+        r"bold|italic|underline|title\s+case|all[\s-]?caps)\b",
+        low,
+    ):
+        return False
+    # Prefer captions/tables/figures. Bare "heading" alone is not a caption layout rule.
+    if re.search(r"(?i)\b(?:captions?|tables?|figures?|fig\.?)\b", text):
+        return True
+    if re.search(r"(?i)\bheading\s*[1-6]?\b", text) and not re.search(
+        r"(?i)\b(?:caption|table|figure)\b", text
+    ):
+        return False
+    # Bare "title case" / "title page" without a table/figure object is not a caption rule.
+    if re.search(r"(?i)\btitle\s+(?:case|page)\b", text) and not re.search(
+        r"(?i)\b(?:caption|table|figure|fig\.?)\b", text
+    ):
+        return False
     return bool(
         re.search(
-            r"(?i)\b(?:caption|title|heading|label|number(?:ed|ing)?|above|below|under|"
+            r"(?i)\b(?:label|number(?:ed|ing)?|above|below|under|"
             r"left[\s-]?align|right[\s-]?align|cent(?:er|re)|italic|bold|consecutive)\b",
-            value or "",
+            text,
         )
     )
+
+
+def _simplify_caption_layout_rule(value: str, *, kind: str = "table") -> str:
+    """Keep Layout for Tables/Figures short and checkable (Rule #1: only explicit caption rules).
+
+    Long title-page prose or "one document" notes are dropped. Template-style lines are kept.
+    """
+    text = " ".join(str(value or "").split()).strip()
+    if not text or not _looks_like_layout_rule(text):
+        return ""
+    label = "Table" if kind == "table" else "Figure"
+    low = text.lower()
+    # Already a compact template / embodied structure line — keep as-is (trimmed).
+    if re.search(rf"(?i)\b{label}\s*<number", text) or re.search(
+        rf"(?i)\b{label}\s+number\b.{{0,40}}\b(?:one line|next line)\b", text
+    ):
+        return text[:220]
+    # Strip title-page Title Case clauses that rode along with a real caption sentence.
+    clauses = [
+        bit.strip(" \t-:|")
+        for bit in re.split(r"(?<=[.!?])\s+|\s*;\s*", text)
+        if bit and bit.strip(" \t-:|")
+    ]
+    kept: list[str] = []
+    for clause in clauses or [text]:
+        clause_low = clause.lower()
+        if re.search(
+            r"\b(?:title\s+page|cover\s+page|manuscript\s+title|heading\s*[1-6]?)\b",
+            clause_low,
+        ) and not re.search(r"\b(?:captions?|table\s+title|figure\s+title)\b", clause_low):
+            continue
+        if not _looks_like_layout_rule(clause):
+            continue
+        kept.append(clause)
+    if not kept:
+        return ""
+    simplified = " ".join(kept)
+    # Compress to a short structure phrase only when prose states layout alone
+    # (keep bold/italic/Title Case/placement wording the checker must read).
+    has_style_or_placement = bool(
+        re.search(
+            r"(?i)\b(?:bold|italic|underline|title\s+case|all[\s-]?caps|uppercase|"
+            r"above|below|under|beneath)\b",
+            simplified,
+        )
+    )
+    if not has_style_or_placement:
+        if re.search(r"(?i)\bon(?:e)?\s+line\b", simplified) and not re.search(
+            r"(?i)\bnext\s+line\b", simplified
+        ):
+            return f"{label} number and title on one line"
+        if re.search(r"(?i)\b(?:next|second)\s+line\b", simplified) and re.search(
+            r"(?i)\b(?:number|label).{0,40}\b(?:title|caption)|(?:title|caption).{0,40}\b(?:number|label)",
+            simplified,
+        ):
+            if re.search(r"(?i)\btitle.{0,30}(?:then|followed).{0,20}(?:number|label)", simplified):
+                return f"Title on one line, {label} number on the next line"
+            return f"{label} number on one line, title on the next line"
+    return simplified[:220]
 
 
 def _prose_layout_sentence(flat: str, kind: str) -> str:
@@ -3463,7 +3644,9 @@ def derive_mechanics_rules(text: str) -> dict:
         "Table",
     )
     if table_layout and len(table_layout) > 3:
-        rules["table_layout_requirements"] = [table_layout[:300]]
+        simplified_table = _simplify_caption_layout_rule(table_layout, kind="table")
+        if simplified_table:
+            rules["table_layout_requirements"] = [simplified_table]
 
     figure_layout = _section_value(
         (
@@ -3478,7 +3661,9 @@ def derive_mechanics_rules(text: str) -> dict:
         "Figure",
     )
     if figure_layout and len(figure_layout) > 3:
-        rules["figure_layout_requirements"] = [figure_layout[:300]]
+        simplified_figure = _simplify_caption_layout_rule(figure_layout, kind="figure")
+        if simplified_figure:
+            rules["figure_layout_requirements"] = [simplified_figure]
 
     # Require citation/style language near APA/MLA/IEEE. Bare org / venue names
     # (IEEE 802.11, IEEE Transactions, sample bibliography lines) must not fill this.
@@ -3782,9 +3967,21 @@ def normalize_mechanics_rules(raw: dict | None) -> dict:
             rules[key] = lines
 
     for key in ("table_layout_requirements", "figure_layout_requirements"):
+        kind = "table" if key.startswith("table") else "figure"
         lines = _layout_lines(raw.get(key))
-        if lines:
-            rules[key] = lines
+        cleaned: list[str] = []
+        seen_layout: set[str] = set()
+        for item in lines:
+            simplified = _simplify_caption_layout_rule(item, kind=kind)
+            if not simplified:
+                continue
+            norm = re.sub(r"\s+", " ", simplified).strip().lower()
+            if not norm or norm in seen_layout:
+                continue
+            seen_layout.add(norm)
+            cleaned.append(simplified)
+        if cleaned:
+            rules[key] = cleaned
 
     if pagination_out and "pagination_requirements" not in rules:
         rules["pagination_requirements"] = [value for value in pagination_out.values() if isinstance(value, str)]

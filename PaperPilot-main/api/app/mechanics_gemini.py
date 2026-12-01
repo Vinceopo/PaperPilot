@@ -71,6 +71,13 @@ Known Format Fields schema (fill only when the guide clearly states a value):
 - pagination: { position, title_page, preliminary_style }
 - citation_style (APA|MLA|IEEE)
 - table_layout_requirements[] / figure_layout_requirements[]
+  SHORT caption rules only (line structure, bold/italic/underline, above/below).
+  Prefer compact forms the checker understands, e.g.
+  "Table number and title on one line" or
+  "Figure <number[1..n] : Figure Title <bold, underlined>".
+  NEVER copy title-page / heading "Title Case" into these fields unless the guide
+  explicitly says table/figure captions use Title Case.
+  NEVER put manuscript-packaging notes here ("all sections in one document").
 - page_break_requirements[]
 Do NOT invent values for fields the guide never mentions. Prefer seed_rules when already filled.
 If the same field is stated twice with different values, prefer the later mention in the guide.

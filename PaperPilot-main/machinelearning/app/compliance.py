@@ -3239,6 +3239,102 @@ def _page_token(text: str) -> tuple[int, str] | None:
     return _roman_to_int(token), style
 
 
+def _page_token_style(token: str) -> tuple[int, str] | None:
+    value = (token or "").strip()
+    if not value:
+        return None
+    if value.isdigit():
+        return int(value), "arabic"
+    if not ROMAN_RE.match(value):
+        return None
+    style = "roman_lower" if value.islower() else "roman_upper" if value.isupper() else "other"
+    return _roman_to_int(value), style
+
+
+# Running-head / combined edge text: optional words, then a folio at the end ("Smith 1", "TITLE  iv").
+RUNNING_HEAD_FOLIO_RE = re.compile(
+    r"^(?P<head>.{1,80}?)\s+[-\u2013\u2014]?\s*(?P<folio>\d{1,4}|[ivxlcdm]{1,7})\s*[-\u2013\u2014]?\s*$",
+    re.I,
+)
+# Chapter / section / float labels whose trailing numeral is NOT a page folio.
+NOT_RUNNING_HEAD_RE = re.compile(
+    r"(?i)^(?:chapter|section|part|appendix|annexe?|unit|lesson|table|figure|fig\.?|plate|"
+    r"schedule|exhibit|box)\b"
+)
+
+
+def _page_token_from_unit(unit: dict) -> tuple[tuple[int, str], dict] | None:
+    """Find a folio on an edge-band unit, including surname+number and multi-span headers.
+
+    Returns ((value, style), geometry_unit) where geometry_unit carries the bbox used for
+    placement (prefer the number span when present).
+    """
+    text = (unit.get("text") or "").strip()
+    whole = _page_token(text)
+    if whole:
+        return whole, unit
+
+    spans = list(unit.get("spans") or unit.get("line_runs") or unit.get("runs") or [])
+    # Prefer the rightmost bare folio span (MLA/APA running head: name left, number right).
+    best_span = None
+    best_token = None
+    for span in spans:
+        span_text = " ".join(str(span.get("text") or "").split()).strip()
+        bare = BARE_PAGE_TOKEN_RE.match(span_text)
+        if not bare:
+            continue
+        token = _page_token_style(bare.group(1))
+        if not token:
+            continue
+        bbox = span.get("bbox") or unit.get("bbox")
+        x1 = float(bbox[2]) if bbox and len(bbox) >= 4 else -1.0
+        if best_span is None or x1 >= float((best_span.get("bbox") or [0, 0, -1, 0])[2]):
+            best_span = span if isinstance(span, dict) else {"text": span_text, "bbox": bbox}
+            best_token = token
+    if best_token is not None:
+        # A lone "1" span on a CHAPTER / Table line is the label number, not a folio,
+        # unless another non-folio span sits clearly to its left (running head).
+        non_folio_left = False
+        folio_x0 = float((best_span.get("bbox") or [0, 0, 0, 0])[0]) if isinstance(best_span, dict) else 0.0
+        for span in spans:
+            span_text = " ".join(str(span.get("text") or "").split()).strip()
+            if not span_text or BARE_PAGE_TOKEN_RE.match(span_text):
+                continue
+            span_bbox = span.get("bbox") if isinstance(span, dict) else None
+            if span_bbox and len(span_bbox) >= 4 and float(span_bbox[2]) <= folio_x0 + 1.0:
+                non_folio_left = True
+                break
+            if not span_bbox and NOT_RUNNING_HEAD_RE.match(text):
+                non_folio_left = False
+                break
+        if len(spans) <= 1 and NOT_RUNNING_HEAD_RE.match(text):
+            best_token = None
+        elif NOT_RUNNING_HEAD_RE.match(text) and not non_folio_left:
+            best_token = None
+        if best_token is not None:
+            geo = dict(unit)
+            if isinstance(best_span, dict) and best_span.get("bbox"):
+                geo["bbox"] = best_span["bbox"]
+            return best_token, geo
+
+    # Merged running-head line with no usable spans: take a trailing folio token.
+    match = RUNNING_HEAD_FOLIO_RE.match(text)
+    if match:
+        head = (match.group("head") or "").strip()
+        # Avoid chapter/section titles, citations, and body sentences.
+        if (
+            head
+            and len(head.split()) <= 8
+            and not re.search(r"[.!?…]$", head)
+            and not NOT_RUNNING_HEAD_RE.match(head)
+            and not NOT_RUNNING_HEAD_RE.match(text)
+        ):
+            token = _page_token_style(match.group("folio"))
+            if token:
+                return token, unit
+    return None
+
+
 def _is_section_opener_text(text: str) -> bool:
     """True for CHAPTER / prelim / back-matter openers — never treat as table cells."""
     value = (text or "").strip()
@@ -3416,6 +3512,7 @@ def _docx_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[d
 
 def _pdf_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[dict]:
     """The printed number nearest the top or bottom edge of each PDF page."""
+    del parsed  # reserved for future metadata cross-checks
     by_page: dict[int, list[dict]] = defaultdict(list)
     for unit in units:
         by_page[unit["page_index"]].append(unit)
@@ -3423,18 +3520,41 @@ def _pdf_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[di
     for page in range(page_count):
         best = None
         for unit in by_page.get(page, []):
-            bbox = unit.get("bbox")
             height = float(unit.get("page_height") or 0)
             width = float(unit.get("page_width") or 0)
-            token = _page_token(unit.get("text") or "")
-            if not token or not bbox or len(bbox) < 4 or not height or not width:
+            if not height or not width:
+                continue
+            # Candidate if the line itself or any span sits in the header/footer band.
+            band_hits: list[tuple[list[float], dict]] = []
+            unit_bbox = unit.get("bbox")
+            if unit_bbox and len(unit_bbox) >= 4:
+                band_hits.append((list(unit_bbox), unit))
+            for span in unit.get("spans") or []:
+                span_bbox = span.get("bbox") if isinstance(span, dict) else None
+                if span_bbox and len(span_bbox) >= 4:
+                    band_hits.append((list(span_bbox), unit))
+            in_band = False
+            for bbox, _owner in band_hits:
+                if bbox[1] <= height * 0.15 or bbox[3] >= height * 0.85:
+                    in_band = True
+                    break
+            if not in_band:
+                continue
+            found = _page_token_from_unit(unit)
+            if not found:
+                continue
+            token, geo_unit = found
+            bbox = geo_unit.get("bbox") or unit.get("bbox")
+            if not bbox or len(bbox) < 4:
                 continue
             if bbox[1] <= height * 0.15:
                 vertical, distance = "top", bbox[1]
             elif bbox[3] >= height * 0.85:
                 vertical, distance = "bottom", height - bbox[3]
             else:
-                continue
+                # Folio found via trailing text while the digit span is still near the edge.
+                vertical = "top" if bbox[1] <= height * 0.5 else "bottom"
+                distance = bbox[1] if vertical == "top" else height - bbox[3]
             middle = (bbox[0] + bbox[2]) / 2 / width
             horizontal = "left" if middle < 0.4 else "right" if middle > 0.6 else "center"
             if best is None or distance < best[0]:
@@ -3908,13 +4028,144 @@ def _layout_style_scopes(rule_text: str) -> dict[str, set[str]]:
     }
 
 
+def _layout_rule_parts(rule_raw) -> list[str]:
+    """Keep list entries separate so cross-section wording cannot bleed into captions."""
+    if isinstance(rule_raw, list):
+        return [str(item).strip() for item in rule_raw if str(item).strip()]
+    text = _layout_rule_text(rule_raw)
+    return [text] if text else []
+
+
+def _layout_part_clauses(part: str) -> list[str]:
+    """Split a layout bullet into sentence-like clauses so title-page wording cannot bleed."""
+    text = " ".join(str(part or "").split()).strip()
+    if not text:
+        return []
+    bits = re.split(r"(?<=[.!?])\s+|\s*;\s*|\s+\|\s+", text)
+    return [bit.strip(" \t-:|") for bit in bits if bit and bit.strip(" \t-:|")]
+
+
+def _is_caption_scoped_layout_part(part: str) -> bool:
+    """True when a layout bullet/sentence is about table/figure captions, not headings/cover."""
+    low = " ".join(str(part or "").lower().split())
+    if not low:
+        return False
+    # "tables/figures included in one document" is manuscript packaging, not a caption rule.
+    if re.search(
+        r"\b(?:tables?|figures?|captions?)\b.{0,50}\b(?:included|contain(?:ed|s)?|one\s+document|same\s+document|single\s+document)\b"
+        r"|\b(?:one|single|same)\s+document\b.{0,50}\b(?:tables?|figures?|sections?|captions?)\b",
+        low,
+    ) and not re.search(
+        r"\b(?:caption\s+title|table\s+title|figure\s+title|fig\.?\s+title|"
+        r"above|below|under|beneath|bold|italic|underline|title\s+case|all[\s-]?caps)\b",
+        low,
+    ):
+        return False
+    has_caption_object = bool(
+        re.search(r"\b(captions?|tables?|figures?|fig\.?)\b", low)
+    )
+    heading_or_cover = bool(
+        re.search(
+            r"\b(heading\s*[1-6]?|chapter\s+(?:title|number|heading)|title\s+page|cover\s+page|"
+            r"manuscript\s+title|running\s+head)\b",
+            low,
+        )
+    )
+    if heading_or_cover and not has_caption_object:
+        return False
+    if has_caption_object:
+        return True
+    # Placement-only bullets without an object stay eligible (legacy single-field rules).
+    if re.search(r"\b(above|below|under|beneath|centered?|left|right|bold|italic|underline)\b", low):
+        return not heading_or_cover
+    return False
+
+
+def _clause_states_caption_casing(clause: str) -> tuple[bool, bool]:
+    """Return (upper, title_case) only when the clause itself is about caption/table/figure titles."""
+    low = " ".join(str(clause or "").lower().split())
+    if not low:
+        return False, False
+    # Title-page / heading casing must never arm caption checks (Rule #1: only explicit rules).
+    if re.search(
+        r"\b(heading\s*[1-6]?|chapter\s+(?:title|number|heading)|title\s+page|cover\s+page|"
+        r"manuscript\s+title|running\s+head|paper\s+title|document\s+title)\b",
+        low,
+    ) and not re.search(r"\b(captions?|table\s+title|figure\s+title|fig\.?\s+title)\b", low):
+        return False, False
+    about_caption_title = bool(
+        re.search(
+            r"\b(?:captions?|table\s+titles?|figure\s+titles?|fig\.?\s+titles?)\b"
+            r"|\b(?:tables?|figures?|fig\.?)\b.{0,40}\b(?:titles?|captions?)\b"
+            r"|\b(?:titles?|captions?)\b.{0,40}\b(?:tables?|figures?|fig\.?)\b",
+            low,
+        )
+    )
+    # Short caption-field templates: "… title in italic title case …"
+    if not about_caption_title and re.search(
+        r"\b(?:the\s+)?titles?\b.{0,30}\b(?:title\s+case|all[\s-]?caps|uppercase|capital letters)\b",
+        low,
+    ):
+        about_caption_title = _is_caption_scoped_layout_part(low)
+    if not about_caption_title:
+        return False, False
+    upper = bool(re.search(r"\b(all[\s-]?caps|uppercase|capital letters|in caps)\b", low))
+    title_case = "title case" in low
+    return upper, title_case
+
+
+def _caption_casing_from_parts(parts: list[str]) -> tuple[bool, bool]:
+    """Derive ALL CAPS / Title Case only from explicit caption-title casing clauses."""
+    upper = False
+    title_case = False
+    for part in parts:
+        for clause in _layout_part_clauses(part) or [part]:
+            clause_upper, clause_title = _clause_states_caption_casing(clause)
+            upper = upper or clause_upper
+            title_case = title_case or clause_title
+    if upper:
+        title_case = False
+    return upper, title_case
+
+
+def _rule_wants_caption_title(text: str, line_structure: str | None) -> bool:
+    """True when the saved rule actually asks for a caption title (not 'title case' / title page)."""
+    if line_structure:
+        return True
+    low = " ".join(str(text or "").lower().split())
+    if not low:
+        return False
+    scrubbed = re.sub(r"\btitle\s+case\b", " ", low)
+    scrubbed = re.sub(r"\btitle\s+page\b", " ", scrubbed)
+    scrubbed = re.sub(r"\bmanuscript\s+title\b", " ", scrubbed)
+    scrubbed = re.sub(r"\b(?:paper|document|chapter)\s+title\b", " ", scrubbed)
+    scrubbed = re.sub(r"\s+", " ", scrubbed).strip()
+    if re.search(r"\bcaptions?\b", scrubbed):
+        return True
+    if re.search(r"\b(?:table|figure|fig\.?)\s+titles?\b", scrubbed):
+        return True
+    if re.search(r"\btitles?\b", scrubbed) and re.search(
+        r"\b(?:tables?|figures?|fig\.?|captions?)\b", scrubbed
+    ):
+        return True
+    # Template tokens such as ``Table Title`` / ``<... Title ...>``.
+    if re.search(r"<\s*[^>]*\btitle\b", low) or re.search(
+        r"\b(?:table|figure)\s+title\b", low
+    ):
+        return True
+    return False
+
+
 def _layout_expectations(rule_raw) -> dict:
     """What a table or figure rule actually requires, read from the saved wording."""
-    # Flatten for style/placement regex; keep raw rule_raw for line-structure templates.
-    rule_text = _layout_rule_text(rule_raw)
+    parts = _layout_rule_parts(rule_raw)
+    caption_parts = [part for part in parts if _is_caption_scoped_layout_part(part)]
+    # Styles/placement use caption-scoped text when available; fall back to all parts
+    # only when nothing looked caption-specific (single legacy string with no keywords).
+    scoped_for_styles = caption_parts if caption_parts else parts
+    rule_text = " ".join(scoped_for_styles)
     text = " ".join(str(rule_text or "").split()).lower()
-    upper = bool(re.search(r"\b(all[\s-]?caps|uppercase|capital letters|in caps)\b", text))
-    title_case = "title case" in text and not upper
+    upper, title_case = _caption_casing_from_parts(parts if parts else [rule_text])
     above = bool(re.search(r"\b(above|over)\b", text)) and not bool(
         re.search(r"\b(below|under|beneath)\b", text) and not re.search(r"\b(above|over)\b", text)
     )
@@ -3968,12 +4219,59 @@ def _layout_expectations(rule_raw) -> dict:
         "title_italic": title_italic,
         "title_underline": title_underline,
         "number_underline": number_underline,
-        "wants_title": "title" in text or "caption" in text or bool(line_structure),
+        "wants_title": _rule_wants_caption_title(text, line_structure),
         "line_structure": line_structure,
     }
 
 def _caption_pieces(unit: dict) -> list[dict]:
     return list(unit.get("line_runs") or unit.get("spans") or unit.get("runs") or [])
+
+
+def _bbox_union(pieces: list[dict]) -> list[float] | None:
+    xs0: list[float] = []
+    ys0: list[float] = []
+    xs1: list[float] = []
+    ys1: list[float] = []
+    for piece in pieces:
+        bbox = piece.get("bbox")
+        if not bbox or len(bbox) < 4:
+            continue
+        try:
+            xs0.append(float(bbox[0]))
+            ys0.append(float(bbox[1]))
+            xs1.append(float(bbox[2]))
+            ys1.append(float(bbox[3]))
+        except (TypeError, ValueError):
+            continue
+    if not xs0:
+        return None
+    return [min(xs0), min(ys0), max(xs1), max(ys1)]
+
+
+def _caption_issue_loc_unit(
+    unit: dict,
+    *,
+    title_unit: dict | None = None,
+    title: str | None = None,
+    title_pieces: list[dict] | None = None,
+    prefer_title: bool = False,
+) -> dict:
+    """Point findings at the caption title when that is what failed — not the Table/Figure label."""
+    if not prefer_title:
+        return unit
+    if title_unit is not None:
+        return title_unit
+    needle = " ".join(str(title or "").split()).strip()
+    pieces = list(title_pieces or [])
+    bbox = _bbox_union(pieces)
+    if not needle and bbox is None:
+        return unit
+    loc_unit = dict(unit)
+    if needle:
+        loc_unit["text"] = needle
+    if bbox is not None:
+        loc_unit["bbox"] = bbox
+    return loc_unit
 
 
 def _caption_title_style_pieces(pieces: list[dict], title: str) -> list[dict]:
@@ -4190,19 +4488,22 @@ def _check_one_caption(
         *,
         measured=None,
         expected=None,
+        loc_unit: dict | None = None,
+        excerpt: str | None = None,
     ) -> None:
         nonlocal failed
         failed = True
+        target = loc_unit or unit
         _flag_caption(
             collector,
             issue_type,
-            unit,
+            target,
             title_text,
             detail,
             fix,
             measured=measured,
             expected=expected,
-            excerpt=excerpt_hint or text,
+            excerpt=excerpt if excerpt is not None else (excerpt_hint or text),
         )
 
     if kind == "table":
@@ -4220,6 +4521,23 @@ def _check_one_caption(
                 expected="Figure N …",
             )
 
+    pieces = _caption_pieces(unit)
+    title_pieces = (
+        _caption_pieces(title_unit)
+        if title_unit is not None
+        else (_caption_title_style_pieces(pieces, title) or (pieces if len(pieces) == 1 else []))
+    )
+    number_pieces = _caption_number_style_pieces(pieces, title) or (
+        pieces if len(pieces) == 1 else []
+    )
+    title_loc = _caption_issue_loc_unit(
+        unit,
+        title_unit=title_unit,
+        title=title,
+        title_pieces=title_pieces,
+        prefer_title=True,
+    )
+
     wanted_structure = expect.get("line_structure")
     if wanted_structure and structure != wanted_structure:
         flag(
@@ -4232,6 +4550,9 @@ def _check_one_caption(
             f"Rewrite this {label.lower()} caption so its line layout matches the format rule.",
             measured=_CAPTION_STRUCTURE_LABELS.get(structure, structure),
             expected=_CAPTION_STRUCTURE_LABELS.get(wanted_structure, wanted_structure),
+            # Prefer the title line when present; excerpt keeps label+title for locate.
+            loc_unit=title_loc if title else unit,
+            excerpt=excerpt_hint or text,
         )
 
     if expect.get("wants_title") and not title:
@@ -4253,6 +4574,8 @@ def _check_one_caption(
                 f"Retype the {label.lower()} title in capital letters.",
                 measured=title,
                 expected="ALL CAPS title",
+                loc_unit=title_loc,
+                excerpt=title,
             )
     elif title and expect.get("title_case") and not _is_title_case(title):
         flag(
@@ -4262,17 +4585,9 @@ def _check_one_caption(
             f"Retype the {label.lower()} title in Title Case.",
             measured=title,
             expected="Title Case",
+            loc_unit=title_loc,
+            excerpt=title,
         )
-
-    pieces = _caption_pieces(unit)
-    title_pieces = (
-        _caption_pieces(title_unit)
-        if title_unit is not None
-        else (_caption_title_style_pieces(pieces, title) or (pieces if len(pieces) == 1 else []))
-    )
-    number_pieces = _caption_number_style_pieces(pieces, title) or (
-        pieces if len(pieces) == 1 else []
-    )
 
     style_checks: list[tuple] = []
     if expect.get("bold"):
@@ -4368,7 +4683,17 @@ def _check_one_caption(
         if not any(attr in piece for piece in target_pieces):
             continue
         if _share(target_pieces, attr) < threshold:
-            flag(issue_type, issue_title, detail, fix, measured=f"not {attr}", expected=attr)
+            title_focused = "title" in issue_title.lower()
+            flag(
+                issue_type,
+                issue_title,
+                detail,
+                fix,
+                measured=f"not {attr}",
+                expected=attr,
+                loc_unit=title_loc if title_focused else unit,
+                excerpt=(title if title_focused and title else None),
+            )
     return not failed
 
 def _is_table_unit(unit: dict) -> bool:
