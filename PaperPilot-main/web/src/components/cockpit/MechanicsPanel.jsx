@@ -100,7 +100,8 @@ export default function MechanicsPanel({
     setError("");
     setSuccess("");
     setConflictNotice(null);
-    // Keep upload/customize drafts when switching tabs - only clear on save or refresh.
+    // Keep upload/customize drafts when switching tabs or leaving the page —
+    // only Clear draft (or a successful Save) clears them.
   }
 
   async function onDownloadSample() {

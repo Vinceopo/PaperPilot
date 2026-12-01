@@ -191,9 +191,19 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
         visible={menuOpen}
         active={active}
         onClose={() => setMenuOpen(false)}
-        showComplianceResult={Boolean(scanFlow?.result)}
+        showComplianceResult={
+          Boolean(scanFlow?.result) &&
+          (active === "results" ||
+            scanFlow?.step === "results" ||
+            scanFlow?.step === "documentTrace" ||
+            scanFlow?.step === "summary")
+        }
         onUpload={() => {
           requestLeaveWhileAnalyzing(() => {
+            const step = scanFlow?.step;
+            if (step === "results" || step === "documentTrace" || step === "summary") {
+              scanFlow.leaveResultsForWizard?.();
+            }
             navigation.navigate("Upload", { face: "mechanics" });
           });
         }}
@@ -209,7 +219,15 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
             navigation.navigate("Upload", { face: "analyze", chooseFormat: true });
           });
         }}
-        onManuscripts={() => requestLeaveWhileAnalyzing(() => navigation.navigate("Library"))}
+        onManuscripts={() =>
+          requestLeaveWhileAnalyzing(() => {
+            const step = scanFlow?.step;
+            if (step === "results" || step === "documentTrace" || step === "summary") {
+              scanFlow.leaveResultsForWizard?.();
+            }
+            navigation.navigate("Library");
+          })
+        }
         onComplianceResult={() => {
           if (!scanFlow?.result) return;
           if (isAnalyzing) {
@@ -223,7 +241,15 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
             navigation.navigate("Results");
           });
         }}
-        onAccount={() => requestLeaveWhileAnalyzing(() => navigation.navigate("Account"))}
+        onAccount={() =>
+          requestLeaveWhileAnalyzing(() => {
+            const step = scanFlow?.step;
+            if (step === "results" || step === "documentTrace" || step === "summary") {
+              scanFlow.leaveResultsForWizard?.();
+            }
+            navigation.navigate("Account");
+          })
+        }
         onSignOut={() => requestLeaveWhileAnalyzing(() => signOutUser(auth))}
       />
 

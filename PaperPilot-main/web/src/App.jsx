@@ -916,8 +916,7 @@ export default function App() {
         });
         return;
       }
-      // `#/analyze` must open the Choose Format wizard even while a compliance
-      // result is still in memory (sidebar "Compliance Result" can reopen it).
+      // `#/analyze` must open the Choose Format wizard (not sticky Compliance Result).
       if (page === "analyze") {
         const step = scanFlowRef.current?.step;
         if (step === "results" || step === "tracing" || step === "summary") {
@@ -925,6 +924,11 @@ export default function App() {
         }
         setActivePage("analyze");
         return;
+      }
+      // Leaving results for manuscripts / upload / account hides Compliance Result.
+      const step = scanFlowRef.current?.step;
+      if (step === "results" || step === "tracing" || step === "summary") {
+        scanFlowRef.current?.leaveResultsForWizard?.();
       }
       setActivePage((current) => (current === page ? current : page));
     };
@@ -1779,6 +1783,7 @@ export default function App() {
   function openUploadMechanics() {
     requestLeaveWhileAnalyzing(() => {
       closeManuscriptDetailRef.current?.();
+      dismissComplianceResultNav();
       setActivePage("upload");
     });
   }
@@ -1796,9 +1801,16 @@ export default function App() {
     }
   }
 
+  /** Leave the results viewing session so "Compliance Result" hides until opened again. */
+  function dismissComplianceResultNav() {
+    const step = scanFlowRef.current?.step;
+    if (step === "results" || step === "tracing" || step === "summary") {
+      scanFlowRef.current?.leaveResultsForWizard?.();
+    }
+  }
+
   function openChooseFormatAnalyze() {
     // Sidebar is source of truth: always open the Choose Format wizard.
-    // Keep any saved compliance result so "Compliance Result" still works.
     requestLeaveWhileAnalyzing(() => {
       const step = scanFlowRef.current?.step;
       const leavingResults = step === "results" || step === "tracing" || step === "summary";
@@ -1819,20 +1831,25 @@ export default function App() {
   function goToManuscripts() {
     requestLeaveWhileAnalyzing(() => {
       closeManuscriptDetailRef.current?.();
+      dismissComplianceResultNav();
       setActivePage("manuscripts");
     });
   }
 
   function goToAccount() {
-    requestLeaveWhileAnalyzing(() => setActivePage("account"));
+    requestLeaveWhileAnalyzing(() => {
+      dismissComplianceResultNav();
+      setActivePage("account");
+    });
   }
 
-  // After analysis (or opening a saved version), offer a sidebar jump back to results.
-  const hasComplianceResult = Boolean(scanFlow.result);
+  // Only while viewing a result (just finished analyze, or opened a version).
+  // Leaving Dashboard elsewhere hides this until a result is opened again.
   const viewingComplianceResult =
-    hasComplianceResult &&
+    Boolean(scanFlow.result) &&
     activePage === "analyze" &&
     (scanFlow.step === "results" || scanFlow.step === "tracing" || scanFlow.step === "summary");
+  const hasComplianceResult = viewingComplianceResult;
   const uploadNavActive = activePage === "upload";
   const analyzeNavActive = activePage === "analyze" && !viewingComplianceResult;
 
@@ -2274,8 +2291,9 @@ export default function App() {
         {/* ══════════════════════════════════════════════════════════════════
             SCAN FLOW - takes over the main area; sidebar + header stay visible
         ═══════════════════════════════════════════════════════════════════ */}
-        {/* Upload Mechanics — add / customize format guides */}
-        {activePage === "upload" && (
+        {/* Upload Mechanics — keep mounted so unsaved extract/customize drafts survive
+            navigation; only Clear draft (or a successful Save) clears them. */}
+        <div hidden={activePage !== "upload"}>
           <MechanicsPanel
             items={mechanics}
             onExtract={onMechanicsExtract}
@@ -2283,7 +2301,7 @@ export default function App() {
             busy={mechanicsBusy}
             tier={tier}
           />
-        )}
+        </div>
 
         {/* Kept mounted while on other pages so an in-progress upload (step, picked file, title) survives. */}
         <div hidden={activePage !== "analyze"}>
