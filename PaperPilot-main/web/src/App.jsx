@@ -1459,9 +1459,9 @@ export default function App() {
     }
   }
 
-  async function onMechanicsUpdateProfile(mechanicsId, payload) {
-    setMechanicsBusy(true);
-    setError("");
+  async function onMechanicsUpdateProfile(mechanicsId, payload, { quiet = false } = {}) {
+    if (!quiet) setMechanicsBusy(true);
+    if (!quiet) setError("");
     try {
       const updated = await updateMechanicsProfile(mechanicsId, {
         name: payload.name,
@@ -1494,7 +1494,7 @@ export default function App() {
     } catch (err) {
       throw err;
     } finally {
-      setMechanicsBusy(false);
+      if (!quiet) setMechanicsBusy(false);
     }
   }
 

@@ -661,9 +661,9 @@ export function AppDataProvider({ children }) {
     });
   }
 
-  async function onMechanicsUpdateProfile(mechanicsId, payload) {
-    setMechanicsBusy(true);
-    setError("");
+  async function onMechanicsUpdateProfile(mechanicsId, payload, { quiet = false } = {}) {
+    if (!quiet) setMechanicsBusy(true);
+    if (!quiet) setError("");
     try {
       const updated = await updateMechanicsProfile(mechanicsId, {
         name: payload.name,
@@ -694,7 +694,7 @@ export function AppDataProvider({ children }) {
       setSelectedMechanicsId(mechanicsId);
       return true;
     } finally {
-      setMechanicsBusy(false);
+      if (!quiet) setMechanicsBusy(false);
     }
   }
 

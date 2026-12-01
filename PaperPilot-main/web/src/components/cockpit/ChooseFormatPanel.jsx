@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import FormatMechanicsFields from "./FormatMechanicsFields.jsx";
 import ConfirmDialog from "../ConfirmDialog.jsx";
 import Spinner from "../Spinner.jsx";
@@ -44,6 +44,14 @@ function formatDate(iso) {
   }
 }
 
+function snapshotForm(form, tier) {
+  return JSON.stringify({
+    name: String(form?.name || "").trim(),
+    rules: formToRulesForPlan(form, tier),
+    ignored_fields: ignoredFieldsFromForm(form),
+  });
+}
+
 /**
  * Choose a Format & Analyze — List of Uploaded Formats (My Manuscripts-style).
  * Select a saved format, review fields, then continue to manuscript upload.
@@ -69,12 +77,15 @@ export default function ChooseFormatPanel({
   const [success, setSuccess] = useState("");
   const [confirmAction, setConfirmAction] = useState(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [autoSaveNote, setAutoSaveNote] = useState("");
+
+  const baselineRef = useRef("");
+  const saveTimerRef = useRef(null);
+  const saveGenRef = useRef(0);
+  const formRef = useRef(form);
+  formRef.current = form;
 
   const selected = items.find((item) => item.id === selectedId);
-  const selectedRulesKey = JSON.stringify({
-    rules: selected?.rules || {},
-    ignored_fields: selected?.ignored_fields || [],
-  });
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -86,24 +97,37 @@ export default function ChooseFormatPanel({
     });
   }, [items, query]);
 
+  // Hydrate Format Fields only when the selected format changes — not after auto-save
+  // updates the same profile (that would yank edits back to the previous server row).
   useEffect(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     if (!selected) {
       setForm(emptyMechanicsForm());
+      baselineRef.current = "";
       setEditing(false);
+      setAutoSaveNote("");
       return;
     }
-    setForm(formFromSaved(selected));
+    const next = formFromSaved(selected);
+    setForm(next);
+    baselineRef.current = snapshotForm(next, tier);
     setEditing(false);
-  }, [selectedId, selectedRulesKey]);
+    setAutoSaveNote("");
+    setError("");
+    setSuccess("");
+  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional: id only
 
-  function buildUpdatePayload() {
+  function buildUpdatePayload(currentForm = form, { silent = false } = {}) {
     if (!selectedId || !selected) {
-      setError("Select a format from the list first.");
+      if (!silent) setError("Select a format from the list first.");
       return null;
     }
-    const name = String(form.name || "").trim();
+    const name = String(currentForm.name || "").trim();
     if (!name) {
-      setError("Enter a profile name before continuing.");
+      if (!silent) setError("Enter a profile name before continuing.");
       return null;
     }
     if (
@@ -111,46 +135,75 @@ export default function ChooseFormatPanel({
         (item) => item.id !== selectedId && item.name.toLowerCase() === name.toLowerCase()
       )
     ) {
-      setError("A format with this name already exists.");
+      if (!silent) setError("A format with this name already exists.");
       return null;
     }
-    if (!formHasAnyRule(form)) {
-      setError("Add at least one format rule before continuing.");
+    if (!formHasAnyRule(currentForm)) {
+      if (!silent) setError("Add at least one format rule before continuing.");
       return null;
     }
     return {
       name,
-      rules: formToRulesForPlan(form, tier),
-      ignored_fields: ignoredFieldsFromForm(form),
+      rules: formToRulesForPlan(currentForm, tier),
+      ignored_fields: ignoredFieldsFromForm(currentForm),
     };
   }
 
-  function requestSaveChanges(e) {
-    e?.preventDefault?.();
-    setError("");
-    setSuccess("");
-    const payload = buildUpdatePayload();
-    if (!payload) return;
-    setConfirmAction({
-      id: "save",
-      title: "Save format field changes?",
-      message: `Save your Format Fields edits to “${payload.name}”? These saved rules are what Analyze will use for any manuscript you check with this format.`,
-      confirmLabel: "Save changes",
-      tone: "primary",
-      payload,
-    });
+  async function persistForm(currentForm, { quiet = true } = {}) {
+    const payload = buildUpdatePayload(currentForm, { silent: quiet });
+    if (!payload || !onUpdateProfile) return false;
+    const snap = snapshotForm(currentForm, tier);
+    if (snap === baselineRef.current) return true;
+    const gen = ++saveGenRef.current;
+    if (quiet) setAutoSaveNote("Saving edits…");
+    try {
+      await onUpdateProfile(selectedId, payload, { quiet });
+      if (gen !== saveGenRef.current) return true;
+      baselineRef.current = snap;
+      if (quiet) setAutoSaveNote("Edits saved");
+      return true;
+    } catch (err) {
+      if (gen !== saveGenRef.current) return false;
+      if (quiet) {
+        setAutoSaveNote("");
+        setError(err.message || "Could not auto-save format edits.");
+      }
+      throw err;
+    }
   }
+
+  // Debounced auto-save whenever Format Fields diverge from the last saved snapshot.
+  useEffect(() => {
+    if (!selectedId || !onUpdateProfile || busy || confirmBusy) return;
+    const snap = snapshotForm(form, tier);
+    if (!baselineRef.current || snap === baselineRef.current) return;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      void persistForm(formRef.current, { quiet: true }).catch(() => {});
+    }, 700);
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [form, selectedId, tier, busy, confirmBusy, onUpdateProfile]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function requestContinue(e) {
     e?.preventDefault?.();
     setError("");
     setSuccess("");
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     const payload = buildUpdatePayload();
     if (!payload) return;
     setConfirmAction({
       id: "continue",
       title: "Continue with this format?",
-      message: `Use “${payload.name}” and continue to Upload Manuscript? Any edits to Format Fields will be saved.`,
+      message: `Use “${payload.name}” and continue to Upload Manuscript? Any edits to Format Fields are saved automatically.`,
       confirmLabel: "Select & Continue to Analyze",
       tone: "primary",
       payload,
@@ -200,19 +253,21 @@ export default function ChooseFormatPanel({
     setConfirmBusy(true);
     setError("");
     try {
-      if (confirmAction.id === "save" || confirmAction.id === "continue") {
+      if (confirmAction.id === "continue") {
         try {
           if (!onUpdateProfile) {
             throw new Error("Updating format mechanics is not available.");
           }
           await onUpdateProfile(selectedId, confirmAction.payload);
-          setSuccess(
-            confirmAction.id === "save"
-              ? "Format Fields saved. Analyze will use these rules for this format."
-              : "Format selected."
-          );
+          baselineRef.current = JSON.stringify({
+            name: confirmAction.payload.name,
+            rules: confirmAction.payload.rules,
+            ignored_fields: confirmAction.payload.ignored_fields,
+          });
+          setSuccess("Format selected.");
+          setAutoSaveNote("");
           setConfirmAction(null);
-          if (confirmAction.id === "continue") onContinue?.();
+          onContinue?.();
         } catch (err) {
           setConfirmAction(null);
           setError(err.message || "Could not update format mechanics. Please try again.");
@@ -226,6 +281,7 @@ export default function ChooseFormatPanel({
             setConfirmAction(null);
             setSuccess("Format mechanics deleted.");
             setForm(emptyMechanicsForm());
+            baselineRef.current = "";
           } else {
             setConfirmAction(null);
             setError(
@@ -242,7 +298,11 @@ export default function ChooseFormatPanel({
         const ok = await onRename(selectedId, confirmAction.name);
         if (ok) {
           setEditing(false);
-          setForm((current) => ({ ...current, name: confirmAction.name }));
+          setForm((current) => {
+            const next = { ...current, name: confirmAction.name };
+            baselineRef.current = snapshotForm(next, tier);
+            return next;
+          });
           setSuccess("Format renamed.");
           setConfirmAction(null);
         }
@@ -309,8 +369,8 @@ export default function ChooseFormatPanel({
         <ShowStepsRow step={1} onShowSteps={onShowSteps} />
         <h2 className="mt-2 text-2xl font-bold text-[#172033]">Choose a Format &amp; Analyze</h2>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-500">
-          Pick a format from your List of Uploaded Formats, review the fields if needed, then
-          continue to upload your manuscript.
+          Pick a format from your List of Uploaded Formats, edit fields if needed (edits save
+          automatically), then continue to upload your manuscript.
         </p>
       </div>
 
@@ -474,26 +534,18 @@ export default function ChooseFormatPanel({
                 />
               </div>
 
-              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                <button
-                  type="button"
-                  disabled={!selectedId || panelBusy || !onUpdateProfile}
-                  onClick={requestSaveChanges}
-                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-lg border border-[#16bfa8] bg-white px-4 text-sm font-bold text-[#129c8a] hover:bg-[#eefbf8] disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400"
-                >
-                  {busy ? (
-                    <>
-                      <Spinner /> Saving…
-                    </>
-                  ) : (
-                    "Save Format Fields"
-                  )}
-                </button>
+              {(autoSaveNote || success) && !error && (
+                <p className="mt-3 text-xs font-semibold text-emerald-600" role="status">
+                  {autoSaveNote || success}
+                </p>
+              )}
+
+              <div className="mt-4">
                 <button
                   type="button"
                   disabled={!selectedId || panelBusy}
                   onClick={requestContinue}
-                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-lg bg-[#16bfa8] px-4 text-sm font-bold text-white hover:bg-[#12ae99] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                  className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#16bfa8] px-4 text-sm font-bold text-white hover:bg-[#12ae99] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
                 >
                   {busy ? (
                     <>
@@ -527,11 +579,6 @@ export default function ChooseFormatPanel({
         onConfirm={() => setError("")}
         onCancel={() => setError("")}
       />
-      {success && !error && (
-        <p className="mt-3 text-xs font-semibold text-emerald-600" role="status">
-          {success}
-        </p>
-      )}
 
       <ConfirmDialog
         open={Boolean(confirmAction)}

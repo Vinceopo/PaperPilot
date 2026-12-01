@@ -233,10 +233,10 @@ export default function UploadScreen({ navigation }) {
   const form = mode === "upload" ? uploadForm : mode === "customize" ? customizeForm : savedForm;
   const setForm =
     mode === "upload" ? setUploadForm : mode === "customize" ? setCustomizeForm : setSavedForm;
-  const selectedRulesKey = JSON.stringify({
-    rules: selectedMechanics?.rules || {},
-    ignored_fields: selectedMechanics?.ignored_fields || [],
-  });
+  const savedBaselineRef = useRef("");
+  const savedAutoSaveTimer = useRef(null);
+  const savedFormRef = useRef(savedForm);
+  savedFormRef.current = savedForm;
   const mechBusy = extracting || mechanicsBusy || confirmBusy;
 
   const mechanicsSelected = Boolean(selectedMechanicsId);
@@ -268,12 +268,22 @@ export default function UploadScreen({ navigation }) {
     setTitleError("");
   }, [uploadCancelKey]);
 
-  // Keep Format Fields in sync with the selected saved mechanics.
+  // Hydrate Format Fields only when the selected format changes — not after auto-save.
   useEffect(() => {
     if (mode !== "saved") return;
-    setSavedForm(selectedMechanics ? formFromSaved(selectedMechanics) : emptyMechanicsForm());
+    if (savedAutoSaveTimer.current) {
+      clearTimeout(savedAutoSaveTimer.current);
+      savedAutoSaveTimer.current = null;
+    }
+    const next = selectedMechanics ? formFromSaved(selectedMechanics) : emptyMechanicsForm();
+    setSavedForm(next);
+    savedBaselineRef.current = JSON.stringify({
+      name: String(next.name || "").trim(),
+      rules: formToRules(next),
+      ignored_fields: ignoredFieldsFromForm(next),
+    });
     setEditing(false);
-  }, [mode, selectedMechanicsId, selectedRulesKey]);
+  }, [mode, selectedMechanicsId]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional: id only
 
   // Upload New / sidebar pass { fresh: true } so we land on choose-format step 1
   // instead of bouncing back to Results while scanFlow state is still flushing.
@@ -546,14 +556,14 @@ export default function UploadScreen({ navigation }) {
     });
   }
 
-  function buildUpdatePayload() {
+  function buildUpdatePayload(currentForm = savedForm, { silent = false } = {}) {
     if (!selectedMechanicsId || !selectedMechanics) {
-      setMechError("Select a saved format first.");
+      if (!silent) setMechError("Select a saved format first.");
       return null;
     }
-    const name = String(savedForm.name || "").trim();
+    const name = String(currentForm.name || "").trim();
     if (!name) {
-      setMechError("Enter a profile name before saving.");
+      if (!silent) setMechError("Enter a profile name before saving.");
       return null;
     }
     if (
@@ -563,54 +573,79 @@ export default function UploadScreen({ navigation }) {
           String(item.name || "").toLowerCase() === name.toLowerCase()
       )
     ) {
-      setMechError("A mechanics document with this name already exists.");
+      if (!silent) setMechError("A mechanics document with this name already exists.");
       return null;
     }
-    if (!formHasAnyRule(savedForm)) {
-      setMechError("Add at least one format rule before saving.");
+    if (!formHasAnyRule(currentForm)) {
+      if (!silent) setMechError("Add at least one format rule before saving.");
       return null;
     }
     return {
       name,
-      rules: formToRules(savedForm),
-      ignored_fields: ignoredFieldsFromForm(savedForm),
+      rules: formToRules(currentForm),
+      ignored_fields: ignoredFieldsFromForm(currentForm),
     };
   }
 
-  function requestSaveSavedFields() {
-    setMechError("");
-    setMechSuccess("");
-    const payload = buildUpdatePayload();
-    if (!payload) return;
-    const mechanicsId = selectedMechanicsId;
-    setConfirm({
-      title: "Save format field changes?",
-      message: `Save your Format Fields edits to “${payload.name}”? These saved rules are what Analyze will use for any manuscript you check with this format.`,
-      confirmLabel: "Save changes",
-      onConfirm: async () => {
-        try {
-          await onMechanicsUpdateProfile(mechanicsId, payload);
-          setMechSuccess("Format Fields saved. Analyze will use these rules for this format.");
-        } catch (err) {
-          setMechError(err.message || "Could not update format mechanics. Please try again.");
-        }
-      },
+  // Debounced auto-save for Choose a Format edits.
+  useEffect(() => {
+    if (mode !== "saved" || !selectedMechanicsId || mechBusy) return;
+    const snap = JSON.stringify({
+      name: String(savedForm.name || "").trim(),
+      rules: formToRules(savedForm),
+      ignored_fields: ignoredFieldsFromForm(savedForm),
     });
-  }
+    if (!savedBaselineRef.current || snap === savedBaselineRef.current) return;
+    if (savedAutoSaveTimer.current) clearTimeout(savedAutoSaveTimer.current);
+    savedAutoSaveTimer.current = setTimeout(() => {
+      savedAutoSaveTimer.current = null;
+      const current = savedFormRef.current;
+      const payload = buildUpdatePayload(current, { silent: true });
+      if (!payload) return;
+      const nextSnap = JSON.stringify({
+        name: payload.name,
+        rules: payload.rules,
+        ignored_fields: payload.ignored_fields,
+      });
+      void onMechanicsUpdateProfile(selectedMechanicsId, payload, { quiet: true })
+        .then(() => {
+          savedBaselineRef.current = nextSnap;
+          setMechSuccess("Edits saved");
+        })
+        .catch((err) => {
+          setMechError(err.message || "Could not auto-save format edits.");
+        });
+    }, 700);
+    return () => {
+      if (savedAutoSaveTimer.current) {
+        clearTimeout(savedAutoSaveTimer.current);
+        savedAutoSaveTimer.current = null;
+      }
+    };
+  }, [mode, savedForm, selectedMechanicsId, mechBusy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function requestUpdateSaved() {
     setMechError("");
     setMechSuccess("");
+    if (savedAutoSaveTimer.current) {
+      clearTimeout(savedAutoSaveTimer.current);
+      savedAutoSaveTimer.current = null;
+    }
     const payload = buildUpdatePayload();
     if (!payload) return;
     const mechanicsId = selectedMechanicsId;
     setConfirm({
       title: "Use this format?",
-      message: `Select “${payload.name}” and continue to Upload Manuscript? Any edits to the Format Fields will be saved to this format.`,
+      message: `Select “${payload.name}” and continue to Upload Manuscript? Any edits to Format Fields are saved automatically.`,
       confirmLabel: "Select and Continue",
       onConfirm: async () => {
         try {
           await onMechanicsUpdateProfile(mechanicsId, payload);
+          savedBaselineRef.current = JSON.stringify({
+            name: payload.name,
+            rules: payload.rules,
+            ignored_fields: payload.ignored_fields,
+          });
           setMechSuccess("Format mechanics updated.");
           advanceUploadWizard(2);
         } catch (err) {
@@ -1072,7 +1107,7 @@ export default function UploadScreen({ navigation }) {
                               <Text style={styles.savedHintName}>
                                 {selectedMechanics.name || selectedMechanics.source_filename}
                               </Text>
-                              . Edit them, then save changes or continue.
+                              . Edits save automatically and are what Analyze will use.
                             </Text>
                             <View style={{ marginTop: 14 }}>
                               <FormatMechanicsFields
@@ -1086,18 +1121,11 @@ export default function UploadScreen({ navigation }) {
                         ) : null}
 
                         <PrimaryButton
-                          title={mechanicsBusy ? "Saving…" : "Save Format Fields"}
-                          onPress={requestSaveSavedFields}
-                          busy={mechanicsBusy}
-                          disabled={!selectedMechanicsId || mechBusy}
-                          style={{ marginTop: 14 }}
-                        />
-                        <PrimaryButton
                           title={mechanicsBusy ? "Saving…" : "Select and Continue"}
                           onPress={requestUpdateSaved}
                           busy={mechanicsBusy}
                           disabled={!selectedMechanicsId || mechBusy}
-                          style={{ marginTop: 10 }}
+                          style={{ marginTop: 14 }}
                         />
                       </>
                     ) : (

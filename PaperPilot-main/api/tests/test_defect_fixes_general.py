@@ -18,6 +18,7 @@ from app.compliance import (
     FIGURE_LABEL_RE,
     TABLE_LABEL_RE,
 )
+from app.documents import normalize_mechanics_rules
 from app.indent_check import eligibility
 
 
@@ -239,6 +240,37 @@ class CaptionScopeAndLocationTests(unittest.TestCase):
         loc = collector.items["figure_caption"]["locations"][0]
         self.assertEqual(loc.get("excerpt"), title)
         self.assertEqual(loc.get("bbox"), [130.0, 200.0, 310.0, 214.0])
+
+
+class CaptionLayoutNormalizePreserveTests(unittest.TestCase):
+    """Saving Format Fields must not destroy title-placement / style arrangement."""
+
+    def test_normalize_keeps_multiline_title_placement_and_styles(self):
+        raw = {
+            "table_layout_requirements": [
+                "Table <number[1..n]>\nTABLE TITLE <bold, underlined>"
+            ],
+            "figure_layout_requirements": [
+                "Figure number in bold with the title underlined below the image"
+            ],
+        }
+        before_table = _layout_expectations(raw["table_layout_requirements"])
+        self.assertEqual(before_table["line_structure"], "label_then_title")
+        self.assertTrue(before_table["title_bold"] and before_table["title_underline"])
+
+        normalized = normalize_mechanics_rules(raw)
+        table_lines = normalized.get("table_layout_requirements") or []
+        self.assertTrue(any("\n" in line for line in table_lines), table_lines)
+        after_table = _layout_expectations(table_lines)
+        self.assertEqual(after_table["line_structure"], "label_then_title")
+        self.assertTrue(after_table["title_bold"] and after_table["title_underline"])
+
+        after_figure = _layout_expectations(
+            normalized.get("figure_layout_requirements") or []
+        )
+        self.assertTrue(after_figure["number_bold"])
+        self.assertTrue(after_figure["title_underline"])
+        self.assertTrue(after_figure["below"])
 
 
 class ScoringVocabularyNoteTests(unittest.TestCase):

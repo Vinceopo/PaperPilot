@@ -215,7 +215,7 @@ def _acm_like_first_page_pdf() -> bytes:
     return data
 
 
-def _docx_bytes(*, columns: int = 1) -> bytes:
+def _docx_bytes(*, columns: int = 1, explicit_col_children: bool = True) -> bytes:
     document = Document()
     document.add_paragraph("Format mechanics sample body text for column layout tests.")
     if columns > 1:
@@ -225,14 +225,15 @@ def _docx_bytes(*, columns: int = 1) -> bytes:
             cols = OxmlElement("w:cols")
             sect_pr.append(cols)
         cols.set(qn("w:num"), str(columns))
-        # Clear any prior col children, then add explicit definitions.
+        # Clear any prior col children, then optionally add explicit definitions.
         for child in list(cols.findall(qn("w:col"))):
             cols.remove(child)
-        for _ in range(columns):
-            col = OxmlElement("w:col")
-            col.set(qn("w:w"), "4500")
-            col.set(qn("w:space"), "360")
-            cols.append(col)
+        if explicit_col_children:
+            for _ in range(columns):
+                col = OxmlElement("w:col")
+                col.set(qn("w:w"), "4500")
+                col.set(qn("w:space"), "360")
+                cols.append(col)
     buffer = io.BytesIO()
     document.save(buffer)
     return buffer.getvalue()
@@ -325,6 +326,21 @@ class SingleColumnLayoutTests(unittest.TestCase):
             parse_document(data, "docx")
         with self.assertRaises(DocumentError):
             probe_document(data, "docx")
+
+    def test_docx_num_only_columns_without_col_children_is_rejected(self):
+        """ACM-style templates often set w:num without nested w:col children.
+
+        DocumentError subclasses ValueError — the old except ValueError swallowed
+        the reject when only w:num was present (pubform.docx / SIG templates).
+        """
+        data = _docx_bytes(columns=2, explicit_col_children=False)
+        with self.assertRaises(DocumentError) as raised:
+            assert_single_column_document(data, "docx")
+        self.assertEqual(str(raised.exception), MULTI_COLUMN_MESSAGE)
+        with self.assertRaises(DocumentError):
+            probe_document(data, "docx")
+        with self.assertRaises(DocumentError):
+            parse_document(data, "docx")
 
 
 if __name__ == "__main__":

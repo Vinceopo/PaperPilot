@@ -171,11 +171,14 @@ def _assert_docx_single_column(data: bytes) -> None:
             continue
         num_raw = cols.get(qn("w:num"))
         if num_raw is not None:
+            # Parse width only here — DocumentError subclasses ValueError, so a
+            # broad except ValueError would swallow the multi-column reject.
             try:
-                if int(num_raw) > 1:
-                    raise DocumentError(MULTI_COLUMN_MESSAGE)
+                num = int(num_raw)
             except (TypeError, ValueError):
-                pass
+                num = None
+            if num is not None and num > 1:
+                raise DocumentError(MULTI_COLUMN_MESSAGE)
         # Explicit per-column definitions (Word sometimes omits w:num).
         if len(cols.findall(qn("w:col"))) > 1:
             raise DocumentError(MULTI_COLUMN_MESSAGE)
@@ -3988,19 +3991,27 @@ def normalize_mechanics_rules(raw: dict | None) -> dict:
             rules[key] = lines
 
     for key in ("table_layout_requirements", "figure_layout_requirements"):
-        kind = "table" if key.startswith("table") else "figure"
         lines = _layout_lines(raw.get(key))
         cleaned: list[str] = []
         seen_layout: set[str] = set()
         for item in lines:
-            simplified = _simplify_caption_layout_rule(item, kind=kind)
-            if not simplified:
+            # Keep user-edited caption arrangement (newlines = title on next line,
+            # bold/underline scopes, above/below). Extraction still uses
+            # _simplify_caption_layout_rule; re-simplifying here collapsed
+            # "Table <n>\\nTITLE" into one line and flipped label_then_title → one_line.
+            text = str(item or "").strip()
+            if not text or not _looks_like_layout_rule(text):
                 continue
-            norm = re.sub(r"\s+", " ", simplified).strip().lower()
+            preserved = "\n".join(line.rstrip() for line in text.splitlines()).strip()
+            if not preserved:
+                continue
+            if len(preserved) > 500:
+                preserved = preserved[:500]
+            norm = re.sub(r"\s+", " ", preserved).strip().lower()
             if not norm or norm in seen_layout:
                 continue
             seen_layout.add(norm)
-            cleaned.append(simplified)
+            cleaned.append(preserved)
         if cleaned:
             rules[key] = cleaned
 
