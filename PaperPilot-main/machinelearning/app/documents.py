@@ -1502,6 +1502,9 @@ def _parse_docx(data: bytes) -> dict:
             "bottom_margin_inches": _length_inches(section.bottom_margin),
             "left_margin_inches": _length_inches(section.left_margin),
             "right_margin_inches": _length_inches(section.right_margin),
+            # Word Layout → Header / Footer distance from the page edge.
+            "header_margin_inches": _length_inches(section.header_distance),
+            "footer_margin_inches": _length_inches(section.footer_distance),
             "body_top_inches": body_edges[index][0],
             "body_bottom_inches": body_edges[index][1],
             "page_number": _page_number_setup(section),

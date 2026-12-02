@@ -100,7 +100,7 @@ Every number on the results page is calculated once, on the server, by `scoring.
 
 - **Formatting unit**: one small piece of the paper that is checked against one category's rule.
   - **Fonts:** each line of text (passes only if the letter style, size and colour are all right), plus each heading when the rules give a heading style.
-  - **Margins:** each edge (top, bottom, left, right) of each page.
+  - **Margins:** each **set** side among top, bottom, left, right, header, and footer on each PDF page (Blank/IGNORE sides are not units). Gutter is not a separate unit — it is added into the left expected value. A set side with no measurable value on a page is skipped (no unit).
   - **Indentation:** the first line of each paragraph that has at least two lines.
   - **Spacing:** each pair of neighbouring lines inside a paragraph, plus each paragraph's word spacing when the rules say how many spaces to use.
   - **Alignment:** each long body line.

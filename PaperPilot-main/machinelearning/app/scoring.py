@@ -8,7 +8,8 @@ Vocabulary
 ----------
 formatting unit
     One measured element inside a category (a text line or a heading's style for Fonts,
-    one page side for Margins, the first line of a multi-line paragraph for Indentation,
+    one set measurable page side for Margins (top/bottom/left/right/header/footer; gutter folds into left),
+    the first line of a multi-line paragraph for Indentation,
     each visual line (DOCX) or each pair of adjacent visual lines (PDF) for Spacing,
     a long body line for Alignment, one page-number placement for Pagination).
     A unit either passes or fails its category's rule.
