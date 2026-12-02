@@ -13,9 +13,15 @@ describe("score breakdown rule filtering", () => {
     expect(displayScoreCategory("Captions")).toBe("Captions");
   });
 
-  it("activates Margins for gutter/landscape and Alignment for page overrides", () => {
-    const active = activeScoreCategoriesFromRules({
+  it("activates Margins for set sides / landscape and Alignment for page overrides", () => {
+    const gutterOnly = activeScoreCategoriesFromRules({
       margins_inches: { gutter: 0.5 },
+    });
+    // Gutter alone is not a unit side — it only adjusts left when left is set.
+    expect(gutterOnly.has("Margins")).toBe(false);
+
+    const active = activeScoreCategoriesFromRules({
+      margins_inches: { left: 1.0, gutter: 0.5 },
       paper: { landscape_pages: "none" },
       alignment_page_overrides: { page_2: "center" },
       table_layout_requirements: ["Table 1 TITLE"],

@@ -140,7 +140,9 @@ export function activeScoreCategoriesFromRules(rules) {
 
   const margins =
     rules.margins_inches && typeof rules.margins_inches === "object" ? rules.margins_inches : {};
-  const hasMargins = ["top", "bottom", "left", "right", "gutter", "header", "footer"].some(
+  // Gutter is not a Margins unit by itself (it folds into left). Only the six
+  // scorable sides activate the category for unit totals.
+  const hasMargins = ["top", "bottom", "left", "right", "header", "footer"].some(
     (side) => margins[side] != null && !isMechanicsRuleUnset(margins[side]),
   );
   const paper = rules.paper && typeof rules.paper === "object" ? rules.paper : {};
