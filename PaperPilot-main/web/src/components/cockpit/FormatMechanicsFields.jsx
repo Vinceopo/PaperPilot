@@ -4,6 +4,7 @@
  */
 
 import {
+  FORMAT_TITLE_MAX_LENGTH,
   PAGE_ALIGNMENT_OPTIONS,
   alignmentPageOverrideRowsFromText,
   alignmentPageOverridesTextFromRows,
@@ -436,11 +437,14 @@ export default function FormatMechanicsFields({
       </div>
 
       <div className="pp-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
-      <Field label="Profile name">
+      <Field label="Format Title">
         <input
           disabled={disabled}
           value={form.name}
           onChange={set("name")}
+          maxLength={FORMAT_TITLE_MAX_LENGTH}
+          placeholder="Format Title"
+          aria-label="Format Title"
           className={inputClass}
         />
       </Field>

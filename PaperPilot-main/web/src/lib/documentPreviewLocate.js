@@ -175,13 +175,15 @@ export function isIndentationIssue(target = {}) {
   return type === "first_line_indent" || section === "indentation";
 }
 
-/** Search strings to try, longest first. Short titles (e.g. "By:") still locate. */
+/** Search strings to try, longest first. Short titles (e.g. "By:") and single letters still locate. */
 export function excerptNeedles(excerpt, { paragraphStart = false, exactOnly = false } = {}) {
   const full = normalizeNeedle(excerpt);
-  if (full.length < 2) return [];
+  if (!full.length) return [];
   // Word-level pins must not broaden into first-3-words / head-tail slices —
   // those rematches land on the wrong token in large, repeated-prose files.
   if (exactOnly) return [full];
+  // Single-character pins stay exact — broadening would paint the wrong token.
+  if (full.length === 1) return [full];
   const needles = [full];
   if (full.length > 48) {
     needles.push(full.slice(0, 40).trim());
@@ -192,7 +194,7 @@ export function excerptNeedles(excerpt, { paragraphStart = false, exactOnly = fa
     const words = full.split(" ").filter(Boolean);
     if (words.length >= 3) needles.push(words.slice(0, 3).join(" "));
   }
-  return needles.filter((value, index, list) => value.length >= 2 && list.indexOf(value) === index);
+  return needles.filter((value, index, list) => value.length >= 1 && list.indexOf(value) === index);
 }
 
 /**
@@ -406,7 +408,7 @@ function escapeRegExp(value) {
 export function wordMatchIndexes(haystack, needle) {
   const text = String(haystack || "");
   const token = String(needle || "");
-  if (!text || !token || token.length < 2) return [];
+  if (!text || !token) return [];
   const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(token)}(?![\\p{L}\\p{N}])`, "giu");
   const indexes = [];
   let match = re.exec(text);
@@ -447,7 +449,7 @@ export function slicePdfItemBox(item, start, length) {
  */
 export function findPdfWordItem(items, excerpt, estimateY = null, wordIndex = null) {
   const needle = String(excerpt || "").replace(/\s+/g, " ").trim().toLowerCase();
-  if (!needle || needle.length < 2 || !Array.isArray(items) || !items.length) return null;
+  if (!needle || !Array.isArray(items) || !items.length) return null;
 
   const normalized = (items || [])
     .map((item) => ({

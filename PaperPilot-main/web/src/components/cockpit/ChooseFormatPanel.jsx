@@ -4,6 +4,7 @@ import ConfirmDialog from "../ConfirmDialog.jsx";
 import Spinner from "../Spinner.jsx";
 import { FilePenLine, Search, Trash2 } from "../icons.jsx";
 import {
+  FORMAT_TITLE_MAX_LENGTH,
   emptyMechanicsForm,
   formHasAnyRule,
   formToRulesForPlan,
@@ -127,7 +128,13 @@ export default function ChooseFormatPanel({
     }
     const name = String(currentForm.name || "").trim();
     if (!name) {
-      if (!silent) setError("Enter a profile name before continuing.");
+      if (!silent) setError("Enter a Format Title before continuing.");
+      return null;
+    }
+    if (name.length > FORMAT_TITLE_MAX_LENGTH) {
+      if (!silent) {
+        setError(`Format Title must be ${FORMAT_TITLE_MAX_LENGTH} characters or fewer.`);
+      }
       return null;
     }
     if (
@@ -135,7 +142,7 @@ export default function ChooseFormatPanel({
         (item) => item.id !== selectedId && item.name.toLowerCase() === name.toLowerCase()
       )
     ) {
-      if (!silent) setError("A format with this name already exists.");
+      if (!silent) setError("A format with this Format Title already exists.");
       return null;
     }
     if (!formHasAnyRule(currentForm)) {
@@ -224,7 +231,11 @@ export default function ChooseFormatPanel({
   function requestRename(e) {
     e.preventDefault();
     if (!editName.trim()) {
-      setError("Enter a format name.");
+      setError("Enter a Format Title.");
+      return;
+    }
+    if (editName.trim().length > FORMAT_TITLE_MAX_LENGTH) {
+      setError(`Format Title must be ${FORMAT_TITLE_MAX_LENGTH} characters or fewer.`);
       return;
     }
     if (
@@ -234,7 +245,7 @@ export default function ChooseFormatPanel({
           item.name.toLowerCase() === editName.trim().toLowerCase()
       )
     ) {
-      setError("A format with this name already exists.");
+      setError("A format with this Format Title already exists.");
       return;
     }
     setError("");
@@ -433,8 +444,11 @@ export default function ChooseFormatPanel({
                       >
                         <FilePenLine className="h-4 w-4" strokeWidth={2} />
                       </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-bold text-[#172033]">
+                      <span className="min-w-0 flex-1 overflow-hidden">
+                        <span
+                          className="block truncate text-sm font-bold text-[#172033]"
+                          title={item.name || item.source_filename || "Untitled format"}
+                        >
                           {item.name || item.source_filename || "Untitled format"}
                         </span>
                         <span className="mt-0.5 block text-xs text-slate-400">
@@ -460,30 +474,34 @@ export default function ChooseFormatPanel({
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
           {selected ? (
             <>
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
-                <div className="min-w-0">
+              <div className="flex flex-nowrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div className="min-w-0 flex-1 overflow-hidden">
                   <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
                     Selected format
                   </p>
                   {!editing ? (
-                    <p className="mt-1 truncate text-lg font-bold text-[#172033]">
+                    <p
+                      className="mt-1 truncate text-lg font-bold text-[#172033]"
+                      title={selected.name || selected.source_filename || ""}
+                    >
                       {selected.name || selected.source_filename}
                     </p>
                   ) : (
-                    <form onSubmit={requestRename} className="mt-2 flex flex-wrap gap-2">
+                    <form onSubmit={requestRename} className="mt-2 flex min-w-0 flex-nowrap items-center gap-2">
                       <input
                         autoFocus
-                        maxLength={200}
+                        maxLength={FORMAT_TITLE_MAX_LENGTH}
                         value={editName}
                         disabled={panelBusy}
-                        onChange={(e) => setEditName(e.target.value)}
+                        onChange={(e) => setEditName(e.target.value.slice(0, FORMAT_TITLE_MAX_LENGTH))}
                         className="h-9 min-w-0 flex-1 rounded-lg border border-[#16bfa8] bg-white px-3 text-sm text-slate-700 outline-none disabled:opacity-40"
-                        aria-label="New format name"
+                        aria-label="Format Title"
+                        placeholder="Format Title"
                       />
                       <button
                         type="submit"
                         disabled={panelBusy || !editName.trim()}
-                        className="rounded-lg bg-[#16bfa8] px-3 text-xs font-bold text-white disabled:opacity-40"
+                        className="shrink-0 rounded-lg bg-[#16bfa8] px-3 text-xs font-bold text-white disabled:opacity-40"
                       >
                         Save
                       </button>
@@ -491,7 +509,7 @@ export default function ChooseFormatPanel({
                         type="button"
                         disabled={panelBusy}
                         onClick={() => setEditing(false)}
-                        className="rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-500 disabled:opacity-40"
+                        className="shrink-0 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-500 disabled:opacity-40"
                       >
                         Cancel
                       </button>
@@ -499,12 +517,12 @@ export default function ChooseFormatPanel({
                   )}
                 </div>
                 {!editing && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1 self-center">
                     <button
                       type="button"
                       disabled={panelBusy}
                       onClick={() => {
-                        setEditName(selected.name || "");
+                        setEditName(String(selected.name || "").slice(0, FORMAT_TITLE_MAX_LENGTH));
                         setEditing(true);
                       }}
                       className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#129c8a] hover:bg-emerald-50 disabled:opacity-40"

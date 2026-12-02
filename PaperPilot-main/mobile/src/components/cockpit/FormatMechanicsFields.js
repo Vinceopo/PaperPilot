@@ -8,7 +8,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { colors } from "../../theme";
 import SelectField from "../ui/SelectField";
 import { ChevronDownIcon, CloseIcon, TrashIcon } from "../shell/icons";
-import { supportedCitationStyle } from "../../lib/formatMechanicsForm";
+import { FORMAT_TITLE_MAX_LENGTH, supportedCitationStyle } from "../../lib/formatMechanicsForm";
 import {
   CHAPTER_FIRST_PAGE_OPTIONS,
   FONT_FAMILIES,
@@ -272,13 +272,16 @@ export default function FormatMechanicsFields({
       </View>
 
       <View style={styles.body}>
-        <Field label="Profile name">
+        <Field label="Format Title">
           <TextInput
             ref={nameInputRef}
             editable={!disabled}
             style={[styles.input, disabled && styles.inputDisabled, nameError ? styles.inputError : null]}
             value={form.name}
-            onChangeText={(v) => set("name", v)}
+            onChangeText={(v) => set("name", String(v || "").slice(0, FORMAT_TITLE_MAX_LENGTH))}
+            maxLength={FORMAT_TITLE_MAX_LENGTH}
+            placeholder="Format Title"
+            accessibilityLabel="Format Title"
             placeholderTextColor={colors.muted}
           />
           {nameError ? <Text style={styles.errorText}>{nameError}</Text> : null}

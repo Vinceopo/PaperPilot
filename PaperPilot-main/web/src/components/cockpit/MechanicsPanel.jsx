@@ -5,6 +5,7 @@ import ConfirmDialog from "../ConfirmDialog.jsx";
 import Spinner from "../Spinner.jsx";
 import DocumentLoader from "../DocumentLoader.jsx";
 import {
+  FORMAT_TITLE_MAX_LENGTH,
   emptyMechanicsForm,
   formHasAnyRule,
   formToRulesForPlan,
@@ -230,11 +231,15 @@ export default function MechanicsPanel({
   function buildCreatePayload() {
     const name = String(form.name || "").trim();
     if (!name) {
-      setError("Enter a profile name before saving.");
+      setError("Enter a Format Title before saving.");
+      return null;
+    }
+    if (name.length > FORMAT_TITLE_MAX_LENGTH) {
+      setError(`Format Title must be ${FORMAT_TITLE_MAX_LENGTH} characters or fewer.`);
       return null;
     }
     if (items.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
-      setError("A mechanics document with this name already exists.");
+      setError("A format with this Format Title already exists.");
       return null;
     }
     if (!formHasAnyRule(form)) {

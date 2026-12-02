@@ -699,7 +699,7 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
       scrollMarkIntoView(scroller, elementTopIn(scroller, pageEl, Number(bbox.y) * pageHeight), markHeight);
       return;
     }
-    // Whole-word only: XAI excerpt is the full token (e.g. "Research"), never a single letter
+    // Whole-word only: XAI excerpt is the full token (e.g. "Research" or a lone letter)
     // and never a longer soft-wrapped run that merely contains the word.
     const wordItem = wordHighlight
       ? findPdfWordItem(

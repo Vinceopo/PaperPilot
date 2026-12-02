@@ -168,11 +168,12 @@ export function normalizedIndex(raw) {
   return { text, map };
 }
 
-/** Search strings to try, longest first. Short titles (e.g. "By:") still locate. */
+/** Search strings to try, longest first. Short titles and single letters still locate. */
 export function excerptNeedles(excerpt, { exactOnly = false } = {}) {
   const full = normalizeNeedle(excerpt);
-  if (full.length < 2) return [];
+  if (!full.length) return [];
   if (exactOnly) return [full];
+  if (full.length === 1) return [full];
   const needles = [full];
   if (full.length > 48) {
     needles.push(full.slice(0, 40).trim());
@@ -182,7 +183,7 @@ export function excerptNeedles(excerpt, { exactOnly = false } = {}) {
     const words = full.split(" ").filter(Boolean);
     if (words.length >= 3) needles.push(words.slice(0, 3).join(" "));
   }
-  return needles.filter((value, index, list) => value.length >= 2 && list.indexOf(value) === index);
+  return needles.filter((value, index, list) => value.length >= 1 && list.indexOf(value) === index);
 }
 
 /** True when the scanner / XAI payload points at a single word rather than a line band. */

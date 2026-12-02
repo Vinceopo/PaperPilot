@@ -22,6 +22,9 @@ function starterHeading(values) {
 
 export const CITATION_STYLES = ["APA", "MLA", "IEEE"];
 
+/** Max length for Format Title display, rename, and Format Fields input. */
+export const FORMAT_TITLE_MAX_LENGTH = 80;
+
 /** Format Fields IGNORE choice - stored in the form, omitted from saved rules. */
 export function isIgnoreFormValue(value) {
   return /^ignore$/i.test(String(value || "").trim());

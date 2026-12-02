@@ -25,6 +25,9 @@ export const CITATION_STYLES = ["APA", "MLA", "IEEE"];
 /** Free plan Format Fields: APA or IGNORE only (MLA/IEEE need Premium/Pro). */
 export const FREE_CITATION_STYLES = ["APA"];
 
+/** Max length for Format Title display, rename, and Format Fields input (keeps action buttons aligned). */
+export const FORMAT_TITLE_MAX_LENGTH = 80;
+
 /** Format Fields IGNORE choice — stored in the form, omitted from saved rules. */
 export function isIgnoreFormValue(value) {
   return /^ignore$/i.test(String(value || "").trim());

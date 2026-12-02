@@ -1448,7 +1448,7 @@ export default function App() {
           // Keep original save error.
         }
         const conflict = new Error(
-          "This format is already saved. Open Choose a Format & Analyze to select it from List of Uploaded Formats, or change the profile name."
+          "This format is already saved. Open Choose a Format & Analyze to select it from List of Uploaded Formats, or change the Format Title."
         );
         conflict.status = 409;
         throw conflict;

@@ -1166,21 +1166,174 @@ def _pdf_text_columns(parsed: dict, rules: dict) -> dict[int, tuple[float, float
     return columns
 
 
-def _pdf_alignment(bbox, column: tuple[float, float] | None) -> str | None:
+def _alignment_geom_tol(font_size: float | None, column_span: float) -> float:
+    """Document-relative edge tolerance (points) from font size and column width."""
+    size = float(font_size) if font_size and font_size > 0 else 11.0
+    span = max(1.0, float(column_span))
+    return max(0.35 * size, 0.015 * span)
+
+
+def _pdf_alignment(
+    bbox,
+    column: tuple[float, float] | None,
+    *,
+    font_size: float | None = None,
+) -> str | None:
+    """Weak single-line geometry hint for headings / chrome.
+
+    Never returns ``justify`` — flush-both on one line is ambiguous (full left-
+    aligned lines look the same). Justify requires multi-line block evidence in
+    ``_classify_block_alignment``.
+    """
     if not bbox or len(bbox) < 4 or not column:
         return None
     left, right = column
     span = max(1.0, right - left)
-    left_gap = bbox[0] - left
-    right_gap = right - bbox[2]
-    # Justified lines rarely kiss the right edge exactly in PDF text boxes.
-    if right_gap <= max(14.0, 0.045 * span) and left_gap <= 0.25 * span:
-        return "justify"
-    if abs(left_gap - right_gap) <= 14 and min(left_gap, right_gap) > 20:
+    tol = _alignment_geom_tol(font_size, span)
+    left_gap = float(bbox[0]) - left
+    right_gap = right - float(bbox[2])
+    # Center: symmetric gaps, both clearly inset from the column edges.
+    if abs(left_gap - right_gap) <= tol and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * span):
         return "center"
-    if right_gap <= 6:
+    # Right: flush right, visibly inset on the left.
+    if right_gap <= tol and left_gap > max(2.0 * tol, 0.08 * span):
         return "right"
-    return "left"
+    # Left flush (includes full-width lines that might later prove justify in a block).
+    if left_gap <= max(tol, 0.28 * span):
+        return "left"
+    return None
+
+
+def _span_inter_word_gaps(unit: dict) -> list[float]:
+    """Horizontal gaps (points) between consecutive non-empty spans on a line."""
+    spans = [
+        span
+        for span in unit.get("spans") or []
+        if str(span.get("text") or "").strip() and len(span.get("bbox") or []) >= 4
+    ]
+    if len(spans) < 2:
+        return []
+    spans = sorted(spans, key=lambda item: float(item["bbox"][0]))
+    gaps: list[float] = []
+    for prev, nxt in zip(spans, spans[1:]):
+        gap = float(nxt["bbox"][0]) - float(prev["bbox"][2])
+        if gap > 0:
+            gaps.append(gap)
+    return gaps
+
+
+def _gap_variance(values: list[float]) -> float | None:
+    if len(values) < 2:
+        return None
+    mean = sum(values) / len(values)
+    return sum((value - mean) ** 2 for value in values) / len(values)
+
+
+def _explicit_unit_alignment(unit: dict) -> str | None:
+    """DOCX (or other) alignment from paragraph formatting when present."""
+    raw = (unit.get("formatting") or {}).get("alignment") or unit.get("alignment")
+    if not raw:
+        return None
+    # Only trust DOCX-style formatting for an explicit per-paragraph value.
+    fmt = (unit.get("formatting") or {}).get("alignment")
+    if not fmt:
+        return None
+    token = str(fmt).strip().lower()
+    if token in {"left", "right", "center", "justify"}:
+        return token
+    if token in {"both", "justified"}:
+        return "justify"
+    if token in {"centre", "centered"}:
+        return "center"
+    parsed = parse_alignment(fmt)
+    return parsed if parsed in {"left", "right", "center", "justify"} else None
+
+
+def _classify_block_alignment(lines: list[dict]) -> str | None:
+    """Classify alignment from several full-width body lines of one block.
+
+    Uses left-edge consistency, right-edge variance, centering symmetry, and
+    (when available) inter-word gap variance. Returns None when evidence is thin.
+    """
+    boxed = [unit for unit in lines if _has_box(unit)]
+    if len(boxed) < 2:
+        return None
+
+    # Drop a first-line indent outlier so left-edge flush is measured on the body edge.
+    measure = boxed
+    if len(boxed) >= 3:
+        rest_lefts = [float(unit["bbox"][0]) for unit in boxed[1:]]
+        med_rest = sorted(rest_lefts)[len(rest_lefts) // 2]
+        probe_span = max(
+            1.0,
+            float((boxed[1].get("column") or (0.0, boxed[1].get("page_width") or 612))[1])
+            - float((boxed[1].get("column") or (0.0, 0.0))[0]),
+        )
+        probe_size = _dominant_size(boxed[1])
+        probe_tol = _alignment_geom_tol(probe_size, probe_span)
+        if float(boxed[0]["bbox"][0]) - med_rest > probe_tol:
+            measure = boxed[1:]
+
+    lefts: list[float] = []
+    rights: list[float] = []
+    left_gaps: list[float] = []
+    right_gaps: list[float] = []
+    sizes: list[float] = []
+    spans: list[float] = []
+    word_gap_vars: list[float] = []
+    for unit in measure:
+        left, right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
+        col_span = max(1.0, right - left)
+        lg, rg, _ = _column_gaps(unit)
+        lefts.append(float(unit["bbox"][0]))
+        rights.append(float(unit["bbox"][2]))
+        left_gaps.append(lg)
+        right_gaps.append(rg)
+        spans.append(col_span)
+        size = _dominant_size(unit)
+        sizes.append(float(size) if size is not None else 11.0)
+        gap_var = _gap_variance(_span_inter_word_gaps(unit))
+        if gap_var is not None:
+            word_gap_vars.append(gap_var)
+    if len(lefts) < 2:
+        return None
+
+    med_span = sorted(spans)[len(spans) // 2]
+    med_size = sorted(sizes)[len(sizes) // 2]
+    tol = _alignment_geom_tol(med_size, med_span)
+    left_spread = max(lefts) - min(lefts)
+    right_spread = max(rights) - min(rights)
+    left_flush = left_spread <= 1.5 * tol
+    # Right edges of left-aligned prose wander by more than a couple of character widths.
+    right_flush = right_spread <= 1.5 * tol
+
+    center_hits = 0
+    for left_gap, right_gap in zip(left_gaps, right_gaps):
+        if abs(left_gap - right_gap) <= tol and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * med_span):
+            center_hits += 1
+    if center_hits >= max(2, int(0.75 * len(left_gaps))) and not left_flush:
+        return "center"
+
+    if right_flush and not left_flush and min(right_gaps) <= tol:
+        return "right"
+
+    # Justify: both edges stable across measured lines. Stretched inter-word gaps
+    # reinforce justify; ragged-right left blocks fail right_flush.
+    if left_flush and right_flush:
+        if word_gap_vars:
+            natural = max((0.12 * med_size) ** 2, 1.0)
+            stretched = sum(1 for value in word_gap_vars if value >= natural)
+            if stretched >= max(1, len(word_gap_vars) // 2):
+                return "justify"
+        return "justify"
+
+    if left_flush and not right_flush:
+        return "left"
+
+    if right_flush and not left_flush:
+        return "right"
+
+    return None
 
 
 def _line_fonts(unit: dict) -> list[tuple[str | None, float | None]]:
@@ -2104,12 +2257,13 @@ def _check_fonts(units: list[dict], rules: dict, stats: CategoryStats, collector
                 continue
 
             pin = " ".join(str(word or "").split())[:100]
-            # Never emit a 1-character excerpt — rematchers skip it and paint the wrong token.
-            if len(pin) < 2:
+            # Single-character tokens are real visible text and must still raise issues.
+            # Whitespace-only / empty pins are already skipped by _iter_font_words.
+            if not pin:
                 continue
 
             loc = _unit_location(unit, "Fonts")
-            # Point at the word so a single wrong letter still surfaces clearly.
+            # Point at the word (including a lone letter) so the trace lands exactly.
             loc["excerpt"] = pin
             loc["word_index"] = word_index
             word_box = _estimate_word_bbox(unit, word_start, word_end)
@@ -3034,21 +3188,44 @@ def _definition_of_terms_line_keys(units: list[dict]) -> set[tuple]:
     return keys
 
 
-def _is_alignment_eligible_line(unit: dict, paragraph: list[dict]) -> bool:
-    """Skip short labels and one-line contact/address blocks under JUSTIFIED rules."""
+def _is_alignment_eligible_line(unit: dict, paragraph: list[dict], *, is_last: bool = False) -> bool:
+    """Body lines that can evidence block alignment (exclude last row, stubs, chrome).
+
+    Ragged-right lines must stay eligible — right-edge variance is how left-aligned
+    text is distinguished from justified. Only the paragraph's last visual row,
+    short stubs, lists, captions, and non-body roles are excluded.
+    """
+    if is_last and len(paragraph) > 1:
+        return False
+    # Alignment needs multi-line blocks; single-line geometry cannot separate left vs justify.
+    if len(paragraph) < 2:
+        return False
+    if not _is_body_line(unit) or not _is_prose_body(unit):
+        return False
+    if (unit.get("role") or "body") != "body":
+        return False
+    if unit.get("role") == "pagination" or unit.get("role") == "caption":
+        return False
+    if _is_list_like_paragraph(paragraph):
+        return False
     text = (unit.get("text") or "").strip()
-    if len(text) < 40:
+    # Relative short-line gate: stubs / labels are not alignment evidence.
+    if len(text) < 24 or len(text.split()) < 4:
         return False
-    # Single-line CV / address / contact entries are naturally left-aligned.
-    if len(paragraph) == 1 and not re.search(r'[.?!]"?$', text):
+    if not _has_box(unit):
         return False
-    # Ragged / last visual rows cannot prove justify vs left (large right gap).
-    if _has_box(unit):
-        left, right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
-        span = max(1.0, right - left)
-        right_gap = right - unit["bbox"][2]
-        if right_gap > max(36.0, 0.12 * span):
-            return False
+    left, right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
+    span = max(1.0, right - left)
+    size = _dominant_size(unit)
+    tol = _alignment_geom_tol(size, span)
+    left_gap, _right_gap, _ = _column_gaps(unit)
+    line_width = float(unit["bbox"][2]) - float(unit["bbox"][0])
+    # Tiny ink runs are not full body lines (keep the gate relative to column width).
+    if line_width < 0.35 * span:
+        return False
+    # Deep inset lines (block quotes / mis-parsed columns) are not body alignment evidence.
+    if left_gap > max(0.35 * span, 8.0 * tol):
+        return False
     return True
 
 
@@ -3149,35 +3326,79 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
         return
     stats.applicable = True
     for paragraph in _prose_paragraphs(units):
-        # Justified text still ends its last line short, so that line cannot show the alignment.
-        lines = paragraph[:-1] if len(paragraph) > 1 else paragraph
-        for unit in lines:
-            actual = unit.get("alignment")
-            if not actual or not _is_body_line(unit):
+        if _is_list_like_paragraph(paragraph):
+            continue
+
+        # Prefer explicit DOCX paragraph alignment when every line carries it.
+        explicit = [_explicit_unit_alignment(unit) for unit in paragraph]
+        explicit_set = {value for value in explicit if value}
+        docx_actual = None
+        if explicit_set and all(value is not None for value in explicit):
+            docx_actual = Counter(explicit).most_common(1)[0][0]
+
+        qualifying = [
+            unit
+            for index, unit in enumerate(paragraph)
+            if _is_alignment_eligible_line(unit, paragraph, is_last=index == len(paragraph) - 1)
+        ]
+
+        if len(paragraph) == 1:
+            text = (paragraph[0].get("text") or "").strip()
+            page_one = int(paragraph[0].get("page_index") or 0) + 1
+            # One-line addresses / labels lack sentence punctuation; skip unless a
+            # page override explicitly governs that page (title-page exceptions).
+            if not re.search(r'[.?!]"?$', text) and page_one not in page_overrides:
                 continue
-            if not _is_alignment_eligible_line(unit, paragraph):
+
+        if docx_actual is None and len(qualifying) < 2:
+            # Not enough geometric evidence → undetermined, no issue.
+            # Single-line DOCX blocks with explicit formatting can still compare.
+            if len(paragraph) == 1 and explicit[0] in {"left", "right", "center", "justify"}:
+                docx_actual = explicit[0]
+                qualifying = list(paragraph)
+            else:
                 continue
+
+        actual = docx_actual if docx_actual is not None else _classify_block_alignment(qualifying)
+        if actual not in {"left", "right", "center", "justify"}:
+            # Undetermined — do not guess "justify".
+            continue
+
+        # Prefer geometry-eligible lines; for DOCX-only (no boxes) still drop the last
+        # visual row of a multi-line paragraph — it cannot show justify vs left.
+        if qualifying:
+            targets = qualifying
+        elif len(paragraph) > 1:
+            targets = paragraph[:-1]
+        else:
+            targets = paragraph
+        for unit in targets:
             page_one_based = int(unit.get("page_index") or 0) + 1
             wanted = page_overrides.get(page_one_based) or expected
             if wanted not in {"left", "right", "center", "justify"}:
                 stats.observe(True)
                 continue
-            allowed = {wanted}
-            # PDF gap math often reads justified lines as left; DOCX alignment is explicit.
-            pdf_guess = _has_box(unit) and not (unit.get("formatting") or {}).get("alignment")
-            ok = actual in allowed or (
-                "justify" in allowed
-                and actual == "left"
-                and (pdf_guess or len(paragraph) == 1)
-            )
+            ok = actual == wanted
             stats.observe(ok)
             if not ok:
+                label = {
+                    "left": "left-aligned",
+                    "right": "right-aligned",
+                    "center": "centered",
+                    "justify": "justified",
+                }.get(actual, actual)
+                wanted_label = {
+                    "left": "left-aligned",
+                    "right": "right-aligned",
+                    "center": "centered",
+                    "justify": "justified",
+                }.get(wanted, wanted)
                 collector.add(
                     "alignment",
                     "moderate",
                     "Alignment differs",
                     "Paragraph alignment does not match the uploaded format mechanics.",
-                    f"This line appears {actual}; body text should be {' or '.join(sorted(allowed))}.",
+                    f"This line appears {label}; body text should be {wanted_label}.",
                     "Set body paragraphs to the mechanics-specified alignment.",
                     _unit_location(unit, "Alignment"),
                 )

@@ -29,6 +29,7 @@ import FileTypeIcon from "../components/ui/FileTypeIcon";
 import FormatMechanicsFields from "../components/cockpit/FormatMechanicsFields";
 import DocumentPreview, { PreviewPanel, isPdfFile } from "../components/cockpit/DocumentPreview";
 import {
+  FORMAT_TITLE_MAX_LENGTH,
   emptyMechanicsForm,
   formHasAnyRule,
   formToRules,
@@ -502,7 +503,7 @@ export default function UploadScreen({ navigation }) {
   function buildCreatePayload() {
     const name = String(form.name || "").trim();
     if (!name) {
-      const message = "Enter a profile name before saving.";
+      const message = "Enter a Format Title before saving.";
       setNameError(message);
       setMechError(message);
       revealNameField();
@@ -563,7 +564,7 @@ export default function UploadScreen({ navigation }) {
     }
     const name = String(currentForm.name || "").trim();
     if (!name) {
-      if (!silent) setMechError("Enter a profile name before saving.");
+      if (!silent) setMechError("Enter a Format Title before saving.");
       return null;
     }
     if (
@@ -658,7 +659,11 @@ export default function UploadScreen({ navigation }) {
   function submitRename() {
     const nextName = editName.trim();
     if (!nextName) {
-      setMechError("Enter a mechanics name.");
+      setMechError("Enter a Format Title.");
+      return;
+    }
+    if (nextName.length > FORMAT_TITLE_MAX_LENGTH) {
+      setMechError(`Format Title must be ${FORMAT_TITLE_MAX_LENGTH} characters or fewer.`);
       return;
     }
     if (
@@ -668,7 +673,7 @@ export default function UploadScreen({ navigation }) {
           String(item.name || "").toLowerCase() === nextName.toLowerCase()
       )
     ) {
-      setMechError("A mechanics document with this name already exists.");
+      setMechError("A format with this Format Title already exists.");
       return;
     }
     setMechError("");
@@ -1056,14 +1061,20 @@ export default function UploadScreen({ navigation }) {
                               width={20}
                               height={24}
                             />
-                            <Text style={styles.selectedFile} numberOfLines={1}>
-                              {selectedMechanics.source_filename || selectedMechanics.name}
+                            <Text
+                              style={styles.selectedFile}
+                              numberOfLines={1}
+                              ellipsizeMode="tail"
+                            >
+                              {selectedMechanics.name || selectedMechanics.source_filename}
                             </Text>
                             <View style={styles.rowActions}>
                               <Pressable
                                 disabled={mechBusy}
                                 onPress={() => {
-                                  setEditName(selectedMechanics.name || "");
+                                  setEditName(
+                                    String(selectedMechanics.name || "").slice(0, FORMAT_TITLE_MAX_LENGTH)
+                                  );
                                   setEditing(true);
                                 }}
                               >
@@ -1081,10 +1092,13 @@ export default function UploadScreen({ navigation }) {
                             <TextInput
                               style={styles.renameInput}
                               value={editName}
-                              onChangeText={setEditName}
-                              maxLength={200}
+                              onChangeText={(v) =>
+                                setEditName(String(v || "").slice(0, FORMAT_TITLE_MAX_LENGTH))
+                              }
+                              maxLength={FORMAT_TITLE_MAX_LENGTH}
                               autoFocus
-                              placeholder="Mechanics name"
+                              placeholder="Format Title"
+                              accessibilityLabel="Format Title"
                               placeholderTextColor={colors.muted}
                             />
                             <Pressable
@@ -1833,8 +1847,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  selectedFile: { flex: 1, fontSize: 12, color: colors.slate },
-  rowActions: { flexDirection: "row", gap: 12 },
+  selectedFile: { flex: 1, minWidth: 0, fontSize: 12, color: colors.slate },
+  rowActions: { flexDirection: "row", flexShrink: 0, gap: 12, alignItems: "center" },
   rename: { fontSize: 11, fontWeight: "700", color: "#129c8a" },
   delete: { fontSize: 11, fontWeight: "700", color: colors.rose },
   renameRow: { marginTop: 8, flexDirection: "row", gap: 8, alignItems: "center" },
