@@ -9,8 +9,10 @@ import * as Sharing from "expo-sharing";
 import { runComplianceScan, uploadManuscriptVersion } from "../api";
 import { isServerId, mapComplianceScanToResult } from "./scanMapper";
 import { scanNeedsPolling, waitForScanResult } from "./scanPoll";
+import { normalizeDetectedIssues } from "../components/cockpit/IssuesDetectedPanel";
 import {
   CATEGORY_STATUS_LABEL,
+  alignHeaderTilesToTracedIssues,
   formatCategoryIssuesDetail,
   formatCount,
   formatPct,
@@ -130,11 +132,16 @@ export async function downloadReport(result, opts = {}) {
 
   const issueRows = (formatChecks || []).filter((c) => c && c.result !== "PASS");
   const issueTypes = issueRows.length;
+  const unitTiles = resolveUnitCounts({ unitsChecked, unitsPassed, unitsFailed });
+  const tracedIssueTotal = normalizeDetectedIssues(
+    formatChecks,
+    result?.pageCount || 0,
+  ).entries.length;
   const {
     total: totalUnits,
     compliant: compliantUnits,
     nonCompliant: nonCompliantUnits,
-  } = resolveUnitCounts({ unitsChecked, unitsPassed, unitsFailed });
+  } = alignHeaderTilesToTracedIssues(unitTiles, tracedIssueTotal);
 
   function scoreBandLabel(score) {
     if (score == null) return "NOT EVALUATED";

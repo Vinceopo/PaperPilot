@@ -6,24 +6,42 @@ const SLOW_STEP_MS = 20_000;
 
 /** Progress bar plus a status line naming the active analysis step. */
 export default function AnalysisProgress({ progress, percent }) {
-  const { stepIndex, done } = describeAnalysisProgress(progress);
+  const floorRef = useRef(0);
+  const { stepIndex, done } = describeAnalysisProgress(progress, {
+    minStepIndex: floorRef.current,
+  });
+  if (!done && stepIndex > floorRef.current) {
+    floorRef.current = stepIndex;
+  }
   const [slow, setSlow] = useState(false);
+  const [shownIndex, setShownIndex] = useState(stepIndex);
   const fade = useRef(new Animated.Value(1)).current;
+  const lastAnimated = useRef(stepIndex);
+
+  useEffect(() => {
+    if (done) {
+      setShownIndex(ANALYSIS_STEPS.length - 1);
+      return;
+    }
+    setShownIndex((prev) => Math.max(prev, stepIndex));
+  }, [stepIndex, done]);
 
   useEffect(() => {
     setSlow(false);
     if (done) return undefined;
     const timer = setTimeout(() => setSlow(true), SLOW_STEP_MS);
     return () => clearTimeout(timer);
-  }, [stepIndex, done]);
+  }, [shownIndex, done]);
 
   useEffect(() => {
+    if (shownIndex === lastAnimated.current && !done) return;
+    lastAnimated.current = shownIndex;
     fade.setValue(0);
     Animated.timing(fade, { toValue: 1, duration: 400, useNativeDriver: true }).start();
-  }, [stepIndex, done, fade]);
+  }, [shownIndex, done, fade]);
 
   const safePercent = Math.min(100, Math.max(0, Number(percent) || 0));
-  const activeStep = ANALYSIS_STEPS[Math.min(stepIndex, ANALYSIS_STEPS.length - 1)];
+  const activeStep = ANALYSIS_STEPS[Math.min(shownIndex, ANALYSIS_STEPS.length - 1)];
 
   return (
     <View style={styles.wrap}>

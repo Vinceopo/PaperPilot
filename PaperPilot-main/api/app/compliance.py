@@ -5646,6 +5646,9 @@ def run_compliance_scan(
             on_progress(index, total_checks, label)
         run_check()
     raw_issues = _filter_unset_heading_font_issues(collector.result(), mechanics_rules)
+    # Gemini enrichment can take a while on large issue sets — surface it as scoring.
+    if on_progress:
+        on_progress(total_checks, total_checks, "Writing issue explanations")
     issues = enrich_compliance_issues(raw_issues, mechanics_rules, tier)
     # Re-apply after enrichment so Gemini cannot reintroduce unset Heading N findings
     # or list-bracket expected values from sizes_points.

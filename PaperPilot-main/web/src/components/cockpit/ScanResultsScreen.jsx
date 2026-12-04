@@ -16,6 +16,7 @@ import {
   formatPct,
   formatScore,
   hasValue,
+  alignHeaderTilesToTracedIssues,
   reconcileDisplayedUnits,
   resolveCategoryUnitDisplays,
   roundSharesToTotal,
@@ -214,16 +215,17 @@ export default function ScanResultsScreen({
     };
   });
 
-  // Units and issue cards are different metrics (scoring.py). Header tiles use units only.
-  // Issue Tracing uses traced.total separately — never subtract issue cards from unit totals.
+  // Non-Compliant always = Issue Tracing total (same expand+filter) for any file/rules.
+  // Total = checked units; Compliant = Total − Non-Compliant.
+  const unitTiles = reconcileDisplayedUnits(
+    { unitsChecked, unitsPassed, unitsFailed },
+    categoryCards,
+  );
   const {
     total: totalUnits,
     compliant: compliantUnits,
     nonCompliant: nonCompliantUnits,
-  } = reconcileDisplayedUnits(
-    { unitsChecked, unitsPassed, unitsFailed },
-    categoryCards,
-  );
+  } = alignHeaderTilesToTracedIssues(unitTiles, traced.total);
   // Format Mechanics profile name only — never fall back to citation style (e.g. APA).
   const formatLabel = String(formatMechanicsName || "").trim() || "Format mechanics";
   // Bar shares only - percent numbers are not shown in the public results UI.

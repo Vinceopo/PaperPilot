@@ -15,6 +15,7 @@ import {
   formatPct,
   formatScore,
   hasValue,
+  alignHeaderTilesToTracedIssues,
   reconcileDisplayedUnits,
   resolveCategoryUnitDisplays,
 } from "./scoreFormat.js";
@@ -157,15 +158,16 @@ export async function downloadReport(result, opts = {}) {
   // ── Derived stats ─────────────────────────────────────────────────────────
   const issueRows = formatChecks.filter((c) => c && c.result !== "PASS");
   const issueTypes = issueRows.length;
-  // Units vs issue cards are separate metrics — keep header tiles unit-consistent.
+  // Non-Compliant = Issue Tracing; Total = checked units; Compliant = Total − Non-Compliant.
+  const unitTiles = reconcileDisplayedUnits(
+    { unitsChecked, unitsPassed, unitsFailed },
+    categoryCards,
+  );
   const {
     total: totalUnits,
     compliant: compliantUnits,
     nonCompliant: nonCompliantUnits,
-  } = reconcileDisplayedUnits(
-    { unitsChecked, unitsPassed, unitsFailed },
-    categoryCards,
-  );
+  } = alignHeaderTilesToTracedIssues(unitTiles, traced.total);
 
   async function loadBrandLogo() {
     try {
@@ -490,7 +492,7 @@ export async function downloadReport(result, opts = {}) {
   doc.setFontSize(7.5).setFont("helvetica", "normal").setTextColor(...SLATE);
   doc.text(
     traced.total > 0 || hasValue(nonCompliantUnits)
-      ? `${formatCount(traced.total)} issue${traced.total === 1 ? "" : "s"} found (matches Score Breakdown / Issue Tracing)`
+      ? `${formatCount(traced.total)} issue${traced.total === 1 ? "" : "s"} found (matches Non-Compliant Units / Issue Tracing)`
       : `${issueTypes} issue type${issueTypes === 1 ? "" : "s"} found`,
     ML, Y + 5
   );

@@ -1,26 +1,42 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ANALYSIS_STEPS, describeAnalysisProgress } from "../../lib/analysisProgress.js";
 
 const SLOW_STEP_MS = 20_000;
 
 /**
  * Progress bar plus a status line naming the active analysis step.
- * @param {{ progress: { stage?: string, message?: string }, percent: number }} props
+ * Step labels only move forward so long jobs never re-flash earlier stages.
+ * @param {{ progress: { stage?: string, message?: string, percent?: number }, percent: number }} props
  */
 export default function AnalysisProgress({ progress, percent }) {
-  const { stepIndex, done } = describeAnalysisProgress(progress);
+  const floorRef = useRef(0);
+  const { stepIndex, done } = describeAnalysisProgress(progress, {
+    minStepIndex: floorRef.current,
+  });
+  if (!done && stepIndex > floorRef.current) {
+    floorRef.current = stepIndex;
+  }
   const [slow, setSlow] = useState(false);
+  const [shownIndex, setShownIndex] = useState(stepIndex);
+
+  useEffect(() => {
+    if (done) {
+      setShownIndex(ANALYSIS_STEPS.length - 1);
+      return;
+    }
+    setShownIndex((prev) => Math.max(prev, stepIndex));
+  }, [stepIndex, done]);
 
   useEffect(() => {
     setSlow(false);
     if (done) return undefined;
     const timer = window.setTimeout(() => setSlow(true), SLOW_STEP_MS);
     return () => window.clearTimeout(timer);
-  }, [stepIndex, done]);
+  }, [shownIndex, done]);
 
   const safePercent = Math.min(100, Math.max(0, Number(percent) || 0));
-  const safeIndex = Number.isFinite(stepIndex)
-    ? Math.min(Math.max(0, stepIndex), ANALYSIS_STEPS.length - 1)
+  const safeIndex = Number.isFinite(shownIndex)
+    ? Math.min(Math.max(0, shownIndex), ANALYSIS_STEPS.length - 1)
     : 0;
   const activeStep = ANALYSIS_STEPS[safeIndex] || ANALYSIS_STEPS[0];
 

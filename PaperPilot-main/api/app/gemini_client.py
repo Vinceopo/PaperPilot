@@ -150,6 +150,18 @@ def enrich_compliance_issues(
                 issue["premium_detail_available"] = True
         return issues
     LOCATION_SAMPLE = 25
+    # Cap enrichment size so large manuscripts (many issue types) do not stall on one huge prompt.
+    # Detection/scoring still use the full issue list; only Gemini wording is sampled.
+    ENRICH_ISSUE_CAP = 40
+    severity_rank_pre = {"critical": 0, "moderate": 1, "minor": 2}
+    enrich_targets = sorted(
+        issues,
+        key=lambda item: (
+            severity_rank_pre.get(str(item.get("severity") or ""), 9),
+            -int(item.get("count") or 0),
+            str(item.get("issue_type") or ""),
+        ),
+    )[:ENRICH_ISSUE_CAP]
     # Never send title/summary with Heading labels Gemini can remix — send locked role_label.
     safe_input = [
         {
@@ -161,7 +173,7 @@ def enrich_compliance_issues(
             "locations": _strip_location_role_fields((issue.get("locations") or [])[:LOCATION_SAMPLE]),
             "count": issue["count"],
         }
-        for issue in issues
+        for issue in enrich_targets
     ]
     paid = str(tier or "").lower() in ("premium", "pro")
     depth = (

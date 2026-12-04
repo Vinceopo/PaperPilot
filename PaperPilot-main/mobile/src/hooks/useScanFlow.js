@@ -5,6 +5,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import { analyzeDocument, downloadReport as downloadReportFn } from "../lib/mockAnalysis";
+import { stageRank } from "../lib/analysisProgress";
 import { MANUSCRIPT_ACCEPTED_EXTENSIONS, maxUploadBytesForPlan } from "../lib/uploadLimits";
 import { formatFileSize } from "../lib/formatFileSize";
 import { planName } from "../lib/plans";
@@ -116,11 +117,24 @@ export function useScanFlow({
         documentName: file?.name || target.sourceFilename,
         onProgress: (payload) => {
           if (run !== runRef.current) return;
-          setAnalyzeProgress((prev) => ({
-            percent: payload?.percent == null ? prev.percent : Number(payload.percent),
-            stage: String(payload?.stage || "queued"),
-            message: String(payload?.message || ""),
-          }));
+          setAnalyzeProgress((prev) => {
+            const nextStage = String(payload?.stage || "queued");
+            const nextRank = stageRank(nextStage);
+            const prevRank = stageRank(prev.stage);
+            const stage =
+              nextRank < 0 || (nextRank < prevRank && nextRank < 100)
+                ? prev.stage
+                : nextStage;
+            const incoming =
+              payload?.percent == null ? null : Math.min(100, Math.max(0, Number(payload.percent) || 0));
+            const percent =
+              incoming == null ? prev.percent : Math.max(Number(prev.percent) || 0, incoming);
+            return {
+              percent,
+              stage,
+              message: String(payload?.message || prev.message || ""),
+            };
+          });
         },
       });
       if (run !== runRef.current) return;

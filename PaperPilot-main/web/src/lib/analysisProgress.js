@@ -20,6 +20,9 @@ const STAGE_STEP = {
   scoring: 3,
 };
 
+/** Stages that must not pull the UI backwards (transient network / ML blips). */
+const HOLD_STAGES = new Set(["reconnecting"]);
+
 /**
  * Lowest on-screen percent for each step. The screen shows 15 + 0.85 × the analyzer's
  * percent (see analyzeDocument), and the analyzer reports reading from 12%,
@@ -31,8 +34,17 @@ const PERCENT_STEP = [
   [25, 1],
 ];
 
+/** Rank used so clients never regress stage across polls. */
+export function stageRank(stage) {
+  const key = String(stage || "").toLowerCase();
+  if (key === "done") return 100;
+  if (key === "failed") return 100;
+  if (HOLD_STAGES.has(key)) return -1;
+  return STAGE_STEP[key] ?? 0;
+}
+
 function stepFromMessage(message) {
-  if (/scor|summar|comput/i.test(message)) return 3;
+  if (/scor|summar|comput|writing issue|explanation/i.test(message)) return 3;
   if (/checking the file/i.test(message)) return 1;
   if (/complian|rule|check/i.test(message)) return 2;
   if (/pars|read/i.test(message)) return 1;
@@ -46,18 +58,28 @@ function stepFromPercent(percent) {
 
 /**
  * @param {{ stage?: string, message?: string, percent?: number }} progress
+ * @param {{ minStepIndex?: number }} [opts]  Floor so labels never flicker backwards.
  * @returns {{ stepIndex: number, done: boolean }}
  *   stepIndex is the active index into ANALYSIS_STEPS (ANALYSIS_STEPS.length once done).
  */
-export function describeAnalysisProgress(progress) {
+export function describeAnalysisProgress(progress, opts = {}) {
   const stage = String(progress?.stage || "queued").toLowerCase();
   const message = String(progress?.message || "");
+  const minStep = Math.max(0, Number(opts.minStepIndex) || 0);
 
   if (stage === "done") {
     return { stepIndex: ANALYSIS_STEPS.length, done: true };
   }
 
+  if (HOLD_STAGES.has(stage)) {
+    return {
+      stepIndex: Math.min(minStep, ANALYSIS_STEPS.length - 1),
+      done: false,
+    };
+  }
+
   const stepIndex = Math.max(
+    minStep,
     STAGE_STEP[stage] ?? 0,
     stepFromMessage(message),
     stepFromPercent(progress?.percent)

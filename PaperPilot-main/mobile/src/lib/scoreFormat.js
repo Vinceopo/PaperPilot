@@ -172,6 +172,8 @@ export function sumCategoryNonCompliant(rows = []) {
 /**
  * Header Total / Compliant / Non-Compliant must equal the sum of category cards.
  * Prefer category sums whenever any category reports units; otherwise use overall.
+ * Returns formatting-unit counts only — pair with alignHeaderTilesToTracedIssues
+ * so Non-Compliant matches Issue Tracing for any manuscript / mechanics rules.
  */
 export function reconcileDisplayedUnits(overall = {}, categoryDisplays = []) {
   const fromOverall = resolveUnitCounts(overall);
@@ -198,6 +200,28 @@ export function reconcileDisplayedUnits(overall = {}, categoryDisplays = []) {
     total: fromOverall.total,
     compliant: fromOverall.compliant,
     nonCompliant: fromOverall.nonCompliant,
+  };
+}
+
+/**
+ * Public results header tiles for any manuscript and any mechanics profile.
+ * Non-Compliant always equals the Issue Tracing card total (same expand + filter
+ * pipeline) — never a separate failed-unit counter that can drift by file size.
+ * Total Units stays the checked formatting-unit total from scoring/category cards.
+ * Compliant = Total − Non-Compliant so the three tiles always add up.
+ * If issue cards exceed checked units (multi-finding / unit-less checks), Total
+ * rises to the issue count so Compliant stays ≥ 0.
+ */
+export function alignHeaderTilesToTracedIssues(unitTiles = {}, issueTotal = 0) {
+  const nonCompliant = Math.max(0, Math.round(Number(issueTotal) || 0));
+  const checked = hasValue(unitTiles?.total)
+    ? Math.max(0, Math.round(Number(unitTiles.total)))
+    : 0;
+  const total = Math.max(checked, nonCompliant);
+  return {
+    total,
+    compliant: Math.max(0, total - nonCompliant),
+    nonCompliant,
   };
 }
 

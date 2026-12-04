@@ -909,25 +909,14 @@ def compliance_scan_create(
                     "Upload the document again, then run the scan."
                 ),
             )
-        # Gateway fetches bytes from S3 (public URL) and forwards base64 to ML.
-        try:
-            raw_bytes, _hint = fetch_s3_bytes(document_url)
-        except S3StorageError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
-        except Exception:
-            raise HTTPException(
-                status_code=502,
-                detail=(
-                    "Your saved document could not be downloaded for analysis. "
-                    "No scan was used. Try again in a minute, or upload the file again."
-                ),
-            ) from None
+        # Prefer the stored URL so large Pro PDFs are not re-encoded as multi‑MB
+        # base64 JSON to ML (that transfer often stalls or times out).
         scan_id = str(uuid.uuid4())
         try:
             create_analyze_job(
                 job_id=scan_id,
-                document_url=None,
-                document_base64=base64.b64encode(raw_bytes).decode("ascii"),
+                document_url=document_url,
+                document_base64=None,
                 filename=version.get("source_filename") or "document.pdf",
                 mechanics_rules=_scan_rules(
                     mechanics["rules"], mechanics.get("ignored_fields")

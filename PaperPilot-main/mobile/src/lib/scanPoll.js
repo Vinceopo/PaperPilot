@@ -2,7 +2,8 @@ import { getComplianceScan, getScanProgress } from "../api";
 
 const TERMINAL_FAIL = new Set(["failed"]);
 const TERMINAL_DONE = new Set(["done"]);
-const MAX_POLL_MS = 20 * 60 * 1000;
+/** Match API stale window so large Pro manuscripts can finish without the UI giving up first. */
+const MAX_POLL_MS = 45 * 60 * 1000;
 const MAX_NETWORK_FAILURES = 8;
 
 export const SCAN_TIMEOUT_MESSAGE =

@@ -20,6 +20,7 @@ import {
   formatScore,
   hasValue,
   plural,
+  alignHeaderTilesToTracedIssues,
   reconcileDisplayedUnits,
   resolveCategoryUnitDisplays,
   roundSharesToTotal,
@@ -249,15 +250,20 @@ function ScanResultBody({ navigation }) {
       displayIssueCount,
     };
   });
-  // Units vs issue cards are separate metrics — keep header tiles unit-consistent.
+  // Non-Compliant = Issue Tracing; Total = checked units; Compliant = Total − Non-Compliant.
+  const tracedIssueTotal = Object.values(tracedByCategory).reduce(
+    (sum, n) => sum + Math.max(0, Number(n) || 0),
+    0,
+  );
+  const unitTiles = reconcileDisplayedUnits(
+    { unitsChecked, unitsPassed, unitsFailed },
+    categoryCards,
+  );
   const {
     total: totalUnits,
     compliant: compliantUnits,
     nonCompliant: nonCompliantUnits,
-  } = reconcileDisplayedUnits(
-    { unitsChecked, unitsPassed, unitsFailed },
-    categoryCards,
-  );
+  } = alignHeaderTilesToTracedIssues(unitTiles, tracedIssueTotal);
   // Bar shares only - percent numbers are not shown in the public results UI.
   const fromOverallUnits =
     hasValue(totalUnits) && totalUnits > 0 && hasValue(nonCompliantUnits)

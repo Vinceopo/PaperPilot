@@ -117,9 +117,11 @@ def validate_document(filename: str, data: bytes, max_bytes: int) -> str:
 
 def parse_document(data: bytes, file_type: str, on_progress=None) -> dict:
     try:
-        assert_single_column_document(data, file_type)
+        # PDF: column guard runs inside _parse_pdf on the same get_text pass
+        # (avoids a second full-document walk on large Pro manuscripts).
         if file_type == "pdf":
-            return _parse_pdf(data, on_progress=on_progress)
+            return _parse_pdf(data, on_progress=on_progress, check_columns=True)
+        assert_single_column_document(data, file_type)
         if on_progress:
             on_progress(0, 1)
         parsed = _parse_docx(data)
@@ -209,14 +211,19 @@ def _pdf_page_line_boxes(
     *,
     page_width: float | None = None,
     page_height: float | None = None,
+    raw: dict | None = None,
 ) -> list[list[float]]:
-    """Collect body text line bboxes from a PyMuPDF page (skip header/footer crumbs)."""
+    """Collect body text line bboxes from a PyMuPDF page (skip header/footer crumbs).
+
+    Pass ``raw`` from an existing ``page.get_text("dict")`` to avoid a second extract.
+    """
     width = float(page_width if page_width is not None else (page.rect.width or 612.0)) or 612.0
     height = float(page_height if page_height is not None else (page.rect.height or 792.0)) or 792.0
     top_cut = _COLUMN_EDGE_BAND_PT
     bottom_cut = max(0.0, height - _COLUMN_EDGE_BAND_PT)
     boxes: list[list[float]] = []
-    raw = page.get_text("dict", sort=True) or {}
+    if raw is None:
+        raw = page.get_text("dict", sort=True) or {}
     for block in raw.get("blocks") or []:
         if block.get("type") != 0:
             continue
@@ -626,7 +633,7 @@ def _annotate_pdf_line_underlines(lines: list[dict], strokes_h: list[list[float]
             span["underline"] = bool(span.get("underline")) or hit
 
 
-def _parse_pdf(data: bytes, on_progress=None) -> dict:
+def _parse_pdf(data: bytes, on_progress=None, *, check_columns: bool = False) -> dict:
     pages: list[dict] = []
     all_text: list[str] = []
     with fitz.open(stream=data, filetype="pdf") as document:
@@ -637,7 +644,20 @@ def _parse_pdf(data: bytes, on_progress=None) -> dict:
             if on_progress:
                 on_progress(page_index + 1, total_pages)
             page = document.load_page(page_index)
+            page_width = float(page.rect.width or 0) or 612.0
+            page_height = float(page.rect.height or 0) or 792.0
             raw = page.get_text("dict", sort=True)
+            if check_columns:
+                boxes = _pdf_page_line_boxes(
+                    page,
+                    page_width=page_width,
+                    page_height=page_height,
+                    raw=raw,
+                )
+                if _page_has_side_by_side_columns(
+                    boxes, page_width=page_width, page_height=page_height
+                ):
+                    raise DocumentError(MULTI_COLUMN_MESSAGE)
             lines: list[dict] = []
             line_index = 0
             image_count = 0

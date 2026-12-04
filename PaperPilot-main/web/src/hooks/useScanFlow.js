@@ -12,6 +12,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import { analyzeDocument, downloadReport as downloadReportFn } from "../lib/mockAnalysis";
+import { stageRank } from "../lib/analysisProgress.js";
 import { MANUSCRIPT_ACCEPTED_EXTENSIONS, maxUploadBytesForPlan } from "../lib/uploadLimits.js";
 import { oversizeFileMessage } from "../lib/formatFileSize.js";
 import { isServerId } from "../lib/scanMapper";
@@ -148,11 +149,25 @@ export function useScanFlow({
         documentName: target.sourceFilename,
         onProgress: (payload) => {
           if (run !== runRef.current) return;
-          setScanProgress((prev) => ({
-            percent: payload?.percent == null ? prev.percent : Number(payload.percent),
-            stage: String(payload?.stage || "queued"),
-            message: String(payload?.message || ""),
-          }));
+          setScanProgress((prev) => {
+            const nextStage = String(payload?.stage || "queued");
+            const nextRank = stageRank(nextStage);
+            const prevRank = stageRank(prev.stage);
+            // Hold stages (e.g. reconnecting) and transient regress keep the highest stage seen.
+            const stage =
+              nextRank < 0 || (nextRank < prevRank && nextRank < 100)
+                ? prev.stage
+                : nextStage;
+            const incoming =
+              payload?.percent == null ? null : Math.min(100, Math.max(0, Number(payload.percent) || 0));
+            const percent =
+              incoming == null ? prev.percent : Math.max(Number(prev.percent) || 0, incoming);
+            return {
+              percent,
+              stage,
+              message: String(payload?.message || prev.message || ""),
+            };
+          });
         },
       });
       if (run !== runRef.current) return;
