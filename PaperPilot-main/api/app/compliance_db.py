@@ -8,6 +8,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.config import settings
+from app.plan_allowance import (
+    PLAN_LIMITS as _PLAN_CATALOGUE,
+    allowance_from_counts,
+    is_paid_tier as _catalogue_is_paid,
+    normalize_tier as _catalogue_normalize_tier,
+    plan_limit as _catalogue_plan_limit,
+)
 from app.s3_artifacts import (
     artifacts_enabled,
     download_json_artifact,
@@ -122,7 +129,7 @@ PAID_TIERS = ("premium", "pro")
 
 
 def is_paid_tier(tier) -> bool:
-    return str(tier or "").lower() in PAID_TIERS
+    return _catalogue_is_paid(tier)
 
 
 def _reset_period(tier) -> str:
@@ -1177,25 +1184,28 @@ def _history_list(row: dict) -> list[dict]:
     return []
 
 
-FREE_SCAN_LIMIT = 3
-PREMIUM_SCAN_LIMIT = 50
-PRO_SCAN_LIMIT = 75
+# Catalogue caps — always from plan_allowance (never scatter hard-coded 3/50/75).
+FREE_SCAN_LIMIT = _catalogue_plan_limit("free")
+PREMIUM_SCAN_LIMIT = _catalogue_plan_limit("premium")
+PRO_SCAN_LIMIT = _catalogue_plan_limit("pro")
 
 
 def _plan_limit(tier: str) -> int:
-    """Free is 3 scans/month, Premium 50/month, Pro 75/week. Env overrides cannot raise those caps."""
-    tier = str(tier or "").lower()
+    """Resolve scan cap from plan_allowance. Env may lower Premium/Pro, never raise above catalogue."""
+    tier = _catalogue_normalize_tier(tier)
+    catalogue = _catalogue_plan_limit(tier)
     if tier == "pro":
-        configured = int(settings.pro_scan_limit or PRO_SCAN_LIMIT)
-        if configured < 1 or configured > PRO_SCAN_LIMIT:
-            return PRO_SCAN_LIMIT
+        configured = int(settings.pro_scan_limit or catalogue)
+        if configured < 1 or configured > catalogue:
+            return catalogue
         return configured
     if tier == "premium":
-        configured = int(settings.premium_scan_limit or PREMIUM_SCAN_LIMIT)
-        if configured < 1 or configured > PREMIUM_SCAN_LIMIT:
-            return PREMIUM_SCAN_LIMIT
+        configured = int(settings.premium_scan_limit or catalogue)
+        if configured < 1 or configured > catalogue:
+            return catalogue
         return configured
-    return FREE_SCAN_LIMIT
+    # Free: catalogue only (settings.free_scan_limit is not an alternate truth).
+    return catalogue
 
 
 def _parse_iso(value) -> datetime | None:
@@ -1348,8 +1358,11 @@ def subscription_snapshot(owner_uid: str) -> dict:
         used = FREE_SCAN_LIMIT
     else:
         tier = "free"
-    limit = _plan_limit(tier)
-    remaining = max(limit - used, 0)
+    counts = allowance_from_counts(tier=tier, limit=_plan_limit(tier), used=used)
+    tier = counts["tier"]
+    limit = counts["limit"]
+    used = counts["used"]
+    remaining = counts["remaining"]
     paid = tier in PAID_TIERS
     history = []
     seen_payments: set[str] = set()
@@ -1949,7 +1962,8 @@ def _assert_scan_inputs(
     old_version = not is_paid_tier(snap["tier"]) and not scanning_current
     if old_version:
         raise UpgradeRequired(snap["tier"] or "free", limit, int(snap["used"] or 0), feature=True)
-    if int(snap["used"] or 0) >= limit:
+    # Match check_scan_eligibility: in-flight scans are already reserved against the cap.
+    if int(snap["used"] or 0) + _in_flight_scan_count(owner_uid) >= limit:
         raise UpgradeRequired(
             snap["tier"] or "free", limit, int(snap["used"] or 0), reset_at=snap.get("reset_at")
         )

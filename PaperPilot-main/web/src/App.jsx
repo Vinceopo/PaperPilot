@@ -297,8 +297,14 @@ export default function App() {
     // After PayMongo confirm, an in-flight GET /subscription often still returns Free.
     // That stale snapshot must not wipe the paid plan from the header / scan limits.
     // A newer Free snapshot (explicit cancel, or period ended) is still allowed through.
+    // WHY: blocking expired Free left Analyze on server Free/3 while Subscription still
+    // showed cached Premium 50/36/14 — the "all 3 scans" mismatch.
+    const nextStatus = String(next.status || "").toLowerCase();
+    const serverEndedPaid =
+      nextStatus === "expired" || nextStatus === "canceled" || nextStatus === "cancelled";
     if (
       !opts.allowDowngrade &&
+      !serverEndedPaid &&
       (isPaidTier(currentTier) || paidActivatedRef.current) &&
       !isPaidTier(nextTier)
     ) {
@@ -308,6 +314,7 @@ export default function App() {
         return false;
       }
     }
+    if (serverEndedPaid) paidActivatedRef.current = false;
 
     // After cache clear there is no paid tier in memory yet. Do not persist a Free
     // snapshot that still carries active billing fields - retry will replace it.
@@ -1378,6 +1385,28 @@ export default function App() {
   function handleGateError(err) {
     if (err?.code === "upgrade_required" || err?.detail?.code === "upgrade_required") {
       setUpgradeMessage(err.message);
+      // Re-sync from the server so Analysis and Subscription never disagree on limit/used.
+      const detail = err?.detail && typeof err.detail === "object" ? err.detail : null;
+      if (detail && (detail.limit != null || detail.tier)) {
+        const patched = {
+          ...(subscriptionRef.current || {}),
+          tier: detail.tier || subscriptionRef.current?.tier || "free",
+          limit: detail.limit ?? subscriptionRef.current?.limit,
+          used: detail.used ?? subscriptionRef.current?.used,
+          remaining: Math.max(
+            0,
+            Number(detail.limit ?? subscriptionRef.current?.limit ?? 0) -
+              Number(detail.used ?? subscriptionRef.current?.used ?? 0)
+          ),
+          reset_at: detail.reset_at || subscriptionRef.current?.reset_at,
+          status: String(detail.tier || "").toLowerCase() === "free" ? "free" : subscriptionRef.current?.status,
+          updated_at: new Date().toISOString(),
+        };
+        storeSubscription(patched, nextSubscriptionTicket(), { allowDowngrade: true });
+      }
+      getSubscription()
+        .then((next) => storeSubscription(next, nextSubscriptionTicket(), { allowDowngrade: true }))
+        .catch(() => {});
       return true;
     }
     return false;
@@ -2593,7 +2622,24 @@ export default function App() {
                         );
                         return;
                       }
-                      setFileDetailsConfirm("analyse");
+                      // Refresh server allowance before starting so cached Premium cannot
+                      // disagree with check_scan_eligibility (Free/3 vs Premium/50).
+                      getSubscription()
+                        .then((next) => {
+                          storeSubscription(next, nextSubscriptionTicket(), { allowDowngrade: true });
+                          const live = scanAllowance(next, next?.tier || tier);
+                          if (live.remaining <= 0) {
+                            setUpgradeMessage(
+                              `You have used all ${live.limit} scans included in your ${planName(live.tier)} plan this ${live.window}.` +
+                                (next?.reset_at
+                                  ? ` Your scans reset on ${new Date(next.reset_at).toLocaleDateString()}.`
+                                  : "")
+                            );
+                            return;
+                          }
+                          setFileDetailsConfirm("analyse");
+                        })
+                        .catch(() => setFileDetailsConfirm("analyse"));
                     }}
                     disabled={!scanReady || !selectedMechanicsId}
                     className="inline-flex min-w-48 items-center justify-center gap-2 rounded-lg bg-[#16bfa8] px-8 py-3.5 text-sm font-bold text-white shadow-sm hover:bg-[#12ae99] disabled:cursor-not-allowed disabled:opacity-40"

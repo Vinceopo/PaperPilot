@@ -20,6 +20,7 @@ import {
   planName,
   planPrice,
   resetWindow,
+  scanAllowance,
 } from "../lib/plans";
 
 WebBrowser.maybeCompleteAuthSession();
@@ -344,8 +345,11 @@ export default function SubscriptionScreen({ navigation }) {
     }
   }
 
-  const planScanLimit = Number(subscription?.limit) || planLimit(tier);
-  const scansRemaining = Math.max(planScanLimit - Number(subscription?.used || 0), 0);
+  const {
+    limit: planScanLimit,
+    used: scansUsed,
+    remaining: scansRemaining,
+  } = scanAllowance(subscription, tier);
 
   return (
     <AppShell

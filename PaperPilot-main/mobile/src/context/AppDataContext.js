@@ -33,7 +33,7 @@ import {
 } from "../api";
 import { isServerId, mapComplianceScanToResult, scanTargetIds } from "../lib/scanMapper";
 import { supportedCitationStyle } from "../lib/formatMechanicsForm";
-import { isPaidTier, planLimit } from "../lib/plans";
+import { isPaidTier, planLimit, scanAllowance } from "../lib/plans";
 import { useScanFlow } from "../hooks/useScanFlow";
 import { latestVersion } from "../lib/scoreBand";
 import {
@@ -135,7 +135,16 @@ export function AppDataProvider({ children }) {
     // After PayMongo confirm, an in-flight GET /subscription often still returns Free.
     // That stale snapshot must not wipe the paid plan from the header / scan limits.
     // A newer Free snapshot (explicit cancel, or period ended) is still allowed through.
-    if (!opts.allowDowngrade && isPaidTier(currentTier) && !isPaidTier(nextTier)) {
+    // WHY: expired Free must replace cached Premium so Analyze and Subscription agree.
+    const nextStatus = String(next.status || "").toLowerCase();
+    const serverEndedPaid =
+      nextStatus === "expired" || nextStatus === "canceled" || nextStatus === "cancelled";
+    if (
+      !opts.allowDowngrade &&
+      !serverEndedPaid &&
+      isPaidTier(currentTier) &&
+      !isPaidTier(nextTier)
+    ) {
       const curStamp = subscriptionStamp(current);
       const nextStamp = subscriptionStamp(next);
       if (!(curStamp && nextStamp && nextStamp > curStamp)) {
@@ -1061,9 +1070,11 @@ export function AppDataProvider({ children }) {
   );
 
   const tier = String(subscription?.tier || "free").toLowerCase();
-  const used = Number(subscription?.used ?? subscription?.scans_used ?? 0);
-  const limit = Number(subscription?.limit) || planLimit(tier);
-  const remaining = Math.max(limit - Math.max(0, used), 0);
+  const {
+    used,
+    limit,
+    remaining,
+  } = scanAllowance(subscription, tier);
   const notificationUnread = useMemo(() => unreadCount(notifications), [notifications]);
 
   const value = useMemo(
