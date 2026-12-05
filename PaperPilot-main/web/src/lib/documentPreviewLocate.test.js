@@ -337,4 +337,16 @@ describe("findPdfWordItem", () => {
     expect(slice.left).toBe(110);
     expect(slice.width).toBe(20);
   });
+
+  it("keeps the full ink box when the slice is the whole token", () => {
+    // Regression: proportional fraction of "  Research  " under-covered the word.
+    const full = slicePdfItemBox(
+      { text: "  Research  ", left: 50, top: 10, width: 130, height: 14 },
+      2,
+      8
+    );
+    expect(full.left).toBe(50);
+    expect(full.width).toBe(130);
+    expect(full.str).toBe("Research");
+  });
 });

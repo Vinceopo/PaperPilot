@@ -422,7 +422,8 @@ export function wordMatchIndexes(haystack, needle) {
 
 /**
  * Slice a pdf.js text-item box down to the characters [start, start+length).
- * Proportional to string length — good enough for a tight word mark.
+ * Prefer the full item box when the slice is (essentially) the whole token —
+ * proportional slices under-cover variable-width glyphs.
  */
 export function slicePdfItemBox(item, start, length) {
   const text = String(item?.text ?? item?.str ?? "");
@@ -433,8 +434,23 @@ export function slicePdfItemBox(item, start, length) {
   const width = Number(item?.width) || 0;
   const top = Number(item?.top) || 0;
   const height = Number(item?.height) || 16;
+  const sliced = text.slice(from, to);
+  const core = (value) =>
+    String(value || "")
+      .trim()
+      .replace(/^[\s.,;:!?\"'()[\]]+|[\s.,;:!?\"'()[\]]+$/g, "");
+  // WHY: full-token items must keep their real ink width (not a char-fraction slice).
+  if (core(sliced) && core(sliced) === core(text)) {
+    return {
+      str: sliced,
+      left,
+      top,
+      width: Math.max(6, width),
+      height: Math.max(8, height),
+    };
+  }
   return {
-    str: text.slice(from, to),
+    str: sliced,
     left: left + (width * from) / n,
     top,
     width: Math.max(6, (width * (to - from)) / n),
