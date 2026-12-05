@@ -33,7 +33,13 @@ import {
 } from "../api";
 import { isServerId, mapComplianceScanToResult, scanTargetIds } from "../lib/scanMapper";
 import { supportedCitationStyle } from "../lib/formatMechanicsForm";
-import { isPaidTier, scanAllowance } from "../lib/plans";
+import {
+  applySuccessfulScanUsage,
+  isPaidTier,
+  normalizeTier,
+  planLimit,
+  scanAllowance,
+} from "../lib/plans";
 import { useScanFlow } from "../hooks/useScanFlow";
 import { latestVersion } from "../lib/scoreBand";
 import {
@@ -152,11 +158,30 @@ export function AppDataProvider({ children }) {
       }
     }
 
+    // A GET /subscription that races ahead of Firebase scan credit must not undo a
+    // fresher local used count (Free remaining flashing after a successful scan).
+    let resolved = next;
+    if (!opts.allowDowngrade && current && normalizeTier(nextTier) === normalizeTier(currentTier)) {
+      const curUsed = Math.max(0, Number(current.used ?? current.scans_used) || 0);
+      const nextUsed = Math.max(0, Number(next.used ?? next.scans_used) || 0);
+      const samePeriod =
+        String(current.period_end || current.reset_at || "") ===
+        String(next.period_end || next.reset_at || "");
+      if (samePeriod && nextUsed < curUsed) {
+        const limit = Math.max(0, Number(next.limit) || planLimit(nextTier) || 0);
+        resolved = {
+          ...next,
+          used: curUsed,
+          remaining: Math.max(0, limit - curUsed),
+        };
+      }
+    }
+
     subscriptionAppliedRef.current = order;
-    subscriptionRef.current = next;
-    setSubscription(next);
+    subscriptionRef.current = resolved;
+    setSubscription(resolved);
     subscriptionLoadedRef.current = auth?.currentUser?.uid || "";
-    void writeCachedSubscription(auth?.currentUser?.uid, next);
+    void writeCachedSubscription(auth?.currentUser?.uid, resolved);
     return true;
   }, []);
   const authUidRef = useRef("");
@@ -385,6 +410,50 @@ export function AppDataProvider({ children }) {
     };
   }, [user?.uid]);
 
+  // Refresh scan allowance as soon as a live scan finishes (stage "done"), not only
+  // after the analyzing animation advances to results — otherwise Free remaining lags.
+  const countedScanRef = useRef("");
+  useEffect(() => {
+    if (!user) return undefined;
+    const stage = String(scanFlow.analyzeProgress?.stage || "").toLowerCase();
+    const liveDone =
+      Boolean(scanFlow.result) && stage === "done" && scanFlow.step === "analyzing";
+    const onResults = scanFlow.step === "summary" || scanFlow.step === "results";
+    if (!liveDone && !onResults) return undefined;
+
+    const scanKey =
+      String(scanFlow.result?.scanId || scanFlow.result?.id || scanFlow.result?.documentId || "") +
+      ":" +
+      String(scanFlow.result?.versionId || scanFlow.versionNumber || "");
+
+    if (liveDone && scanKey && scanKey !== countedScanRef.current) {
+      countedScanRef.current = scanKey;
+      const optimistic = applySuccessfulScanUsage(subscriptionRef.current);
+      if (optimistic) {
+        storeSubscription(optimistic, nextSubscriptionTicket(), { allowUsageBump: true });
+      }
+    }
+
+    let cancelled = false;
+    const ticket = nextSubscriptionTicket();
+    getSubscription()
+      .then((next) => {
+        if (!cancelled) storeSubscription(next, ticket);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    scanFlow.step,
+    scanFlow.result,
+    scanFlow.analyzeProgress?.stage,
+    scanFlow.versionNumber,
+    user,
+    nextSubscriptionTicket,
+    storeSubscription,
+  ]);
+
   useEffect(() => {
     // Only a fresh scan is saved; reopening a stored result must not add a version.
     if (!scanFlow.persistScan) return;
@@ -400,10 +469,6 @@ export function AppDataProvider({ children }) {
       return next;
     });
     appendNotifications(notificationFromScan(scanFlow.result, scanFlow.versionNumber));
-    const ticket = nextSubscriptionTicket();
-    void getSubscription()
-      .then((data) => storeSubscription(data, ticket))
-      .catch(() => {});
   }, [scanFlow.step, scanFlow.result, scanFlow.versionNumber, scanFlow.persistScan, user?.uid, libraryUid]);
 
   // Ensure the API has a database profile the first time it is requested.
