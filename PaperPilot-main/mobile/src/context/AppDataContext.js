@@ -33,7 +33,7 @@ import {
 } from "../api";
 import { isServerId, mapComplianceScanToResult, scanTargetIds } from "../lib/scanMapper";
 import { supportedCitationStyle } from "../lib/formatMechanicsForm";
-import { isPaidTier, planLimit, scanAllowance } from "../lib/plans";
+import { isPaidTier, scanAllowance } from "../lib/plans";
 import { useScanFlow } from "../hooks/useScanFlow";
 import { latestVersion } from "../lib/scoreBand";
 import {

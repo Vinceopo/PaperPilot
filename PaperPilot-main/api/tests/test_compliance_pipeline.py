@@ -2074,6 +2074,44 @@ class PersistenceTests(FirebaseTestCase):
         compliance_db._reference("/paperpilot/subscriptions/owner").update({"scans_used": 3})
         self.assertEqual(compliance_db.cancel_user_subscription("owner")["used"], 3)
 
+    def test_paid_expiry_blocks_free_scans_for_one_month(self):
+        # Activate Premium then expire the paid window.
+        snap = self._activate()
+        self.assertEqual(snap["tier"], "premium")
+        free_cap = compliance_db._plan_limit("free")
+        # Force coverage closed without going through cancel (cancel still refills).
+        compliance_db._reference("/paperpilot/subscriptions/owner").update(
+            {
+                "renews_at": "2000-01-01T00:00:00Z",
+                "billing_period_end": "2000-01-01T00:00:00Z",
+                "premium_ended": False,
+            }
+        )
+        expired = compliance_db.subscription_snapshot("owner")
+        self.assertEqual(expired["tier"], "free")
+        self.assertEqual(expired["status"], "expired")
+        self.assertEqual(expired["used"], free_cap)
+        self.assertEqual(expired["remaining"], 0)
+        # period_end is ~one month after downgrade, not a fresh calendar-month refill.
+        end = compliance_db._parse_iso(expired["period_end"] or expired["reset_at"])
+        start = compliance_db._parse_iso(expired["period_start"])
+        self.assertIsNotNone(end)
+        self.assertIsNotNone(start)
+        self.assertGreaterEqual((end - start).days, 27)
+        self.assertLessEqual((end - start).days, 32)
+        # Idempotent: second snapshot must not extend the block or zero used.
+        again = compliance_db.subscription_snapshot("owner")
+        self.assertEqual(again["period_end"], expired["period_end"])
+        self.assertEqual(again["used"], free_cap)
+        self.assertEqual(again["remaining"], 0)
+
+    def test_cancel_still_refills_fresh_free_allowance(self):
+        self._activate()
+        canceled = compliance_db.cancel_user_subscription("owner")
+        self.assertEqual(canceled["tier"], "free")
+        self.assertEqual(canceled["used"], 0)
+        self.assertEqual(canceled["remaining"], compliance_db._plan_limit("free"))
+
     def test_free_overshoot_does_not_refill_allowance(self):
         compliance_db.subscription_snapshot("owner")
         compliance_db._reference("/paperpilot/subscriptions/owner").update({"scans_used": 5})

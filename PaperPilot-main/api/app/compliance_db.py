@@ -1126,6 +1126,16 @@ def _subscription_row(owner_uid: str) -> dict:
     if tier == "pro" and not (coverage and coverage >= now):
         return row
 
+    # Expiry block: Free scans stay exhausted until period_end (downgrade + 1 month).
+    # Do not rewrite that window onto the UTC calendar month mid-block.
+    if (
+        tier == "free"
+        and str(row.get("status") or "").lower() == "expired"
+        and row.get("premium_ended")
+        and now_text < str(row.get("period_end") or "")
+    ):
+        return row
+
     anchor = _parse_iso(row.get("billing_period_start")) or _parse_iso(row.get("period_start"))
     start, end = _usage_bounds(
         tier,
@@ -1134,12 +1144,14 @@ def _subscription_row(owner_uid: str) -> dict:
         coverage_end=coverage if tier == "pro" else None,
     )
     if now_text >= str(row.get("period_end") or ""):
+        # After an expiry block ends, clear expired status so the user is plain Free.
         row = {
             **row,
             "scans_used": 0,
             "period_start": start,
             "period_end": end,
             "reset_period": _reset_period(tier),
+            "status": "free" if str(row.get("status") or "").lower() == "expired" else row.get("status"),
             "updated_at": now_text,
         }
         ref.set(row)
@@ -1294,25 +1306,81 @@ def _last_paid_tier(row: dict) -> str:
 
 
 def _drop_paid_access(owner_uid: str, *, status: str, end_premium: bool = False) -> dict:
-    """Leave Premium/Pro and start a fresh Free allowance of 3 scans."""
+    """Leave Premium/Pro.
+
+    Cancel / unpaid / refund: keep today's behavior — fresh Free allowance (used=0).
+    Expiry: block Free scans until one calendar month after downgrade
+    (used = Free catalogue limit). Idempotent for expiry — a second call must not
+    extend period_end or reset used.
+    """
     now = _now()
     now_text = _iso(now)
-    start, end = _month_bounds(now)
-    patch = {
-        "tier": "free",
-        "status": status,
-        "scans_used": 0,
-        "renews_at": "",
-        "period_start": start,
-        "period_end": end,
-        "reset_period": "monthly",
-        "billing_period_start": "",
-        "billing_period_end": "",
-        "pending_checkout_session_id": None,
-        "premium_ended": True if end_premium else False,
-        "updated_at": now_text,
-    }
-    _reference(f"{ROOT}/subscriptions/{owner_uid}").update(patch)
+    status_l = str(status or "").lower()
+    ref = _reference(f"{ROOT}/subscriptions/{owner_uid}")
+    existing = ref.get() if ref else None
+    if not isinstance(existing, dict):
+        existing = {}
+
+    # Idempotent expiry downgrade: keep the original block window and used count.
+    if (
+        status_l == "expired"
+        and str(existing.get("tier") or "").lower() == "free"
+        and existing.get("premium_ended")
+        and str(existing.get("status") or "").lower() == "expired"
+        and _parse_iso(existing.get("period_end"))
+    ):
+        return {
+            "tier": "free",
+            "status": "expired",
+            "scans_used": int(existing.get("scans_used") or _plan_limit("free")),
+            "renews_at": existing.get("renews_at") or "",
+            "period_start": existing.get("period_start"),
+            "period_end": existing.get("period_end"),
+            "reset_period": existing.get("reset_period") or "monthly",
+            "billing_period_start": existing.get("billing_period_start") or "",
+            "billing_period_end": existing.get("billing_period_end") or "",
+            "pending_checkout_session_id": existing.get("pending_checkout_session_id"),
+            "premium_ended": True,
+            "updated_at": existing.get("updated_at") or now_text,
+        }
+
+    if status_l == "expired":
+        # Block until one month after this downgrade (catalogue Free limit, not a literal).
+        free_cap = _plan_limit("free")
+        local = now.astimezone(BILLING_TZ)
+        end_local = _add_months(local, 1)
+        patch = {
+            "tier": "free",
+            "status": "expired",
+            "scans_used": free_cap,
+            "renews_at": "",
+            "period_start": now_text,
+            "period_end": _iso(end_local.astimezone(timezone.utc)),
+            "reset_period": "monthly",
+            "billing_period_start": "",
+            "billing_period_end": "",
+            "pending_checkout_session_id": None,
+            "premium_ended": True if end_premium else False,
+            "updated_at": now_text,
+        }
+    else:
+        # Cancel and payment-loss paths: unchanged — fresh Free month window, used=0.
+        start, end = _month_bounds(now)
+        patch = {
+            "tier": "free",
+            "status": status,
+            "scans_used": 0,
+            "renews_at": "",
+            "period_start": start,
+            "period_end": end,
+            "reset_period": "monthly",
+            "billing_period_start": "",
+            "billing_period_end": "",
+            "pending_checkout_session_id": None,
+            "premium_ended": True if end_premium else False,
+            "updated_at": now_text,
+        }
+    ref.update(patch)
     return patch
 
 
@@ -1351,7 +1419,7 @@ def subscription_snapshot(owner_uid: str) -> dict:
         dropped = _drop_paid_access(owner_uid, status="expired", end_premium=True)
         row = {**row, **dropped}
         tier = "free"
-        used = 0
+        used = int(dropped.get("scans_used") or _plan_limit("free"))
     elif used > FREE_SCAN_LIMIT:
         # Overshoot (e.g. parallel scans) must not hand out a fresh allowance.
         tier = "free"
