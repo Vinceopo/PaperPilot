@@ -75,6 +75,40 @@ class TableCellExemptionTests(unittest.TestCase):
                 self.assertNotIn("line_spacing", spacing_c.items, msg=f"spacing={spacing}")
                 self.assertNotIn("first_line_indent", indent_c.items, msg=f"indent={indent}")
 
+    def test_unmarked_table_row_flag_skips_spacing(self):
+        """table_row alone (source still body) must skip — guards against _is_table_unit shadowing."""
+        units = [
+            {
+                "text": "Unmarked grid cell alpha with a few words",
+                "role": "body",
+                "source": "body",
+                "table_row": True,
+                "page_index": 0,
+                "line_index": 0,
+                "bbox": [72.0, 100.0, 200.0, 112.0],
+                "page_width": 612.0,
+                "dominant_size": 11.0,
+                "spans": [{"text": "Unmarked grid cell alpha", "size": 11.0}],
+                "formatting": {},
+            },
+            {
+                "text": "Unmarked grid cell beta continues the row below",
+                "role": "body",
+                "source": "body",
+                "table_row": True,
+                "page_index": 0,
+                "line_index": 1,
+                "bbox": [72.0, 118.0, 200.0, 130.0],
+                "page_width": 612.0,
+                "dominant_size": 11.0,
+                "spans": [{"text": "Unmarked grid cell beta", "size": 11.0}],
+                "formatting": {},
+            },
+        ]
+        collector = IssueCollector()
+        _check_spacing(units, {"line_spacing": 1.5}, CategoryStats(), collector)
+        self.assertNotIn("line_spacing", collector.items)
+
     def test_pdf_table_touching_body_pair_skips_spacing(self):
         """A table cell next to body must not mint a line-spacing issue on the cell."""
         units = [

@@ -3520,6 +3520,7 @@ def _pdf_spacing_multiple(unit: dict, below: dict, *, allow_large: bool = False)
     return round(min(scored[0][1], 9.0), 2)
 
 
+<<<<<<< HEAD
 def _is_title_page_unit(unit: dict) -> bool:
     """True for cover/title-page lines (role or mark from ``_mark_title_page``)."""
     if unit.get("title_page_text"):
@@ -3539,6 +3540,8 @@ def _spacing_looks_like_table_text(unit: dict) -> bool:
         return False
 
 
+=======
+>>>>>>> 7055e6e (Fix _is_table_unit shadowing so table_row cells stay excluded.)
 def _spacing_pair_skippable(unit: dict, below: dict) -> bool:
     """True when a consecutive pair should not count as body line spacing."""
     if (unit.get("page_index") != below.get("page_index")):
