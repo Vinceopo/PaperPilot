@@ -28,17 +28,34 @@ function namedFile(file) {
  * Original PDF/DOCX rendered page by page (pdf.js / docx-preview), the same paged,
  * orientation-aware preview as the web upload step. Falls back to extracted text pages.
  */
-export default function DocumentPreview({ file, preview, emptyLabel = "No preview available yet." }) {
+export default function DocumentPreview({
+  file,
+  preview,
+  emptyLabel = "No preview available yet.",
+  paged = false,
+  fillHeight = false,
+  pageCountHint = 0,
+  hostHeight = 0,
+  onReady,
+  onError,
+}) {
   const local = namedFile(file);
+  const hint = Math.max(0, Math.round(Number(pageCountHint) || Number(preview?.page_count) || 0));
   return (
     <TraceDocumentViewer
-      key={local?.uri || preview?.cloudinary_url || "empty"}
+      key={[local?.uri || preview?.cloudinary_url || "empty", paged ? "paged" : "scroll", hint].join(":")}
       file={local}
       documentUrl={local ? "" : preview?.cloudinary_url || ""}
       documentName={local?.name || preview?.filename || ""}
       preview={preview}
       pageCount={preview?.page_count}
       emptyLabel={emptyLabel}
+      paged={paged}
+      fillHeight={fillHeight}
+      pageCountHint={hint}
+      hostHeight={hostHeight}
+      onReady={onReady}
+      onError={onError}
     />
   );
 }
@@ -111,9 +128,9 @@ const styles = StyleSheet.create({
   },
   panelStatus: { flexShrink: 1, fontSize: 10, fontWeight: "600", color: colors.muted, textAlign: "right" },
   panelStatusAccent: { color: "#0d9488" },
-  panelBody: { position: "relative", overflow: "hidden" },
-  previewFill: { flex: 1 },
-  previewLocked: { flex: 1, overflow: "hidden" },
+  panelBody: { position: "relative", overflow: "hidden", minHeight: 0 },
+  previewFill: { flex: 1, minHeight: 0 },
+  previewLocked: { flex: 1, minHeight: 0, overflow: "hidden" },
   overlay: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 20,

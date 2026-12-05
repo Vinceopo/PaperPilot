@@ -1,25 +1,26 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { colors } from "../../theme";
-import AuthShell from "./AuthShell";
+import AuthFeatureCard from "./AuthFeatureCard";
 
 /**
  * Shown after a password change or reset, before the login form.
  */
 export default function PasswordChangedScreen({ onContinue }) {
   return (
-    <AuthShell
-      variant="passwordChanged"
+    <AuthFeatureCard
+      mode="page"
+      icon="check"
       title="Password updated"
       subtitle="Your account is now signed out on every device."
     >
-      <View style={styles.card}>
+      <View style={styles.body}>
         <View style={styles.check}>
           <Text style={styles.checkMark}>✓</Text>
         </View>
         <Text style={styles.headline}>Changing password is completed! Please login again</Text>
-        <Text style={styles.body}>
-          For your security, all active sessions have been ended. Sign in again with your email and new
-          password to continue.
+        <Text style={styles.copy}>
+          For your security, all active sessions have been ended. Sign in again with your email and
+          new password to continue.
         </Text>
         <Pressable
           onPress={onContinue}
@@ -29,44 +30,37 @@ export default function PasswordChangedScreen({ onContinue }) {
           <Text style={styles.ctaText}>Continue to sign in</Text>
         </Pressable>
       </View>
-    </AuthShell>
+    </AuthFeatureCard>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    marginTop: 28,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: "#d1fae5",
-    backgroundColor: colors.white,
-    paddingHorizontal: 24,
-    paddingVertical: 28,
+  body: {
     alignItems: "center",
   },
   check: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
     shadowColor: "#16bfa8",
     shadowOpacity: 0.28,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 3,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 4,
   },
-  checkMark: { fontSize: 24, fontWeight: "700", color: colors.white },
+  checkMark: { fontSize: 20, fontWeight: "700", color: colors.white },
   headline: {
     marginTop: 20,
     fontSize: 16,
     fontWeight: "600",
     lineHeight: 24,
-    color: colors.navy,
+    color: "#1e293b",
     textAlign: "center",
   },
-  body: {
+  copy: {
     marginTop: 8,
     fontSize: 14,
     lineHeight: 20,
@@ -82,7 +76,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     minHeight: 48,
     justifyContent: "center",
+    shadowColor: "#16bfa8",
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 3,
   },
   ctaPressed: { backgroundColor: colors.accentHover },
-  ctaText: { fontSize: 14, fontWeight: "600", color: colors.navy },
+  ctaText: { fontSize: 14, fontWeight: "700", color: colors.white },
 });

@@ -5,15 +5,14 @@ import Svg, { Circle, Path } from "react-native-svg";
 import { useAppData } from "../context/AppDataContext";
 import { colors } from "../theme";
 import AppShell from "../components/shell/AppShell";
-import IssuesDetectedPanel, {
-  categoryForIssue,
-  normalizeDetectedIssues,
-} from "../components/cockpit/IssuesDetectedPanel";
+import IssuesDetectedPanel from "../components/cockpit/IssuesDetectedPanel";
 import TraceDocumentViewer from "../components/cockpit/TraceDocumentViewer";
 import PrimaryButton from "../components/ui/PrimaryButton";
 import {
   CATEGORY_STATUS_LABEL,
   compliancePercentFromUnits,
+  displayScoreCategory,
+  filterScoreBreakdownByRules,
   formatCategoryIssuesDetail,
   formatCount,
   formatPct,
@@ -24,6 +23,10 @@ import {
   resolveCategoryUnitDisplays,
   roundSharesToTotal,
 } from "../lib/scoreFormat";
+import {
+  countTracedIssuesByCategory,
+  tracedCountForCategory,
+} from "../lib/tracedIssues";
 import { isApproximateTracing } from "../lib/documentPreviewLocate";
 import { APP_TIME_ZONE } from "../lib/timeZone";
 
@@ -50,19 +53,26 @@ function CategoryScoreCard({
   status,
   displayTotal,
   displayNonCompliant,
-  displayIssueCount,
+  issuesFound,
   displayScore,
+  notice,
 }) {
-  // Ring % follows failed units; issue findings are subtitle-only (may exceed units).
-  const fromUnits = compliancePercentFromUnits(displayTotal, displayNonCompliant);
+  const unreliable = String(status || "").toLowerCase() === "could_not_check_reliably";
+  const zeroUnits = hasValue(displayTotal) && Number(displayTotal) === 0;
+  // Ring % uses failed units. Subtitle “issues found” uses traced Issue Tracing cards only.
+  const fromUnits = unreliable || zeroUnits
+    ? null
+    : compliancePercentFromUnits(displayTotal, displayNonCompliant);
   const pct =
     fromUnits != null
       ? fromUnits
-      : hasValue(displayScore)
-        ? Number(displayScore)
-        : hasValue(score)
-          ? Number(score)
-          : null;
+      : unreliable || zeroUnits
+        ? null
+        : hasValue(displayScore)
+          ? Number(displayScore)
+          : hasValue(score)
+            ? Number(score)
+            : null;
   const evaluated = hasValue(pct);
   const safe = evaluated ? Math.max(0, Math.min(100, Number(pct))) : 0;
   const name = String(metric || "Category").trim() || "Category";
@@ -70,10 +80,15 @@ function CategoryScoreCard({
   const circumference = 2 * Math.PI * radius;
   const offset = circumference - (safe / 100) * circumference;
   const stroke = ringStroke(evaluated ? safe : null);
-  const findingCount = hasValue(displayIssueCount) ? displayIssueCount : displayNonCompliant;
-  const detail = formatCategoryIssuesDetail(findingCount, displayTotal)
-    || (evaluated ? null : CATEGORY_STATUS_LABEL[status] || "Not evaluated")
-    || (evaluated ? "0 issues found on 0 total units checked" : "Not evaluated");
+  // Never fall back to unitsFailed — that caused Fonts 16 vs tracing 8.
+  const findingCount = hasValue(issuesFound) ? Math.max(0, Math.round(Number(issuesFound))) : 0;
+  const detail = unreliable
+    ? String(notice || CATEGORY_STATUS_LABEL.could_not_check_reliably)
+    : zeroUnits
+      ? CATEGORY_STATUS_LABEL[status] || "Not applicable"
+      : formatCategoryIssuesDetail(findingCount, displayTotal)
+        || (evaluated ? null : CATEGORY_STATUS_LABEL[status] || "Not evaluated")
+        || (evaluated ? "0 issues found on 0 total units checked" : "Not evaluated");
 
   return (
     <View style={styles.catCard}>
@@ -193,11 +208,13 @@ function ScanResultBody({ navigation }) {
     college,
     scannedAt,
     citationStyle = "APA",
+    formatMechanicsName = "",
     overallScore = null,
     overallCategories = null,
     rightPct,
     wrongPct,
     scoreBreakdown = [],
+    mechanicsRules = null,
     formatChecks = [],
     pageCount = 0,
     pagination = null,
@@ -211,57 +228,30 @@ function ScanResultBody({ navigation }) {
   } = result;
 
   const issueTypes = formatChecks.filter((c) => c.result === "FAIL" || c.result === "REVIEW").length;
-  // IGNORE / blank categories are not scored — hide them from Score Breakdown.
-  const activeBreakdown = (Array.isArray(scoreBreakdown) ? scoreBreakdown : []).filter(
-    (row) => String(row?.status || "").toLowerCase() !== "not_applicable",
-  );
+  const activeBreakdown = filterScoreBreakdownByRules(scoreBreakdown, mechanicsRules);
   const categoryDisplays = resolveCategoryUnitDisplays(activeBreakdown);
-  // Tracing expands locations into findings for the subtitle only — never override unit %.
-  const tracedEntries = normalizeDetectedIssues(formatChecks, pageCount || 0).entries.map((entry) => ({
-    ...entry,
-    category: entry.category || categoryForIssue(entry) || "Other",
-  }));
-  const tracedByCategory = {};
-  tracedEntries.forEach((entry) => {
-    const key = entry.category || "Other";
-    tracedByCategory[key] = (tracedByCategory[key] || 0) + 1;
-  });
-  const knownCategories = [
-    "Fonts",
-    "Margins",
-    "Indentation",
-    "Line Spacing",
-    "Alignment",
-    "Pagination",
-    "Captions",
-    "Citations",
-  ];
+  // Single source of truth shared with Issue Tracing (same expand + filter pipeline).
+  const traced = countTracedIssuesByCategory(formatChecks, pageCount || 0, mechanicsRules);
   const categoryCards = categoryDisplays.map((row) => {
-    const name = String(row.metric || row.section || "").trim();
-    const known = knownCategories.some((item) => item.toLowerCase() === name.toLowerCase());
-    const displayIssueCount = known
-      ? tracedByCategory[name] || 0
-      : hasValue(row.displayIssueCount)
-        ? row.displayIssueCount
-        : row.displayNonCompliant;
+    const name = displayScoreCategory(row.metric || row.section || "");
+    const issuesFound = tracedCountForCategory(traced.byCategory, name);
     return {
       ...row,
-      displayIssueCount,
+      metric: name || row.metric || row.section,
+      issuesFound,
+      displayIssueCount: issuesFound,
     };
   });
   // Total Units stay unit-based; Non-Compliant must equal Total issues found (traced cards).
-  const tracedTotal = Object.values(tracedByCategory).reduce(
-    (sum, n) => sum + Math.max(0, Number(n) || 0),
-    0
-  );
   const { total: totalUnits } = reconcileDisplayedUnits(
     { unitsChecked, unitsPassed, unitsFailed },
     categoryCards,
   );
-  const nonCompliantUnits = Math.max(0, Math.round(Number(tracedTotal) || 0));
+  const nonCompliantUnits = Math.max(0, Math.round(Number(traced.total) || 0));
   const compliantUnits = hasValue(totalUnits)
     ? Math.max(0, Math.round(Number(totalUnits)) - nonCompliantUnits)
     : null;
+  const formatLabel = String(formatMechanicsName || "").trim() || citationStyle || "Format mechanics";
   // Bar shares only - percent numbers are not shown in the public results UI.
   const fromOverallUnits =
     hasValue(totalUnits) && totalUnits > 0 && hasValue(nonCompliantUnits)
@@ -355,8 +345,8 @@ function ScanResultBody({ navigation }) {
             <Text style={styles.metaVersion}>{versionLabel}</Text>
           </View>
           <View style={styles.metaRow}>
-            <Text style={styles.metaKey}>Citation style</Text>
-            <Text style={styles.metaValue}>{citationStyle}</Text>
+            <Text style={styles.metaKey}>Format mechanics</Text>
+            <Text style={styles.metaValue}>{formatLabel}</Text>
           </View>
         </View>
         <Text style={styles.heroNote}>
@@ -435,8 +425,9 @@ function ScanResultBody({ navigation }) {
               status={item.status}
               displayTotal={item.displayTotal}
               displayNonCompliant={item.displayNonCompliant}
-              displayIssueCount={item.displayIssueCount}
+              issuesFound={item.issuesFound}
               displayScore={item.displayScore}
+              notice={item.notice}
             />
           ))}
         </View>
@@ -479,6 +470,10 @@ function ScanResultBody({ navigation }) {
                 formatChecks={formatChecks}
                 highlight={null}
                 emptyLabel="Preview unavailable for this version."
+                paged
+                fillHeight
+                pageCountHint={pageCount || 0}
+                hostHeight={520}
               />
             </View>
           </View>
@@ -503,6 +498,7 @@ function ScanResultBody({ navigation }) {
           formatChecks={formatChecks}
           pageCount={pageCount}
           pagination={pagination}
+          mechanicsRules={mechanicsRules}
           onTraceIssue={(entry) => openReferenceTracing(entry)}
         />
       </View>

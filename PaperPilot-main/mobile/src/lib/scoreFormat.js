@@ -4,6 +4,262 @@ export function hasValue(value) {
   return value != null && Number.isFinite(Number(value));
 }
 
+/** Score Breakdown categories (display names; backend uses "Spacing" for Line Spacing). */
+export const SCORE_BREAKDOWN_ORDER = [
+  "Fonts",
+  "Margins",
+  "Indentation",
+  "Line Spacing",
+  "Alignment",
+  "Pagination",
+  "Captions",
+  "Citations",
+];
+
+/** Map API category keys onto the labels shown in Score Breakdown / issue filters. */
+export function displayScoreCategory(name) {
+  const raw = String(name || "").trim();
+  if (!raw) return "";
+  if (raw.toLowerCase() === "spacing") return "Line Spacing";
+  const known = SCORE_BREAKDOWN_ORDER.find((item) => item.toLowerCase() === raw.toLowerCase());
+  return known || raw;
+}
+
+/** Infer a Score Breakdown category from an issue type when section is missing/generic. */
+export function categoryFromIssueType(issue = {}) {
+  const type = String(issue?.issue_type || issue?.id || "").toLowerCase();
+  if (!type) return "";
+  if (type.startsWith("font") || type.includes("heading")) return "Fonts";
+  if (type.includes("margin") || type.includes("paper") || type.includes("orientation")) {
+    return "Margins";
+  }
+  if (type.includes("indent")) return "Indentation";
+  if (type.includes("spacing") || type.includes("line_spacing") || type.includes("word_spacing")) {
+    return "Line Spacing";
+  }
+  if (type.includes("align")) return "Alignment";
+  if (type.includes("pagination") || type.includes("page_number") || type.includes("page_token")) {
+    return "Pagination";
+  }
+  if (type.includes("caption") || type.startsWith("table_") || type.startsWith("figure_")) {
+    return "Captions";
+  }
+  if (type.includes("citation")) return "Citations";
+  return "";
+}
+
+/**
+ * Normalize an issue/row onto a Score Breakdown display category.
+ * Prefers a real category over generic "General" / "Other" section labels.
+ */
+export function resolveScoreCategory(issueOrRow = {}) {
+  const section = String(issueOrRow?.section || "").trim();
+  const category = String(issueOrRow?.category || issueOrRow?.metric || "").trim();
+  const candidates = [category, section].filter(Boolean);
+  for (const candidate of candidates) {
+    const lower = candidate.toLowerCase();
+    if (lower === "general" || lower === "other") continue;
+    const display = displayScoreCategory(candidate);
+    if (display) return display;
+  }
+  const inferred = categoryFromIssueType(issueOrRow);
+  if (inferred) return inferred;
+  if (category) return displayScoreCategory(category) || category;
+  if (section) return displayScoreCategory(section) || section;
+  return "";
+}
+
+/**
+ * True when a mechanics field is blank / IGNORE / NA (no rule to enforce).
+ * Mirrors api/app/mechanics_options._rule_unset for client-side filtering.
+ */
+export function isMechanicsRuleUnset(value) {
+  if (value == null) return true;
+  if (typeof value === "boolean") return false;
+  if (typeof value === "number") return false;
+  if (Array.isArray(value)) {
+    return !value.length || value.every((item) => isMechanicsRuleUnset(item));
+  }
+  if (typeof value === "object") {
+    const entries = Object.values(value);
+    return !entries.length || entries.every((item) => isMechanicsRuleUnset(item));
+  }
+  const text = String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+  return (
+    !text ||
+    text === "ignore" ||
+    text === "na" ||
+    text === "n/a" ||
+    text === "n.a." ||
+    text === "n.a" ||
+    text === "not checked" ||
+    text === "not check" ||
+    text === "none" ||
+    text === "-" ||
+    text === "—"
+  );
+}
+
+/**
+ * Which Score Breakdown categories have at least one configured (non-IGNORE) rule
+ * in the selected Format Mechanics profile.
+ */
+export function activeScoreCategoriesFromRules(rules) {
+  const active = new Set();
+  if (!rules || typeof rules !== "object") return active;
+
+  const font = rules.font && typeof rules.font === "object" ? rules.font : {};
+  const families = Array.isArray(font.families) ? font.families : [];
+  const sizes = Array.isArray(font.sizes_points) ? font.sizes_points : [];
+  const headingSizes = Object.keys(font).some(
+    (key) => /^heading\d+_size$/i.test(key) && !isMechanicsRuleUnset(font[key]),
+  );
+  const headingStyles =
+    font.heading_styles &&
+    typeof font.heading_styles === "object" &&
+    Object.values(font.heading_styles).some((style) => !isMechanicsRuleUnset(style));
+  const color = String(font.color || "").trim();
+  const hasColor =
+    color &&
+    !isMechanicsRuleUnset(color) &&
+    !/^(na|n\/a|n\.a\.?|none|not checked|-|—)$/i.test(color);
+  if (
+    !isMechanicsRuleUnset(font.type) ||
+    families.some((family) => !isMechanicsRuleUnset(family)) ||
+    font.body_size != null ||
+    sizes.some((size) => size != null && !isMechanicsRuleUnset(size)) ||
+    headingSizes ||
+    headingStyles ||
+    hasColor
+  ) {
+    active.add("Fonts");
+  }
+
+  const margins =
+    rules.margins_inches && typeof rules.margins_inches === "object" ? rules.margins_inches : {};
+  const hasMargins = ["top", "bottom", "left", "right", "gutter", "header", "footer"].some(
+    (side) => margins[side] != null && !isMechanicsRuleUnset(margins[side]),
+  );
+  const paper = rules.paper && typeof rules.paper === "object" ? rules.paper : {};
+  const hasPaperSize =
+    !isMechanicsRuleUnset(paper.size) ||
+    (rules.paper_size && !isMechanicsRuleUnset(rules.paper_size));
+  if (
+    hasMargins ||
+    hasPaperSize ||
+    !isMechanicsRuleUnset(paper.orientation) ||
+    !isMechanicsRuleUnset(paper.landscape_pages)
+  ) {
+    active.add("Margins");
+  }
+
+  if (
+    (rules.first_line_indent_inches != null &&
+      !isMechanicsRuleUnset(rules.first_line_indent_inches)) ||
+    !isMechanicsRuleUnset(rules.indention)
+  ) {
+    active.add("Indentation");
+  }
+
+  const spacings = Array.isArray(rules.line_spacings) ? rules.line_spacings : [];
+  if (
+    (rules.line_spacing != null && !isMechanicsRuleUnset(rules.line_spacing)) ||
+    !isMechanicsRuleUnset(rules.spacing) ||
+    spacings.some((value) => value != null && !isMechanicsRuleUnset(value)) ||
+    !isMechanicsRuleUnset(rules.word_spacing)
+  ) {
+    active.add("Line Spacing");
+  }
+
+  const alignmentOverrides =
+    rules.alignment_page_overrides && typeof rules.alignment_page_overrides === "object"
+      ? rules.alignment_page_overrides
+      : {};
+  const hasAlignmentOverrides = Object.values(alignmentOverrides).some(
+    (value) => !isMechanicsRuleUnset(value),
+  );
+  if (!isMechanicsRuleUnset(rules.alignment) || hasAlignmentOverrides) {
+    active.add("Alignment");
+  }
+
+  const pagination =
+    rules.pagination && typeof rules.pagination === "object" ? rules.pagination : {};
+  const paginationReqs = Array.isArray(rules.pagination_requirements)
+    ? rules.pagination_requirements
+    : [];
+  if (
+    Object.values(pagination).some((value) => !isMechanicsRuleUnset(value)) ||
+    paginationReqs.some((value) => !isMechanicsRuleUnset(value))
+  ) {
+    active.add("Pagination");
+  }
+
+  const tableLayout = rules.table_layout_requirements || rules.table_layout;
+  const figureLayout = rules.figure_layout_requirements || rules.figure_layout;
+  if (!isMechanicsRuleUnset(tableLayout) || !isMechanicsRuleUnset(figureLayout)) {
+    active.add("Captions");
+  }
+
+  if (!isMechanicsRuleUnset(rules.citation_style)) {
+    active.add("Citations");
+  }
+
+  return active;
+}
+
+function withDisplayCategory(row = {}) {
+  const metric = displayScoreCategory(row?.metric || row?.section || row?.category) || row?.metric;
+  return metric && metric !== row?.metric ? { ...row, metric } : row;
+}
+
+/**
+ * Normalize Score Breakdown rows for display.
+ * IGNORE / blank categories (status not_applicable) are hidden — they are not
+ * scored and must not appear as Score Breakdown cards. When Format Mechanics
+ * rules are present, also drop categories with no configured (non-IGNORE) rule.
+ * Empty `{}` / missing rules must not wipe API rows (legacy / partial hydrate).
+ */
+export function filterScoreBreakdownByRules(scoreBreakdown = [], rules) {
+  const list = Array.isArray(scoreBreakdown) ? scoreBreakdown : [];
+  const normalized = list.map(withDisplayCategory);
+  const withoutIgnored = normalized.filter((row) => {
+    const status = String(row?.status || "").toLowerCase();
+    // Hide IGNORE / blank only. not_evaluated / unreliable stay visible.
+    return status !== "not_applicable";
+  });
+  if (rules == null || typeof rules !== "object") return withoutIgnored;
+  const active = activeScoreCategoriesFromRules(rules);
+  // Empty rules → keep API rows (except not_applicable); never return [] from {}.
+  if (!active.size) return withoutIgnored;
+  return withoutIgnored.filter((row) => {
+    const name = displayScoreCategory(row?.metric || row?.section || "");
+    if (active.has(name)) return true;
+    // Legacy scans used "Spacing" before the Line Spacing rename.
+    if (name === "Line Spacing" && active.has("Line Spacing")) return true;
+    if (String(row?.metric || "").trim() === "Spacing" && active.has("Line Spacing")) {
+      return true;
+    }
+    return false;
+  });
+}
+
+/** Drop issue cards for categories that have no configured/enabled rule. */
+export function filterIssuesByActiveRules(issues = [], rules) {
+  const list = Array.isArray(issues) ? issues : [];
+  if (rules == null || typeof rules !== "object") return list;
+  const active = activeScoreCategoriesFromRules(rules);
+  // Empty rules → keep issues (legacy / partial hydrate); never return [].
+  if (!active.size) return list;
+  return list.filter((issue) => {
+    const name = resolveScoreCategory(issue);
+    if (!name || name === "Other" || name === "General") return true;
+    return active.has(name);
+  });
+}
+
 /** Percentage for display, or an em dash when the backend had no denominator. */
 export function formatPct(value, digits = 1) {
   if (!hasValue(value)) return "-";
@@ -103,7 +359,8 @@ function issuesFromScore(total, score) {
 /**
  * Per-category display counts from the backend unit fields.
  * Ring % uses failed units: (total − unitsFailed) / total × 100.
- * Issue findings may exceed failed units when one unit breaks multiple rules.
+ * Displayed issue counts follow non-compliant units so the Issues headline
+ * matches the compliance summary.
  *
  * Never invent unit totals from score alone (that made category sums diverge
  * from the header Total Units). Missing counts stay null → N/A on the card.
@@ -202,7 +459,9 @@ export function reconcileDisplayedUnits(overall = {}, categoryDisplays = []) {
 }
 
 /**
- * Category card subtitle. ``issueCount`` is Issue Tracing occurrences (not failed units).
+ * Category card subtitle for findings vs units checked.
+ * `issueCount` should be traced Issue Tracing cards for that category so both
+ * UIs stay in sync; the ring % still uses failed units separately.
  */
 export function formatCategoryIssuesDetail(issueCount, total) {
   if (!hasValue(total)) return null;
@@ -216,6 +475,7 @@ export function plural(count, word, pluralWord = `${word}s`) {
 }
 
 export const CATEGORY_STATUS_LABEL = {
+  could_not_check_reliably: "Could not check reliably",
   not_evaluated: "Not evaluated",
   not_applicable: "Not applicable",
 };

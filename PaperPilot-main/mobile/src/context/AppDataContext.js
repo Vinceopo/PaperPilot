@@ -247,6 +247,9 @@ export function AppDataProvider({ children }) {
       manuscriptId,
       versionId,
       citationStyle,
+      formatMechanicsName: String(profile?.name || "").trim(),
+      mechanicsRules:
+        profile?.rules && typeof profile.rules === "object" ? profile.rules : null,
       assistItems,
       assistExpected: assistItems.length > 0,
       pageCount: version?.page_count,
@@ -595,6 +598,7 @@ export function AppDataProvider({ children }) {
       uri: fileAsset.uri,
       name: fileAsset.name,
       mimeType: fileAsset.mimeType,
+      size: fileAsset.size,
     });
   }
 

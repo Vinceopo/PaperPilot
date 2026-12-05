@@ -1,22 +1,22 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { otpBypassToken, resetPasswordWithOtp, sendOtp } from "../../api";
+import { maskEmail } from "../../lib/maskEmail";
 import {
   confirmPasswordError,
   emailError,
   passwordChecks,
   passwordError,
 } from "../../lib/validation";
-import { maskEmail } from "../../lib/maskEmail";
 import { colors } from "../../theme";
 import PrimaryButton from "../ui/PrimaryButton";
 import TextField from "../ui/TextField";
-import AuthShell from "./AuthShell";
+import AuthFeatureCard from "./AuthFeatureCard";
 import OtpStep from "./OtpStep";
 
 /**
  * Email → 6-digit code → new password → password-changed confirmation.
- * `onDone` is called after a successful reset (parent shows PasswordChangedScreen).
+ * Uses the same navy-header card as web Forgot Password / OTP.
  */
 export default function ForgotPasswordScreen({ initialEmail = "", onGoToLogin, onDone }) {
   const [step, setStep] = useState("email");
@@ -30,6 +30,16 @@ export default function ForgotPasswordScreen({ initialEmail = "", onGoToLogin, o
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordErrors, setPasswordErrors] = useState({});
   const [touched, setTouched] = useState({});
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!cooldownUntil || cooldownUntil <= Date.now()) return undefined;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [cooldownUntil]);
+
+  const cooldownLeft = Math.max(0, Math.ceil((cooldownUntil - now) / 1000));
 
   const backToLogin = (
     <Text style={styles.footer}>
@@ -44,6 +54,10 @@ export default function ForgotPasswordScreen({ initialEmail = "", onGoToLogin, o
     const err = emailError(email);
     setEmailErr(err);
     if (err) return;
+    if (cooldownLeft > 0) {
+      setFormError(`Please wait ${cooldownLeft} second(s) before requesting another code.`);
+      return;
+    }
     setBusy(true);
     try {
       const res = await sendOtp({ email: email.trim(), purpose: "reset_password" });
@@ -54,8 +68,11 @@ export default function ForgotPasswordScreen({ initialEmail = "", onGoToLogin, o
         return;
       }
       setOtpMeta({ expiresIn: res.expires_in, resendIn: res.resend_in, devCode: res.dev_code });
+      setCooldownUntil(Date.now() + (res.resend_in || 30) * 1000);
       setStep("otp");
     } catch (err2) {
+      const wait = Number(err2.retryAfter) || 0;
+      if (wait > 0) setCooldownUntil(Date.now() + wait * 1000);
       setFormError(err2.message);
     } finally {
       setBusy(false);
@@ -105,8 +122,9 @@ export default function ForgotPasswordScreen({ initialEmail = "", onGoToLogin, o
 
   if (step === "otp") {
     return (
-      <AuthShell
-        variant="forgot"
+      <AuthFeatureCard
+        mode="page"
+        icon="shield"
         title="Check your email"
         subtitle="Enter the 6-digit code to confirm it is really you."
         footer={backToLogin}
@@ -121,15 +139,16 @@ export default function ForgotPasswordScreen({ initialEmail = "", onGoToLogin, o
           onBack={() => setStep("email")}
           backLabel="Use a different email"
         />
-      </AuthShell>
+      </AuthFeatureCard>
     );
   }
 
   if (step === "password") {
     const checks = passwordChecks(password);
     return (
-      <AuthShell
-        variant="forgot"
+      <AuthFeatureCard
+        mode="page"
+        icon="lock"
         title="Set a new password"
         subtitle={`Choose a new password for ${maskEmail(email.trim())}.`}
         footer={backToLogin}
@@ -195,13 +214,14 @@ export default function ForgotPasswordScreen({ initialEmail = "", onGoToLogin, o
             style={styles.submit}
           />
         </View>
-      </AuthShell>
+      </AuthFeatureCard>
     );
   }
 
   return (
-    <AuthShell
-      variant="forgot"
+    <AuthFeatureCard
+      mode="page"
+      icon="mail"
       title="Reset your password"
       subtitle="We will email you a 6-digit code to confirm your address."
       footer={backToLogin}
@@ -225,28 +245,29 @@ export default function ForgotPasswordScreen({ initialEmail = "", onGoToLogin, o
         {formError ? <Text style={styles.error}>{formError}</Text> : null}
 
         <PrimaryButton
-          title={busy ? "Sending code…" : "Send verification code"}
+          title={busy ? "Sending code…" : cooldownLeft > 0 ? `Try again in ${cooldownLeft}s` : "Send verification code"}
           onPress={onRequestCode}
+          disabled={busy || cooldownLeft > 0}
           busy={busy}
           style={styles.submit}
         />
       </View>
-    </AuthShell>
+    </AuthFeatureCard>
   );
 }
 
 const styles = StyleSheet.create({
-  form: { marginTop: 20, gap: 14 },
+  form: { gap: 14 },
   checks: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 8 },
   check: { fontSize: 12.5, lineHeight: 16, color: colors.muted },
-  checkMet: { color: colors.accentText },
+  checkMet: { color: colors.accent },
   error: { fontSize: 14, lineHeight: 20, color: colors.rose },
   submit: {
     height: 52,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingVertical: 0,
     minHeight: 52,
   },
-  footer: { marginTop: 20, textAlign: "center", fontSize: 14, lineHeight: 20, color: colors.slate },
-  footerLink: { fontWeight: "600", color: colors.accent },
+  footer: { marginTop: 18, textAlign: "center", fontSize: 14, lineHeight: 20, color: colors.slate },
+  footerLink: { fontWeight: "700", color: colors.accent },
 });

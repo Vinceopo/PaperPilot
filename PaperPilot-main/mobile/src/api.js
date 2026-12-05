@@ -379,8 +379,8 @@ export function listMechanics() {
   return authorizedFetch("/mechanics");
 }
 
-export function extractMechanics({ uri, name, mimeType }) {
-  return postUploadedDocument("/mechanics/extract", { uri, name, mimeType }, "mechanics.pdf");
+export function extractMechanics({ uri, name, mimeType, size }) {
+  return postUploadedDocument("/mechanics/extract", { uri, name, mimeType, size }, "mechanics.pdf");
 }
 
 export function saveMechanicsProfile({

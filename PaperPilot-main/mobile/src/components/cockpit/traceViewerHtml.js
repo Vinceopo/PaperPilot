@@ -3,7 +3,7 @@
  * DocumentPagePreview: pdf.js renders PDFs, docx-preview renders Word files,
  * and an issue target paints a severity box (or margin band) and scrolls to it.
  *
- * Messages in (injected JS): PP.begin(kind), PP.chunk(base64), PP.end(), PP.trace(target)
+ * Messages in (injected JS): PP.configure(opts), PP.begin(kind), PP.chunk(base64), PP.end(), PP.trace(target)
  * Messages out (postMessage JSON): booted | ready | error
  */
 
@@ -22,7 +22,20 @@ const SCRIPT = String.raw`
   var pagesEl = document.getElementById("pages");
   var docxHost = document.getElementById("docx-host");
   var statusEl = document.getElementById("status");
-  var state = { kind: "", parts: [], pdf: null, specs: [], lineYs: {}, ready: false, pending: null, docxSections: [] };
+  var state = {
+    kind: "",
+    parts: [],
+    pdf: null,
+    specs: [],
+    lineYs: {},
+    ready: false,
+    pending: null,
+    docxSections: [],
+    paged: false,
+    fillHeight: false,
+    pageCountHint: 0,
+    hostHeight: 0
+  };
 
   function post(msg) {
     if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(msg));
@@ -146,6 +159,102 @@ const SCRIPT = String.raw`
   function boxWidth() {
     return Math.max(200, scroller.clientWidth - 16);
   }
+  function onePageHeight(viewportHeight) {
+    var vh = Number(viewportHeight) || 900;
+    return Math.round(Math.max(360, Math.min(vh - 170, 1100)));
+  }
+  function fitPageScale(opts) {
+    opts = opts || {};
+    var w = Math.max(1, Number(opts.pageWidth) || 1);
+    var h = Math.max(1, Number(opts.pageHeight) || 1);
+    var byWidth = Math.max(0.05, (Number(opts.boxWidth) || w) / w);
+    var byHeight = Math.max(0.05, (Number(opts.maxHeight) || h) / h);
+    var scale = Math.min(byWidth, byHeight);
+    return opts.allowUpscale ? scale : Math.min(1, scale);
+  }
+  function previewMaxHeight() {
+    var host = Number(state.hostHeight) || 0;
+    var fromHost = host > 80 ? host : (scroller.clientHeight || 0);
+    return onePageHeight(fromHost || window.innerHeight || 900);
+  }
+  function applyFillHeight() {
+    if (!state.fillHeight) return;
+    scroller.style.height = "100%";
+    scroller.style.maxHeight = "100%";
+    document.documentElement.style.height = "100%";
+    document.body.style.height = "100%";
+  }
+  function waitForWidth(tries) {
+    tries = typeof tries === "number" ? tries : 40;
+    return new Promise(function (resolve) {
+      function tick(left) {
+        applyFillHeight();
+        if (scroller.clientWidth >= 120 || left <= 0) {
+          resolve(Math.max(200, scroller.clientWidth - 16));
+          return;
+        }
+        requestAnimationFrame(function () { tick(left - 1); });
+      }
+      tick(tries);
+    });
+  }
+  function withTimeout(promise, ms, label) {
+    return Promise.race([
+      promise,
+      new Promise(function (_, reject) {
+        setTimeout(function () { reject(new Error(label || "timeout")); }, ms);
+      })
+    ]);
+  }
+  function sectionPageHeight(page) {
+    var styles = window.getComputedStyle(page);
+    var pageWidth = page.offsetWidth || page.scrollWidth || 816;
+    var declaredHeight = parseFloat(styles.minHeight) || parseFloat(styles.height) || 0;
+    return declaredHeight > 40 ? declaredHeight : pageWidth * (11 / 8.5);
+  }
+  function splitOversizedSection(wrapper, page) {
+    var pageHeight = sectionPageHeight(page);
+    if (page.scrollHeight <= pageHeight * 1.2) return false;
+    var kids = Array.prototype.slice.call(page.children);
+    if (kids.length < 2) return false;
+    var heights = kids.map(function (el) {
+      return (el.getBoundingClientRect().height || el.offsetHeight || 0);
+    });
+    var total = heights.reduce(function (sum, value) { return sum + value; }, 0);
+    if (total <= pageHeight * 1.2) return false;
+    var current = page;
+    var used = 0;
+    kids.forEach(function (child, index) {
+      var height = heights[index];
+      if (used > 0 && used + height > pageHeight * 0.98 && height > 8) {
+        var next = document.createElement("section");
+        next.className = page.className;
+        next.style.cssText = page.style.cssText;
+        next.style.minHeight = Math.round(pageHeight) + "px";
+        current.after(next);
+        current = next;
+        used = 0;
+      }
+      current.appendChild(child);
+      used += height;
+    });
+    return true;
+  }
+  function paginateOversizedDocxSection(host) {
+    var wrapper = host && host.querySelector(".docx-wrapper");
+    if (!wrapper) return;
+    var guard = 0;
+    while (guard < 80) {
+      guard += 1;
+      var sections = Array.prototype.slice.call(wrapper.querySelectorAll(":scope > section"));
+      var oversized = sections.find(function (section) {
+        var pageHeight = sectionPageHeight(section);
+        return section.scrollHeight > pageHeight * 1.25;
+      });
+      if (!oversized) break;
+      if (!splitOversizedSection(wrapper, oversized)) break;
+    }
+  }
 
   /* ---------------- PDF ---------------- */
   var observer = null;
@@ -180,15 +289,20 @@ const SCRIPT = String.raw`
   function openPdf(data) {
     var lib = window.pdfjsLib;
     if (!lib) return fail("pdfjs");
-    return fetch("${PDFJS}/pdf.worker.min.js")
-      .then(function (res) { return res.text(); })
-      .then(function (src) {
-        lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+    return waitForWidth()
+      .then(function () {
+        return withTimeout(fetch("${PDFJS}/pdf.worker.min.js"), 12000, "pdf-worker")
+          .then(function (res) { return res.text(); })
+          .then(function (src) {
+            lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+          })
+          .catch(function () {
+            lib.GlobalWorkerOptions.workerSrc = "${PDFJS}/pdf.worker.min.js";
+          });
       })
-      .catch(function () {
-        lib.GlobalWorkerOptions.workerSrc = "${PDFJS}/pdf.worker.min.js";
+      .then(function () {
+        return withTimeout(lib.getDocument({ data: data }).promise, 20000, "pdf-document");
       })
-      .then(function () { return lib.getDocument({ data: data }).promise; })
       .then(function (pdf) {
         state.pdf = pdf;
         var width = boxWidth();
@@ -197,7 +311,15 @@ const SCRIPT = String.raw`
           (function (pageNumber) {
             chain = chain.then(function () { return pdf.getPage(pageNumber); }).then(function (page) {
               var base = page.getViewport({ scale: 1 });
-              var scale = Math.max(0.2, width / base.width);
+              var scale = state.paged
+                ? Math.max(0.2, fitPageScale({
+                    pageWidth: base.width,
+                    pageHeight: base.height,
+                    boxWidth: width,
+                    maxHeight: previewMaxHeight(),
+                    allowUpscale: true
+                  }))
+                : Math.max(0.2, width / base.width);
               var el = document.createElement("div");
               el.className = "pp-page";
               el.dataset.page = String(pageNumber);
@@ -218,8 +340,10 @@ const SCRIPT = String.raw`
             if (item.isIntersecting) renderPdfPage(spec);
             else releasePdfPage(spec);
           });
-        }, { root: scroller, rootMargin: "1200px 0px" });
+        }, { root: scroller, rootMargin: "1600px 0px", threshold: 0.01 });
         state.specs.forEach(function (spec) { observer.observe(spec.el); });
+        // Force first pages even if IntersectionObserver root height was 0 on mount.
+        state.specs.slice(0, 3).forEach(function (spec) { renderPdfPage(spec); });
         statusEl.style.display = "none";
         state.ready = true;
         post({ type: "ready", pages: state.specs.length });
@@ -592,41 +716,75 @@ const SCRIPT = String.raw`
     var wrapper = docxHost.querySelector(".docx-wrapper");
     var page = docxHost.querySelector(".docx-wrapper > section");
     if (!wrapper || !page) return;
+    // Clear prior scale so measurements are in unscaled layout pixels.
     wrapper.style.transform = "";
     wrapper.style.width = "";
+    docxHost.style.height = "";
     var pageWidth = page.offsetWidth || page.scrollWidth;
-    var scale = boxWidth() / Math.max(1, pageWidth);
+    var sheetHeight = parseFloat(window.getComputedStyle(page).minHeight) || 0;
+    var pageHeight = sheetHeight > 40 ? sheetHeight : pageWidth * (11 / 8.5);
+    var scale = state.paged
+      ? fitPageScale({
+          pageWidth: pageWidth,
+          pageHeight: pageHeight,
+          boxWidth: boxWidth(),
+          maxHeight: previewMaxHeight(),
+          allowUpscale: true
+        })
+      : Math.min(1, boxWidth() / Math.max(1, pageWidth));
     // transform (not CSS zoom) keeps getClientRects in on-screen pixels on every engine.
     wrapper.style.transformOrigin = "0 0";
-    wrapper.style.width = docxHost.clientWidth / scale + "px";
+    wrapper.style.width = (docxHost.clientWidth || boxWidth()) / Math.max(scale, 0.05) + "px";
     wrapper.style.transform = "scale(" + scale + ")";
-    docxHost.style.height = Math.ceil(wrapper.offsetHeight * scale) + "px";
+    docxHost.style.height = Math.ceil(wrapper.scrollHeight * scale) + "px";
   }
   function openDocx(data) {
     if (!window.docx || !window.docx.renderAsync) return fail("docx-preview");
     var blob = new Blob([data], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
-    return window.docx.renderAsync(blob, docxHost, undefined, {
-      inWrapper: true,
-      ignoreWidth: false,
-      ignoreHeight: false,
-      ignoreFonts: false,
-      breakPages: true,
-      ignoreLastRenderedPageBreak: false,
-      renderHeaders: true,
-      renderFooters: true,
-      renderFootnotes: true,
-      renderEndnotes: true,
-      useBase64URL: true
-    }).then(function () {
-      fitDocx();
-      state.docxSections = Array.prototype.slice.call(docxHost.querySelectorAll(".docx-wrapper > section"));
-      state.docxSections.forEach(function (s, i) { s.dataset.page = String(i + 1); });
-      if (!state.docxSections.length) return fail("empty");
-      statusEl.style.display = "none";
-      state.ready = true;
-      post({ type: "ready", pages: state.docxSections.length });
-      if (state.pending) trace(state.pending);
-    }).catch(function (err) { fail(err && err.message); });
+    return waitForWidth()
+      .then(function () {
+        return withTimeout(
+          window.docx.renderAsync(blob, docxHost, undefined, {
+            inWrapper: true,
+            ignoreWidth: false,
+            ignoreHeight: false,
+            ignoreFonts: false,
+            breakPages: true,
+            ignoreLastRenderedPageBreak: false,
+            renderHeaders: true,
+            renderFooters: true,
+            renderFootnotes: true,
+            renderEndnotes: true,
+            useBase64URL: true
+          }),
+          25000,
+          "docx-render"
+        );
+      })
+      .then(function () {
+        return new Promise(function (resolve) {
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () { resolve(); });
+          });
+        });
+      })
+      .then(function () {
+        paginateOversizedDocxSection(docxHost);
+        var hint = Math.max(0, Math.round(Number(state.pageCountHint) || 0));
+        if (hint > 0) {
+          var count = docxHost.querySelectorAll(".docx-wrapper > section").length;
+          if (count > 0 && count < hint * 0.6) paginateOversizedDocxSection(docxHost);
+        }
+        fitDocx();
+        state.docxSections = Array.prototype.slice.call(docxHost.querySelectorAll(".docx-wrapper > section"));
+        state.docxSections.forEach(function (s, i) { s.dataset.page = String(i + 1); });
+        if (!state.docxSections.length) return fail("empty");
+        statusEl.style.display = "none";
+        state.ready = true;
+        post({ type: "ready", pages: state.docxSections.length });
+        if (state.pending) trace(state.pending);
+      })
+      .catch(function (err) { fail(err && err.message); });
   }
   function resolveDocxPageNumber(sections, t) {
     var wanted = Math.round(Number(t.page));
@@ -685,7 +843,32 @@ const SCRIPT = String.raw`
     else if (state.kind === "docx") traceDocx(t);
   }
   window.PP = {
-    begin: function (kind) { state.kind = kind; state.parts = []; },
+    configure: function (opts) {
+      opts = opts || {};
+      state.paged = !!opts.paged;
+      state.fillHeight = !!opts.fillHeight;
+      state.pageCountHint = Math.max(0, Math.round(Number(opts.pageCountHint) || 0));
+      state.hostHeight = Math.max(0, Math.round(Number(opts.hostHeight) || 0));
+      applyFillHeight();
+    },
+    begin: function (kind) {
+      state.kind = kind;
+      state.parts = [];
+      state.ready = false;
+      state.pending = null;
+      state.specs = [];
+      state.lineYs = {};
+      state.docxSections = [];
+      state.pdf = null;
+      if (observer) {
+        try { observer.disconnect(); } catch (e) {}
+        observer = null;
+      }
+      pagesEl.innerHTML = "";
+      docxHost.innerHTML = "";
+      docxHost.style.height = "";
+      statusEl.style.display = "flex";
+    },
     chunk: function (b64) {
       try { state.parts.push(b64ToBytes(b64)); } catch (e) { fail("decode"); }
     },
@@ -708,8 +891,8 @@ export const TRACE_VIEWER_HTML = `<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
 <style>
-  html, body { margin: 0; padding: 0; height: 100%; background: #e8ecf1; font-family: -apple-system, Helvetica, Arial, sans-serif; }
-  #scroller { position: absolute; top: 0; right: 0; bottom: 0; left: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #e8ecf1; font-family: -apple-system, Helvetica, Arial, sans-serif; }
+  #scroller { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
   #content { position: relative; }
   #pages { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 8px 0 24px; }
   .pp-page { position: relative; background: #fff; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12); }

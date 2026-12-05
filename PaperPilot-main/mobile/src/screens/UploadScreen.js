@@ -7,6 +7,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { useRoute } from "@react-navigation/native";
@@ -219,12 +220,18 @@ export default function UploadScreen({ navigation }) {
   const [msSuccess, setMsSuccess] = useState("");
   const [preview, setPreview] = useState(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+  const [mechPreviewReady, setMechPreviewReady] = useState(false);
+  const [msPreviewReady, setMsPreviewReady] = useState(false);
   const [titleOpen, setTitleOpen] = useState(false);
   const [titleMode, setTitleMode] = useState("new");
   const [existingId, setExistingId] = useState("");
   const [titleError, setTitleError] = useState("");
   const previewRequest = useRef(0);
   const pickRequest = useRef(0);
+  const { height: windowHeight } = useWindowDimensions();
+  // Match web MechanicsPanel: h-[min(36rem,72vh)] with a usable floor on phones.
+  const previewPanelHeight = Math.max(320, Math.min(576, Math.round(windowHeight * 0.72)));
+  const previewHostHeight = Math.max(240, previewPanelHeight - 44);
 
   const selectedMechanics = mechanics.find((item) => item.id === selectedMechanicsId);
   const scanReady = isScanReady(currentVersion, currentManuscript);
@@ -259,12 +266,21 @@ export default function UploadScreen({ navigation }) {
     setMsFile(null);
     setPreview(null);
     setPreviewBusy(false);
+    setMsPreviewReady(false);
     setMsError("");
     setMsSuccess("");
     setMsTitle("");
     setTitleOpen(false);
     setTitleError("");
   }, [uploadCancelKey]);
+
+  useEffect(() => {
+    setMechPreviewReady(false);
+  }, [mechFile?.uri, extractMeta?.page_count]);
+
+  useEffect(() => {
+    setMsPreviewReady(false);
+  }, [msFile?.uri, preview?.page_count]);
 
   // Keep Format Fields in sync with the selected saved mechanics.
   useEffect(() => {
@@ -376,6 +392,7 @@ export default function UploadScreen({ navigation }) {
   function clearUploadDraft() {
     setMechFile(null);
     setExtractMeta(null);
+    setMechPreviewReady(false);
     setConflictNotice(null);
     setUploadForm(emptyMechanicsForm());
     setNameError("");
@@ -850,6 +867,7 @@ export default function UploadScreen({ navigation }) {
         contentContainerStyle={styles.scroll}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
+        nestedScrollEnabled
       >
         <ConfirmDialog
           open={Boolean(error)}
@@ -1091,16 +1109,37 @@ export default function UploadScreen({ navigation }) {
                     {extractMeta && !extracting ? (
                       <PreviewPanel
                         label="Mechanics preview"
+                        height={previewPanelHeight}
                         status={
-                          isPdfFile(mechFile) && extractMeta.page_count
-                            ? `${extractMeta.page_count} page${extractMeta.page_count === 1 ? "" : "s"} · scroll to read`
-                            : "Original document · scroll to read"
+                          !mechPreviewReady
+                            ? "Opening…"
+                            : isPdfFile(mechFile) && extractMeta.page_count
+                              ? `${extractMeta.page_count} page${extractMeta.page_count === 1 ? "" : "s"} · scroll to read`
+                              : "Original document · scroll to read"
+                        }
+                        statusTone={!mechPreviewReady ? "accent" : "muted"}
+                        overlayTitle={!mechPreviewReady ? "Opening mechanics preview…" : ""}
+                        overlayBody={
+                          !mechPreviewReady
+                            ? "Please wait while your format guide is prepared for display."
+                            : ""
+                        }
+                        footer={
+                          !mechPreviewReady
+                            ? "Preparing live preview of your format guide…"
+                            : "Live preview of your uploaded format guide — scroll to see pages below."
                         }
                       >
                         <DocumentPreview
                           file={mechFile}
                           preview={extractMeta}
                           emptyLabel="No mechanics preview available yet."
+                          paged
+                          fillHeight
+                          pageCountHint={extractMeta.page_count || 0}
+                          hostHeight={previewHostHeight}
+                          onReady={() => setMechPreviewReady(true)}
+                          onError={() => setMechPreviewReady(true)}
                         />
                       </PreviewPanel>
                     ) : null}
@@ -1218,20 +1257,21 @@ export default function UploadScreen({ navigation }) {
                 {showMsPreview ? (
                   <PreviewPanel
                     label="Manuscript preview"
+                    height={previewPanelHeight}
                     status={
                       msUploading
                         ? "Uploading…"
-                        : msPreparing
+                        : msPreparing || !msPreviewReady
                           ? "Preparing…"
                           : preview?.page_count && isPdfFile(msFile)
                             ? `${preview.page_count} page${preview.page_count === 1 ? "" : "s"} · scroll to read`
                             : "Original document · scroll to read"
                     }
-                    statusTone={msUploading || msPreparing ? "accent" : "muted"}
+                    statusTone={msUploading || msPreparing || !msPreviewReady ? "accent" : "muted"}
                     overlayTitle={
                       msUploading
                         ? "Uploading manuscript…"
-                        : msPreparing
+                        : msPreparing || !msPreviewReady
                           ? "Opening manuscript preview…"
                           : ""
                     }
@@ -1243,7 +1283,7 @@ export default function UploadScreen({ navigation }) {
                     footer={
                       msUploading
                         ? "Uploading in progress - stay on this page until it completes."
-                        : msPreparing
+                        : msPreparing || !msPreviewReady
                           ? "Preparing live preview of your academic document…"
                           : "Live preview of your uploaded manuscript - scroll to see pages below."
                     }
@@ -1252,6 +1292,12 @@ export default function UploadScreen({ navigation }) {
                       file={msFile}
                       preview={preview}
                       emptyLabel="No manuscript preview available yet."
+                      paged
+                      fillHeight
+                      pageCountHint={preview?.page_count || 0}
+                      hostHeight={previewHostHeight}
+                      onReady={() => setMsPreviewReady(true)}
+                      onError={() => setMsPreviewReady(true)}
                     />
                   </PreviewPanel>
                 ) : null}

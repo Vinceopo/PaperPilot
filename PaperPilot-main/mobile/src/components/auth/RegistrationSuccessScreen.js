@@ -1,9 +1,10 @@
-import { StyleSheet, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { colors } from "../../theme";
-import PaperPilotLogo from "../shell/PaperPilotLogo";
-import PrimaryButton from "../ui/PrimaryButton";
+import AuthFeatureCard from "./AuthFeatureCard";
 
+/**
+ * Account-created confirmation — navy-header card matching web.
+ */
 export default function RegistrationSuccessScreen({ profile, onContinue }) {
   const fullName =
     profile?.fullName ||
@@ -11,130 +12,71 @@ export default function RegistrationSuccessScreen({ profile, onContinue }) {
     "PaperPilot user";
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <View style={styles.card}>
-        <View style={styles.accentBar} />
-        <View style={styles.logoWrap}>
-          <PaperPilotLogo tone="light" subtitle={false} markSize={64} />
+    <AuthFeatureCard
+      mode="page"
+      icon="check"
+      title="Account created successfully"
+      subtitle={`Welcome to PaperPilot, ${profile?.firstName || fullName}!`}
+    >
+      <View style={styles.details}>
+        <View style={[styles.row, styles.rowBorder]}>
+          <Text style={styles.label}>Full name</Text>
+          <Text style={styles.value}>{fullName}</Text>
         </View>
-        <View style={styles.checkCircle}>
-          <Text style={styles.checkMark}>✓</Text>
-        </View>
-        <Text style={styles.title}>Account Created Successfully!</Text>
-        <Text style={styles.welcome}>
-          Welcome to PaperPilot, {profile?.firstName || fullName}!
-        </Text>
-
-        <View style={styles.details}>
-          <Text style={styles.detailsLabel}>ACCOUNT DETAILS</Text>
-
-          <Text style={styles.fieldLabel}>Full Name</Text>
-          <View style={styles.fieldBox}>
-            <Text style={styles.fieldValue}>{fullName}</Text>
-          </View>
-
-          <Text style={styles.fieldLabel}>Email Address</Text>
-          <View style={styles.fieldBox}>
-            <Text style={styles.fieldValue} numberOfLines={1}>
-              {profile?.email}
-            </Text>
-            <View style={styles.miniCheck}>
-              <Text style={styles.miniCheckText}>✓</Text>
-            </View>
+        <View style={styles.row}>
+          <Text style={styles.label}>Email</Text>
+          <Text style={styles.value}>{profile?.email || "—"}</Text>
+          <View style={styles.miniCheck}>
+            <Text style={styles.miniCheckText}>✓</Text>
           </View>
         </View>
-
-        <PrimaryButton
-          style={styles.cta}
-          title="Proceed to Check Format →"
-          onPress={onContinue}
-        />
       </View>
-    </SafeAreaView>
+
+      <Pressable
+        onPress={onContinue}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.cta, pressed && styles.ctaPressed]}
+      >
+        <Text style={styles.ctaText}>Proceed to Check Format →</Text>
+      </Pressable>
+    </AuthFeatureCard>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: colors.pageBg,
-    justifyContent: "center",
-    padding: 20,
-  },
-  card: {
-    backgroundColor: colors.white,
-    borderRadius: 12,
-    paddingHorizontal: 24,
-    paddingTop: 28,
-    paddingBottom: 28,
-    overflow: "hidden",
-  },
-  accentBar: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 4,
-    backgroundColor: "#16bfa8",
-  },
-  logoWrap: { alignItems: "center", marginBottom: 8 },
-  checkCircle: {
-    alignSelf: "center",
-    marginTop: 12,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: "#16bfa8",
-    borderWidth: 6,
-    borderColor: "#dff7f3",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  checkMark: { color: colors.white, fontSize: 24, fontWeight: "700" },
-  title: {
-    marginTop: 12,
-    textAlign: "center",
-    fontSize: 20,
-    fontWeight: "700",
-    color: colors.text,
-  },
-  welcome: {
-    marginTop: 4,
-    textAlign: "center",
-    fontSize: 12,
-    color: colors.muted,
-  },
   details: {
-    marginTop: 28,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: 16,
-  },
-  detailsLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    letterSpacing: 1,
-    color: colors.muted,
-  },
-  fieldLabel: {
-    marginTop: 12,
-    fontSize: 11,
-    fontWeight: "700",
-    color: colors.slate,
-  },
-  fieldBox: {
-    marginTop: 6,
-    minHeight: 44,
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: "#f1f5f9",
     backgroundColor: colors.inputBg,
-    paddingHorizontal: 14,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
+    paddingHorizontal: 16,
   },
-  fieldValue: { flex: 1, fontSize: 14, fontWeight: "600", color: colors.text },
+  row: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 12,
+    paddingVertical: 12,
+  },
+  rowBorder: {
+    borderBottomWidth: 1,
+    borderBottomColor: "#f1f5f9",
+  },
+  label: {
+    width: 88,
+    fontSize: 11,
+    fontWeight: "600",
+    letterSpacing: 0.4,
+    textTransform: "uppercase",
+    color: colors.muted,
+    paddingTop: 2,
+  },
+  value: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: "500",
+    color: "#334155",
+    lineHeight: 20,
+  },
   miniCheck: {
     width: 20,
     height: 20,
@@ -142,8 +84,23 @@ const styles = StyleSheet.create({
     backgroundColor: colors.emeraldBg,
     alignItems: "center",
     justifyContent: "center",
-    marginLeft: 8,
+    marginTop: 1,
   },
-  miniCheckText: { fontSize: 11, color: colors.emerald, fontWeight: "700" },
-  cta: { marginTop: 28 },
+  miniCheckText: { fontSize: 10, color: colors.emerald, fontWeight: "700" },
+  cta: {
+    marginTop: 24,
+    borderRadius: 12,
+    backgroundColor: colors.accent,
+    paddingVertical: 14,
+    alignItems: "center",
+    minHeight: 48,
+    justifyContent: "center",
+    shadowColor: "#16bfa8",
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 3,
+  },
+  ctaPressed: { backgroundColor: colors.accentHover },
+  ctaText: { fontSize: 14, fontWeight: "700", color: colors.white },
 });

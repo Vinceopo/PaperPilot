@@ -2,12 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { File, Paths } from "expo-file-system";
+import * as FileSystem from "expo-file-system/legacy";
 import { colors } from "../../theme";
 import { buildDocumentPages, lineMatchesHighlight } from "../../lib/documentPages";
 import { TRACE_VIEWER_HTML } from "./traceViewerHtml";
 
-/** Base64 slice size; a multiple of 4 so every chunk decodes on its own. */
-const CHUNK = 1 << 20;
+/** Keep inject payloads small so the RN ↔ WebView bridge does not drop chunks. */
+const CHUNK = 48 * 1024;
+/** If the WebView never posts ready/error, fall back instead of hanging on Opening… */
+const READY_TIMEOUT_MS = 25000;
 
 const HIT = {
   critical: { bg: "rgba(244, 63, 94, 0.42)", edge: "#e11d48" },
@@ -30,12 +33,29 @@ function kindOf(name, url) {
 }
 
 async function readDocumentBase64({ file, url, name }) {
-  if (file?.uri) return new File(file.uri).base64();
+  if (file?.uri) {
+    try {
+      return await new File(file.uri).base64();
+    } catch {
+      // Some Android content/file URIs still need the legacy reader.
+      return FileSystem.readAsStringAsync(file.uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+    }
+  }
   if (!url) return "";
   const safe = String(name || "document").replace(/[^\w.-]+/g, "_");
   const target = new File(Paths.cache, `trace-${safe}`);
   const downloaded = await File.downloadFileAsync(url, target, { idempotent: true });
   return downloaded.base64();
+}
+
+function inject(web, source) {
+  web?.injectJavaScript(`${source}; true;`);
+}
+
+function yieldBridge() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function marginSide(text, extras = {}) {
@@ -80,7 +100,7 @@ function MarginBand({ side, severity }) {
 }
 
 /** Extracted-text pages, used when the original file cannot be rendered. */
-function TextTrace({ preview, pageCount, formatChecks, highlight, emptyLabel }) {
+function TextTrace({ preview, pageCount, formatChecks, highlight, emptyLabel, fillHeight = false }) {
   const scrollRef = useRef(null);
   const pageOffsets = useRef({});
   const lineOffsets = useRef({});
@@ -114,7 +134,12 @@ function TextTrace({ preview, pageCount, formatChecks, highlight, emptyLabel }) 
   }
 
   return (
-    <ScrollView ref={scrollRef} contentContainerStyle={styles.textContent}>
+    <ScrollView
+      ref={scrollRef}
+      nestedScrollEnabled
+      style={fillHeight ? styles.textScrollerFill : null}
+      contentContainerStyle={styles.textContent}
+    >
       {pages.map((page) => {
         const showEdge =
           (marginTrace || paginationBand) && Number(highlight?.page) === page.page;
@@ -179,38 +204,100 @@ export default function TraceDocumentViewer({
   formatChecks,
   highlight,
   emptyLabel,
+  paged = false,
+  fillHeight = false,
+  pageCountHint = 0,
+  hostHeight = 0,
+  onReady,
+  onError,
 }) {
   const kind = kindOf(file?.name || documentName, file ? "" : documentUrl);
   const canRender = Boolean(kind && (file?.uri || documentUrl));
   const [failed, setFailed] = useState(!canRender);
   const [ready, setReady] = useState(false);
+  const [frameHeight, setFrameHeight] = useState(Math.max(0, Math.round(Number(hostHeight) || 0)));
   const webRef = useRef(null);
   const sendingRef = useRef(false);
+  const sendIdRef = useRef(0);
+  const onReadyRef = useRef(onReady);
+  const onErrorRef = useRef(onError);
+  onReadyRef.current = onReady;
+  onErrorRef.current = onError;
+
+  useEffect(() => {
+    const next = Math.max(0, Math.round(Number(hostHeight) || 0));
+    setFrameHeight((current) => (Math.abs(current - next) > 1 ? next : current));
+  }, [hostHeight]);
 
   useEffect(() => {
     setFailed(!canRender);
     setReady(false);
-  }, [canRender, file?.uri, documentUrl]);
+    sendIdRef.current += 1;
+  }, [canRender, file?.uri, documentUrl, kind, paged, pageCountHint]);
+
+  useEffect(() => {
+    if (!failed) return;
+    onReadyRef.current?.({ type: "ready", pages: 0, fallback: true });
+  }, [failed, file?.uri, documentUrl]);
+
+  useEffect(() => {
+    if (failed || ready) return undefined;
+    const timer = setTimeout(() => {
+      setFailed(true);
+      onErrorRef.current?.();
+    }, READY_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [failed, ready, file?.uri, documentUrl]);
 
   useEffect(() => {
     if (!ready || !highlight) return;
-    webRef.current?.injectJavaScript(`window.PP && PP.trace(${JSON.stringify(highlight)}); true;`);
+    inject(webRef.current, `window.PP && PP.trace(${JSON.stringify(highlight)})`);
   }, [ready, highlight]);
 
-  async function sendDocument() {
+  useEffect(() => {
+    if (!ready || !webRef.current) return;
+    inject(
+      webRef.current,
+      `window.PP && PP.configure(${JSON.stringify({
+        paged: !!paged,
+        fillHeight: !!fillHeight,
+        pageCountHint: Math.max(0, Math.round(Number(pageCountHint) || Number(pageCount) || 0)),
+        hostHeight: Math.max(0, Math.round(Number(frameHeight) || 0)),
+      })})`
+    );
+  }, [ready, paged, fillHeight, pageCountHint, pageCount, frameHeight]);
+
+  async function sendDocument(sendId) {
     if (sendingRef.current) return;
     sendingRef.current = true;
     try {
       const b64 = await readDocumentBase64({ file, url: documentUrl, name: documentName });
+      if (sendId !== sendIdRef.current) return;
       const web = webRef.current;
       if (!b64 || !web) throw new Error("empty");
-      web.injectJavaScript(`PP.begin(${JSON.stringify(kind)}); true;`);
+      const config = {
+        paged: !!paged,
+        fillHeight: !!fillHeight,
+        pageCountHint: Math.max(0, Math.round(Number(pageCountHint) || Number(pageCount) || 0)),
+        hostHeight: Math.max(0, Math.round(Number(frameHeight) || 0)),
+      };
+      inject(
+        web,
+        `(function(){if(!window.PP)throw new Error("pp");PP.configure(${JSON.stringify(
+          config
+        )});PP.begin(${JSON.stringify(kind)});})()`
+      );
       for (let i = 0; i < b64.length; i += CHUNK) {
-        web.injectJavaScript(`PP.chunk("${b64.slice(i, i + CHUNK)}"); true;`);
+        if (sendId !== sendIdRef.current) return;
+        inject(web, `PP.chunk(${JSON.stringify(b64.slice(i, i + CHUNK))})`);
+        await yieldBridge();
       }
-      web.injectJavaScript("PP.end(); true;");
+      if (sendId !== sendIdRef.current) return;
+      inject(web, "PP.end()");
     } catch {
+      if (sendId !== sendIdRef.current) return;
       setFailed(true);
+      onErrorRef.current?.();
     } finally {
       sendingRef.current = false;
     }
@@ -225,11 +312,14 @@ export default function TraceDocumentViewer({
     }
     if (msg?.type === "booted") {
       setReady(false);
-      void sendDocument();
+      const sendId = ++sendIdRef.current;
+      void sendDocument(sendId);
     } else if (msg?.type === "ready") {
       setReady(true);
+      onReadyRef.current?.(msg);
     } else if (msg?.type === "error") {
       setFailed(true);
+      onErrorRef.current?.();
     }
   }
 
@@ -241,33 +331,51 @@ export default function TraceDocumentViewer({
         formatChecks={formatChecks}
         highlight={highlight}
         emptyLabel={emptyLabel}
+        fillHeight={fillHeight}
       />
     );
   }
 
+  const wrapStyle =
+    frameHeight > 0
+      ? [styles.webWrap, { height: frameHeight }]
+      : [styles.webWrap, styles.webWrapFlex];
+
   return (
-    <WebView
-      ref={webRef}
-      source={{ html: TRACE_VIEWER_HTML, baseUrl: "https://paperpilot.local/" }}
-      originWhitelist={["*"]}
-      onMessage={onMessage}
-      onError={() => setFailed(true)}
-      onContentProcessDidTerminate={() => webRef.current?.reload()}
-      javaScriptEnabled
-      domStorageEnabled
-      scrollEnabled={false}
-      bounces={false}
-      nestedScrollEnabled
-      style={styles.web}
-      containerStyle={styles.web}
-    />
+    <View style={wrapStyle} collapsable={false}>
+      <WebView
+        ref={webRef}
+        source={{ html: TRACE_VIEWER_HTML, baseUrl: "https://cdn.jsdelivr.net/" }}
+        originWhitelist={["*"]}
+        onMessage={onMessage}
+        onError={() => {
+          setFailed(true);
+          onErrorRef.current?.();
+        }}
+        onContentProcessDidTerminate={() => webRef.current?.reload()}
+        javaScriptEnabled
+        domStorageEnabled
+        allowFileAccess
+        mixedContentMode="always"
+        setSupportMultipleWindows={false}
+        scrollEnabled={false}
+        bounces={false}
+        nestedScrollEnabled
+        androidLayerType="hardware"
+        style={styles.web}
+        containerStyle={styles.web}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  web: { flex: 1, backgroundColor: "#e8ecf1" },
+  webWrap: { width: "100%", minHeight: 0, backgroundColor: "#e8ecf1", overflow: "hidden" },
+  webWrapFlex: { flex: 1 },
+  web: { flex: 1, width: "100%", height: "100%", backgroundColor: "#e8ecf1" },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 20 },
   muted: { fontSize: 12, color: colors.muted, textAlign: "center" },
+  textScrollerFill: { flex: 1 },
   textContent: { padding: 12, gap: 16 },
   textPage: {
     position: "relative",

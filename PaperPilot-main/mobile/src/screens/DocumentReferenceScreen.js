@@ -3,10 +3,14 @@ import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAppData } from "../context/AppDataContext";
 import { colors } from "../theme";
-import { normalizeDetectedIssues } from "../components/cockpit/IssuesDetectedPanel";
+import {
+  categoryForIssue,
+  normalizeDetectedIssues,
+} from "../components/cockpit/IssuesDetectedPanel";
 import TraceDocumentViewer from "../components/cockpit/TraceDocumentViewer";
 import BackToDashboardButton from "../components/ui/BackToDashboardButton";
 import PrimaryButton from "../components/ui/PrimaryButton";
+import { filterIssuesByActiveRules } from "../lib/scoreFormat";
 
 const ACTIVE_TONE = {
   critical: { backgroundColor: "rgba(255,241,242,0.9)", borderColor: "#fda4af" },
@@ -47,16 +51,24 @@ export default function DocumentReferenceScreen({ navigation }) {
   const stepRef = useRef(scanFlow?.step);
   stepRef.current = scanFlow?.step;
 
-  const { entries } = useMemo(
-    () => normalizeDetectedIssues(result?.formatChecks || [], result?.pageCount || 0),
-    [result]
-  );
+  const { entries } = useMemo(() => {
+    const { entries: raw } = normalizeDetectedIssues(
+      result?.formatChecks || [],
+      result?.pageCount || 0
+    );
+    const mapped = raw.map((entry) => ({
+      ...entry,
+      category: entry.category || categoryForIssue(entry) || "Other",
+    }));
+    return { entries: filterIssuesByActiveRules(mapped, result?.mechanicsRules) };
+  }, [result]);
 
   // Only highlight after the user taps an issue (or arrives with an explicit selection).
   const initial = scanFlow?.traceHighlight;
   const [highlight, setHighlight] = useState(() =>
     initial?.page != null || initial?.line != null || initial?.id ? initial : null
   );
+  const [docHostHeight, setDocHostHeight] = useState(0);
 
   useEffect(() => {
     if (!highlight) return;
@@ -132,7 +144,13 @@ export default function DocumentReferenceScreen({ navigation }) {
         ) : null}
       </View>
 
-      <View style={styles.docFrame}>
+      <View
+        style={styles.docFrame}
+        onLayout={(e) => {
+          const next = Math.round(e.nativeEvent.layout.height || 0);
+          if (next > 0 && next !== docHostHeight) setDocHostHeight(next);
+        }}
+      >
         <TraceDocumentViewer
           key={scanFlow.file?.uri || result.cloudinaryUrl || "empty"}
           file={scanFlow.file}
@@ -142,6 +160,10 @@ export default function DocumentReferenceScreen({ navigation }) {
           pageCount={result.pageCount}
           formatChecks={result.formatChecks}
           highlight={highlight}
+          paged
+          fillHeight
+          pageCountHint={result.pageCount || 0}
+          hostHeight={docHostHeight}
         />
       </View>
 

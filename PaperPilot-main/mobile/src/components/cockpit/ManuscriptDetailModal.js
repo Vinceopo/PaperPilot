@@ -7,6 +7,7 @@ import { downloadReport } from "../../lib/mockAnalysis";
 import { versionScanId, versionToScanResult } from "../../lib/scannedLibrary";
 import {
   CATEGORY_STATUS_LABEL,
+  filterScoreBreakdownByRules,
   formatCount,
   formatPct,
   formatScore,
@@ -276,6 +277,20 @@ export default function ManuscriptDetailModal({
   if (!manuscript) return null;
 
   const selected = selectedFromLibrary;
+  const mechanicsRules =
+    selected?.scanResult?.mechanicsRules ||
+    selected?.mechanicsRules ||
+    null;
+  const breakdownRows = filterScoreBreakdownByRules(
+    selected?.breakdown || [],
+    mechanicsRules,
+  ).map((row) => ({
+    ...row,
+    section: row.section || row.metric,
+  }));
+  const formatLabel = String(
+    selected?.scanResult?.formatMechanicsName || manuscript.formatMechanicsName || "",
+  ).trim();
   const band = scoreBand(selected?.score);
   const tone = bandTone(band);
   const versionLabel = selected ? `v${selected.versionNumber}.0` : "-";
@@ -333,7 +348,10 @@ export default function ManuscriptDetailModal({
               {manuscript.title}
             </Text>
             <Text style={styles.subtitle}>
-              {manuscript.institution || "-"} · {manuscript.citationStyle}
+              {[manuscript.institution, formatLabel]
+                .map((part) => String(part || "").trim())
+                .filter((part) => part && part !== "-" && part !== "—")
+                .join(" · ") || "—"}
             </Text>
             <View style={[styles.pill, { backgroundColor: tone.pillBg, borderColor: tone.pillBorder }]}>
               <Text style={[styles.pillText, { color: tone.pillText }]}>
@@ -469,18 +487,18 @@ export default function ManuscriptDetailModal({
               </View>
 
               <Text style={styles.sectionTitle}>Score Breakdown</Text>
-              {hydrating && !(selected.breakdown || []).length ? (
+              {hydrating && !breakdownRows.length ? (
                 <Text style={[styles.emptyText, { marginTop: 8 }]}>Loading score breakdown…</Text>
               ) : null}
-              {(selected.breakdown || []).length > 0 &&
-              (selected.breakdown || []).every((row) => row.unitsChecked == null) ? (
+              {breakdownRows.length > 0 &&
+              breakdownRows.every((row) => row.unitsChecked == null) ? (
                 <Text style={styles.breakdownNote}>
                   Unit counts were not stored with this scan. Re-analyse the manuscript to generate the full
                   scoring breakdown.
                 </Text>
               ) : null}
               <View style={styles.ringGrid}>
-                {(selected.breakdown || []).map((row) => (
+                {breakdownRows.map((row) => (
                   <CategoryRingCard
                     key={row.section}
                     section={row.section}
@@ -492,7 +510,7 @@ export default function ManuscriptDetailModal({
                   />
                 ))}
               </View>
-              {!hydrating && !(selected.breakdown || []).length ? (
+              {!hydrating && !breakdownRows.length ? (
                 <Text style={[styles.emptyText, { marginTop: 8 }]}>
                   No score breakdown recorded for this version.
                 </Text>

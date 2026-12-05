@@ -337,6 +337,9 @@ export function mapComplianceScanToResult(scan, meta = {}) {
     college: meta.college || "",
     scannedAt: scan?.created_at || new Date().toISOString(),
     citationStyle: meta.citationStyle || "APA",
+    formatMechanicsName: String(meta.formatMechanicsName || "").trim(),
+    mechanicsRules:
+      meta.mechanicsRules && typeof meta.mechanicsRules === "object" ? meta.mechanicsRules : null,
     overallScore,
     overallCategories: Array.isArray(scoring?.overall?.categories) ? scoring.overall.categories : null,
     rightPct,

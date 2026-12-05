@@ -567,10 +567,6 @@ export default function FormatMechanicsFields({
           </View>
         </Section>
 
-        <Section title="Page breaks">
-          <Field label="Page break rules">{input("pageBreaks", { multiline: true })}</Field>
-        </Section>
-
         <Section title="Layout for tables">
           <Field label="Table naming / title convention">{input("tableLayout", { multiline: true })}</Field>
         </Section>

@@ -11,14 +11,17 @@ import { isServerId, mapComplianceScanToResult } from "./scanMapper";
 import { scanNeedsPolling, waitForScanResult } from "./scanPoll";
 import {
   CATEGORY_STATUS_LABEL,
+  displayScoreCategory,
+  filterScoreBreakdownByRules,
   formatCategoryIssuesDetail,
   formatCount,
   formatPct,
   formatScore,
   hasValue,
+  reconcileDisplayedUnits,
   resolveCategoryUnitDisplays,
-  resolveUnitCounts,
 } from "./scoreFormat";
+import { countTracedIssuesByCategory, tracedCountForCategory } from "./tracedIssues";
 import { APP_TIME_ZONE } from "./timeZone";
 
 function titleFromFile(file) {
@@ -89,6 +92,9 @@ export async function analyzeDocument(file, mechanicsId, documentId, opts = {}) 
     documentId: manuscriptId,
     documentTitle: title,
     citationStyle: opts.citationStyle || "APA",
+    formatMechanicsName: opts.formatMechanicsName || "",
+    mechanicsRules:
+      opts.mechanicsRules && typeof opts.mechanicsRules === "object" ? opts.mechanicsRules : null,
     assistItems: Array.isArray(opts.assistItems) ? opts.assistItems : undefined,
     assistExpected: Boolean(opts.assistExpected),
     pageCount: opts.pageCount,
@@ -113,11 +119,12 @@ export async function downloadReport(result, opts = {}) {
     campus,
     college,
     scannedAt,
-    citationStyle = "APA",
+    formatMechanicsName = "",
     overallScore = null,
     rightPct,
     wrongPct,
     scoreBreakdown = [],
+    mechanicsRules = null,
     formatChecks = [],
     unitsChecked,
     unitsPassed,
@@ -126,15 +133,43 @@ export async function downloadReport(result, opts = {}) {
 
   const versionNumber = Number(opts.versionNumber ?? result?.versionNumber ?? 1) || 1;
   const versionLabel = `v${versionNumber}.0`;
-  const scoreValue = hasValue(overallScore) ? Number(overallScore) : null;
+  const formatLabel = String(formatMechanicsName || "").trim() || "Format mechanics";
+  const activeBreakdown = filterScoreBreakdownByRules(scoreBreakdown, mechanicsRules);
+  const traced = countTracedIssuesByCategory(
+    formatChecks,
+    result?.pageCount || 0,
+    mechanicsRules
+  );
+  const categoryCards = resolveCategoryUnitDisplays(activeBreakdown).map((row) => {
+    const name = displayScoreCategory(row.metric || row.section || "");
+    const issuesFound = tracedCountForCategory(traced.byCategory, name);
+    return {
+      ...row,
+      metric: name || row.metric || row.section,
+      issuesFound,
+      displayIssueCount: issuesFound,
+    };
+  });
+  const evaluatedCards = categoryCards.filter(
+    (row) => hasValue(row.displayTotal) && Number(row.displayTotal) > 0 && hasValue(row.displayScore),
+  );
+  const scoreValue = evaluatedCards.length
+    ? evaluatedCards.reduce((sum, row) => sum + Number(row.displayScore), 0) / evaluatedCards.length
+    : hasValue(overallScore)
+      ? Number(overallScore)
+      : null;
 
   const issueRows = (formatChecks || []).filter((c) => c && c.result !== "PASS");
   const issueTypes = issueRows.length;
-  const {
-    total: totalUnits,
-    compliant: compliantUnits,
-    nonCompliant: nonCompliantUnits,
-  } = resolveUnitCounts({ unitsChecked, unitsPassed, unitsFailed });
+  // Non-Compliant must equal Total issues found (traced cards), same as live results UI.
+  const { total: totalUnits } = reconcileDisplayedUnits(
+    { unitsChecked, unitsPassed, unitsFailed },
+    categoryCards,
+  );
+  const nonCompliantUnits = Math.max(0, Math.round(Number(traced.total) || 0));
+  const compliantUnits = hasValue(totalUnits)
+    ? Math.max(0, Math.round(Number(totalUnits)) - nonCompliantUnits)
+    : null;
 
   function scoreBandLabel(score) {
     if (score == null) return "NOT EVALUATED";
@@ -257,7 +292,7 @@ export async function downloadReport(result, opts = {}) {
   doc.roundedRect(ML, Y, CW, 22, 2, 2, "FD");
   const metaCols = [
     ["DOCUMENT", documentTitle],
-    ["CITATION STYLE", `${citationStyle} · ${versionLabel}`],
+    ["FORMAT MECHANICS", `${formatLabel} · ${versionLabel}`],
     ["SCANNED", scannedDate],
     ["GENERATED", generatedDate],
   ];
@@ -341,7 +376,6 @@ export async function downloadReport(result, opts = {}) {
 
   Y += 48;
 
-  const categoryCards = resolveCategoryUnitDisplays(scoreBreakdown);
   if (categoryCards.length) {
     const cols = 3;
     const gap = 3.5;

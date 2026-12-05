@@ -6,12 +6,15 @@ import { useAppData } from "../../context/AppDataContext";
 import { auth } from "../../firebase";
 import { signOutUser } from "../../services/auth";
 import { colors } from "../../theme";
-import { planName, resetWindow } from "../../lib/plans";
+import { planName } from "../../lib/plans";
 import BackToDashboardButton from "../ui/BackToDashboardButton";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import Sidebar from "./Sidebar";
 import NotificationsPanel from "./NotificationsPanel";
 import { BellIcon, MenuIcon } from "./icons";
+
+/** Extra gap below the bell so the panel sits under the icon. */
+const NOTIF_PANEL_GAP = 14;
 
 /**
  * Dashboard chrome shared by the main screens: the header (menu toggle, plan
@@ -24,12 +27,14 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
   const [menuOpen, setMenuOpen] = useState(false);
   const [notificationsAnchor, setNotificationsAnchor] = useState(null);
   const [leaveAnalyzingConfirm, setLeaveAnalyzingConfirm] = useState(null);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const bellRef = useRef(null);
   const {
     subscription,
     tier,
     remaining,
     limit,
+    allowanceWindow,
     notifications,
     notificationUnread,
     markNotificationsAllRead,
@@ -72,28 +77,45 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
     pending?.();
   }
 
+  function requestSignOut() {
+    setMenuOpen(false);
+    setLogoutConfirmOpen(true);
+  }
+
+  function confirmLogOut() {
+    setLogoutConfirmOpen(false);
+    requestLeaveWhileAnalyzing(() => signOutUser(auth));
+  }
+
   const unreadLabel = notificationUnread > 9 ? "9+" : String(notificationUnread);
   const showHeading = Boolean(title);
   const notificationsOpen = Boolean(notificationsAnchor);
   const panelWidth = Math.min(384, screenWidth - 24);
-  const panelTop = notificationsAnchor?.top ?? insets.top + 60;
+  const panelTop = notificationsAnchor?.top ?? insets.top + 60 + NOTIF_PANEL_GAP;
+  const bellFrame = notificationsAnchor?.bell;
   const listMaxHeight = Math.max(
     160,
     Math.min(512, screenHeight * 0.7, screenHeight - panelTop - insets.bottom - 150)
   );
 
+  function closeNotifications() {
+    setNotificationsAnchor(null);
+  }
+
   function toggleNotifications() {
     if (notificationsOpen) {
-      setNotificationsAnchor(null);
+      closeNotifications();
       return;
     }
-    const fallback = { top: insets.top + 60 };
-    if (!bellRef.current?.measureInWindow) {
-      setNotificationsAnchor(fallback);
-      return;
-    }
-    bellRef.current.measureInWindow((x, y, w, h) => {
-      setNotificationsAnchor(Number.isFinite(y) && h ? { top: y + h + 8 } : fallback);
+    // Open immediately so a missed measureInWindow callback cannot block the panel.
+    const fallbackTop = insets.top + 60 + NOTIF_PANEL_GAP;
+    setNotificationsAnchor({ top: fallbackTop, bell: null });
+    bellRef.current?.measureInWindow?.((x, y, w, h) => {
+      if (!(Number.isFinite(y) && Number.isFinite(x) && w > 0 && h > 0)) return;
+      setNotificationsAnchor({
+        top: y + h + NOTIF_PANEL_GAP,
+        bell: { x, y, width: w, height: h },
+      });
     });
   }
 
@@ -118,7 +140,7 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
             </Text>
             <Text style={styles.remaining} numberOfLines={2}>
               {subscription
-                ? `${remaining} of ${limit} scans remaining this ${resetWindow(tier)}`
+                ? `${remaining} of ${limit} scans remaining this ${allowanceWindow || "month"}`
                 : "Fetching your account…"}
             </Text>
           </View>
@@ -166,24 +188,51 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
       <Modal
         visible={notificationsOpen}
         transparent
-        statusBarTranslucent
         animationType="fade"
-        onRequestClose={() => setNotificationsAnchor(null)}
+        onRequestClose={closeNotifications}
       >
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={() => setNotificationsAnchor(null)}
-          accessibilityLabel="Close notifications"
-        />
-        <View style={[styles.popover, { top: panelTop, width: panelWidth }]}>
-          <NotificationsPanel
-            items={notifications}
-            unread={notificationUnread}
-            onMarkAllRead={markNotificationsAllRead}
-            onMarkRead={markNotificationRead}
-            onDelete={deleteNotification}
-            maxListHeight={listMaxHeight}
+        <View style={styles.notificationsModal} pointerEvents="box-none">
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={closeNotifications}
+            accessibilityLabel="Close notifications"
           />
+          <View style={[styles.popover, { top: panelTop, width: panelWidth }]}>
+            <NotificationsPanel
+              items={notifications}
+              unread={notificationUnread}
+              onMarkAllRead={markNotificationsAllRead}
+              onMarkRead={markNotificationRead}
+              onDelete={deleteNotification}
+              maxListHeight={listMaxHeight}
+            />
+          </View>
+          {bellFrame ? (
+            <Pressable
+              style={[
+                styles.bellBtn,
+                styles.bellBtnOpen,
+                styles.bellBtnModal,
+                {
+                  left: bellFrame.x,
+                  top: bellFrame.y,
+                  width: bellFrame.width,
+                  height: bellFrame.height,
+                },
+              ]}
+              onPress={closeNotifications}
+              accessibilityState={{ expanded: true }}
+              accessibilityLabel="Close notifications"
+              hitSlop={4}
+            >
+              <BellIcon size={20} color="#d97706" />
+              {notificationUnread > 0 ? (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{unreadLabel}</Text>
+                </View>
+              ) : null}
+            </Pressable>
+          ) : null}
         </View>
       </Modal>
 
@@ -219,7 +268,18 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
           requestLeaveWhileAnalyzing(() => navigation.navigate("Results"));
         }}
         onAccount={() => requestLeaveWhileAnalyzing(() => navigation.navigate("Account"))}
-        onSignOut={() => requestLeaveWhileAnalyzing(() => signOutUser(auth))}
+        onSignOut={requestSignOut}
+      />
+
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        title="Log out"
+        message="Are you sure you want to log out?"
+        confirmLabel="Yes"
+        cancelLabel="No"
+        tone="danger"
+        onCancel={() => setLogoutConfirmOpen(false)}
+        onConfirm={confirmLogOut}
       />
 
       <ConfirmDialog
@@ -243,13 +303,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.card,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
-    paddingHorizontal: 16,
-    paddingBottom: 12,
+    paddingHorizontal: 12,
+    paddingBottom: 10,
   },
-  topRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  topRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   menuBtn: {
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 34,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.border,
@@ -263,24 +323,31 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   headerSpacer: { flex: 1 },
-  planWrap: { maxWidth: 160, alignItems: "flex-end" },
+  planWrap: { maxWidth: 150, alignItems: "flex-end" },
   plan: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: "600",
     textTransform: "capitalize",
     color: "#334155",
     textAlign: "right",
   },
-  remaining: { fontSize: 10, color: colors.muted, textAlign: "right" },
+  remaining: { fontSize: 9, color: colors.muted, textAlign: "right" },
   bellBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: "#f1f5f9",
     alignItems: "center",
     justifyContent: "center",
   },
   bellBtnOpen: { backgroundColor: "#fef3c7" },
+  bellBtnModal: {
+    position: "absolute",
+    zIndex: 40,
+  },
+  notificationsModal: {
+    flex: 1,
+  },
   popover: {
     position: "absolute",
     right: 12,
@@ -307,14 +374,14 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   badgeText: { fontSize: 9, fontWeight: "700", color: colors.white },
-  heading: { marginTop: 12 },
+  heading: { marginTop: 8 },
   breadcrumb: {
-    fontSize: 10,
+    fontSize: 9,
     fontWeight: "600",
-    letterSpacing: 1.2,
+    letterSpacing: 1,
     textTransform: "uppercase",
     color: colors.muted,
   },
-  title: { marginTop: 2, fontSize: 20, fontWeight: "700", letterSpacing: -0.3, color: colors.text },
-  backBtn: { marginTop: 6 },
+  title: { marginTop: 2, fontSize: 18, fontWeight: "700", letterSpacing: -0.2, color: colors.text },
+  backBtn: { marginTop: 4 },
 });
