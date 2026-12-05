@@ -64,6 +64,215 @@ LIST_ITEM_RE = re.compile(
 )
 CAPTION_RE = re.compile(r"^(?:figure|fig\.?|table|tbl\.?|plate|map|photo|image)\s*[\d.]+\b", re.I)
 LABEL_VALUE_RE = re.compile(r"^[A-Za-z][^:]{0,40}:\s+\S+")
+
+
+def geometry_hardening_enabled() -> bool:
+    """Feature flag for center/title/label/alignment-hardening gates (default on).
+
+    Env ``PAPERPILOT_GEOMETRY_HARDENING`` overrides settings when set (0/false/off/no → off).
+    """
+    import os
+
+    raw = os.environ.get("PAPERPILOT_GEOMETRY_HARDENING")
+    if raw is not None and str(raw).strip() != "":
+        return str(raw).strip().lower() not in {"0", "false", "off", "no"}
+    try:
+        from app.config import settings
+
+        return bool(getattr(settings, "paperpilot_geometry_hardening", True))
+    except Exception:
+        return True
+
+
+def _unit_geom_tol(unit: dict) -> tuple[float, float, float, float]:
+    """Return (left_gap, right_gap, span, tol) from this line's own column and font.
+
+    ``tol`` is ``_alignment_geom_tol(dominant_size, column_span)`` — document-relative
+    only (no fixed inches / share constants in the hardening gates).
+    """
+    from app.compliance import _alignment_geom_tol, _column_gaps, _dominant_size
+
+    left_gap, right_gap, span = _column_gaps(unit)
+    tol = float(_alignment_geom_tol(_dominant_size(unit), span))
+    return float(left_gap), float(right_gap), float(span), tol
+
+
+def _is_prose_colon_override(lines: list[dict]) -> bool:
+    """Hard override: sentence-like or full-measure ``Label: …`` openings stay body prose.
+
+    Wins over every Label: value skip path (including majority field blocks).
+    Full-measure = right gap within this line's own geom tol (not a fixed length).
+    """
+    if not lines:
+        return False
+    first = lines[0]
+    text = _text(first)
+    if not text or not LABEL_VALUE_RE.match(text):
+        return False
+    # Sentence punctuation → body prose, not a form field.
+    if re.search(r'[.?!]"?$', text):
+        return True
+    # Opening fills its column (not short) → prose paragraph, not a field stub.
+    if _has_box(first) and not _line_is_short_for_column(first):
+        return True
+    return False
+
+
+def _line_is_short_for_column(unit: dict) -> bool:
+    """True when the line does not meet its column right edge within geom tol.
+
+    Tol comes from this line's font size and column width via ``_alignment_geom_tol``.
+    """
+    if not _has_box(unit):
+        return False
+    _left_gap, right_gap, _span, tol = _unit_geom_tol(unit)
+    return right_gap > tol
+
+
+def _block_has_soft_wrap(lines: list[dict]) -> bool:
+    """True when a non-label line continues a previous label (wrapped field value)."""
+    if len(lines) < 2:
+        return False
+    for previous, current in zip(lines, lines[1:]):
+        prev_text = _text(previous)
+        cur_text = _text(current)
+        if not prev_text or not cur_text:
+            continue
+        if LABEL_VALUE_RE.match(prev_text) and not LABEL_VALUE_RE.match(cur_text):
+            # Continuation of a wrapped value (not a new Label: line).
+            if cur_text[:1].islower() or not _line_is_short_for_column(current):
+                return True
+    return False
+
+
+def _is_label_value_field_block(lines: list[dict]) -> bool:
+    """True for form/CV ``Label: value`` field blocks (not body prose).
+
+    RULE #1: structural colon-label shape only — no sample field names, people,
+    or manuscript literals.
+
+    When geometry hardening is on: skip short, non-wrapping lines where a
+    strict majority of *this block* match Label: value. Clean all-match
+    blocks still skip. Prose-colon openings always win (never skip).
+    """
+    if _is_prose_colon_override(lines):
+        return False
+    texts = [_text(line) for line in lines if _text(line)]
+    if not texts:
+        return False
+    matches = sum(1 for text in texts if LABEL_VALUE_RE.match(text))
+    if matches == len(texts):
+        return True
+    if not geometry_hardening_enabled():
+        return False
+    # Majority path: more than half this block's lines match; all are short vs
+    # their own column tol; no wrapped value continuation.
+    if matches <= len(texts) / 2:
+        return False
+    if any(not _line_is_short_for_column(line) for line in lines if _text(line)):
+        return False
+    if _block_has_soft_wrap(lines):
+        return False
+    return True
+
+
+def _title_case_display_line(text: str) -> bool:
+    """Title Case display line (not a full prose sentence) — structure only."""
+    value = (text or "").strip()
+    if not value:
+        return False
+    words = [token for token in re.findall(r"[A-Za-z][A-Za-z'-]*", value)]
+    # Need at least two words for Title Case; no upper bound (length gated by geometry).
+    if len(words) < 2:
+        return False
+    if re.search(r'[.?!]"?$', value):
+        return False
+    return all(word[:1].isupper() for word in words)
+
+
+def _first_line_align_signals(unit: dict) -> dict:
+    """Geometry signals for center/right vs real first-line indent on one line."""
+    from app.compliance import _dominant_size, _pdf_alignment
+
+    if not _has_box(unit):
+        return {"align": None, "left_gap": 0.0, "right_gap": 0.0, "tol": 0.0, "short": False}
+    left_gap, right_gap, span, tol = _unit_geom_tol(unit)
+    size = _dominant_size(unit)
+    align = _pdf_alignment(unit.get("bbox"), unit.get("column"), font_size=size)
+    return {
+        "align": align,
+        "left_gap": left_gap,
+        "right_gap": right_gap,
+        "tol": tol,
+        "span": span,
+        "short": _line_is_short_for_column(unit),
+        "title_case": _title_case_display_line(_text(unit)),
+    }
+
+
+def _non_body_first_line_gate(paragraph: dict, rule: dict) -> str | None:
+    """Return skip/undetermined reason for centered/right/display-title first lines.
+
+    Primary signal = ``_pdf_alignment`` center/right (shared geom classifier).
+    Secondary = short vs this line's geom tol, or Title Case on a short/centered line.
+    Flush-left / classic first-line indent body → None (always check).
+    """
+    del rule  # mechanics unused here; measurement uses the rule separately
+    if not geometry_hardening_enabled():
+        return None
+    lines = paragraph.get("lines") or []
+    if not lines:
+        return None
+    first = lines[0]
+    signals = _first_line_align_signals(first)
+    left_gap = float(signals["left_gap"])
+    right_gap = float(signals["right_gap"])
+    tol = float(signals["tol"])
+    align = signals["align"]
+
+    # Flush-left body (including ordinary short openings) stays eligible.
+    if align == "left" or left_gap <= tol:
+        return None
+    # Classic first-line indent: inset left, flush right — always eligible.
+    if left_gap > tol and right_gap <= tol:
+        return None
+
+    # Primary: reuse shared PDF alignment classifier (center / right only).
+    primary = align in {"center", "right"}
+    if not primary:
+        return None
+
+    secondary_short = bool(signals["short"])
+    secondary_title = bool(signals["title_case"]) and (len(lines) == 1 or secondary_short)
+    secondary = secondary_short or secondary_title
+
+    if secondary:
+        return "display_title" if signals["title_case"] else "non_body_align"
+    # Center/right geometry without a confirming short/title signal → undetermined.
+    return "undetermined_align"
+
+
+def _measured_beyond_rule_centered(measured_in: float, rule: dict, first: dict) -> bool:
+    """True when measured indent is far past the user's rule and the line is right-inset.
+
+    Distance band = mechanics ``value_in`` + ``tolerance_in`` (no fixed inches cap).
+    Right-inset = right gap exceeds this line's own ``_alignment_geom_tol``.
+    """
+    if not geometry_hardening_enabled():
+        return False
+    expected = float(rule.get("value_in") or 0.0)
+    tolerance = float(rule.get("tolerance_in") or INDENT_DEFAULT_TOLERANCE_IN)
+    # Far beyond the user's own pass band (expected ± tolerance).
+    band = abs(expected) + abs(tolerance)
+    if band <= 0:
+        band = abs(tolerance) if tolerance else INDENT_DEFAULT_TOLERANCE_IN
+    if abs(float(measured_in) - expected) <= band:
+        return False
+    signals = _first_line_align_signals(first)
+    # Prefer shared classifier; else right gap beyond this line's geom tol.
+    if signals["align"] in {"center", "right"}:
+        return True
+    return float(signals["right_gap"]) > float(signals["tol"])
 REFERENCE_LIKE_RE = re.compile(r"^\(\d{4}[a-z]?\)|,\s*\d{4}\.?$")
 REFERENCE_HEADER_RE = re.compile(
     r"^(?:list\s+of\s+)?(?:references|bibliography|works cited|literature cited)\b",
@@ -315,6 +524,26 @@ def _looks_like_table_row(unit: dict) -> bool:
     return False
 
 
+def _table_column_left_edges(anchors: list[dict]) -> list[float]:
+    """Left edges of table columns, including interior span clusters on a merged row.
+
+    WHY: merged role|description rows expose bbox[0] of the left cell only. Wrapped
+    description lines sit on the right span's x0 and never matched ±10pt growth, so
+    they scored as body first-line indent (~0\").
+    """
+    edges: set[float] = set()
+    for unit in anchors:
+        if not _has_box(unit):
+            continue
+        edges.add(round(float(unit["bbox"][0]) / 4.0) * 4.0)
+        for span in unit.get("spans") or []:
+            box = span.get("bbox") or []
+            if len(box) < 4 or not str(span.get("text") or "").strip():
+                continue
+            edges.add(round(float(box[0]) / 4.0) * 4.0)
+    return sorted(edges)
+
+
 def _mark_indent_table_units(units: list[dict]) -> set[int]:
     """Identify table text via row geometry, side-by-side narrow blocks, and drawings.
 
@@ -405,7 +634,7 @@ def _mark_indent_table_units(units: list[dict]) -> set[int]:
             ]
             if not anchors:
                 break
-            lefts = sorted({round(float(unit["bbox"][0]) / 4.0) * 4.0 for unit in anchors})
+            lefts = _table_column_left_edges(anchors)
             band_top = min(float(unit["bbox"][1]) for unit in anchors) - 8.0
             band_bottom = max(float(unit["bbox"][3]) for unit in anchors) + 8.0
             changed = False
@@ -571,16 +800,41 @@ def _is_short_last(unit: dict, block_right: float) -> bool:
     return (block_right - unit["bbox"][2]) >= INDENT_SHORT_LINE_RIGHT_GAP_PT
 
 
+_STRUCTURAL_HEADING_ROLE_RE = re.compile(r"^heading\d+$", re.I)
+
+
 def _is_heading_unit(unit: dict) -> bool:
+    """True for structural headings that must break body paragraphs.
+
+    WHY: weak roles like ``heading_other`` / ``heading_uncertain`` are often
+    Title-Case soft wraps mid-sentence. Treating them as heading breaks dropped
+    the wrap and started a new flush paragraph (0\" indent FP + mid-word highlight).
+
+    With geometry hardening: short Title Case lines that are inset on both left
+    and right are display titles (not body), even without a heading role.
+    """
     role = str(unit.get("role") or "")
-    if role.startswith(HEADING_ROLE_PREFIX):
+    if _STRUCTURAL_HEADING_ROLE_RE.match(role):
         return True
+    # Weak heading labels are not paragraph boundaries for indent.
+    if role.startswith(HEADING_ROLE_PREFIX):
+        return False
     text = _text(unit)
     if not text or len(text) > 80:
         return False
     if unit.get("dominant_size") and float(unit["dominant_size"]) >= 13:
         return True
-    return bool(text.isupper() and len(text.split()) <= 10)
+    if text.isupper() and len(text.split()) <= 10:
+        return True
+    if geometry_hardening_enabled() and _has_box(unit) and _title_case_display_line(text):
+        signals = _first_line_align_signals(unit)
+        # Display title: shared classifier says center, or both gaps exceed this line's tol.
+        if signals["align"] == "center":
+            return True
+        tol = float(signals["tol"])
+        if float(signals["left_gap"]) > tol and float(signals["right_gap"]) > tol:
+            return True
+    return False
 
 
 def _is_list_line(unit: dict) -> bool:
@@ -707,6 +961,17 @@ def indent_prose_paragraphs(units: list[dict]) -> list[dict]:
                 if _looks_like_mid_sentence_continuation(unit, previous):
                     current.append(unit)
                     continue
+                # Keep Label: value field rows in one block (CV/form) so majority
+                # skip can see them; each short field must not mint a new paragraph.
+                if geometry_hardening_enabled():
+                    prev_label = bool(LABEL_VALUE_RE.match(_text(previous)))
+                    cur_label = bool(LABEL_VALUE_RE.match(_text(unit)))
+                    block_has_label = any(LABEL_VALUE_RE.match(_text(line)) for line in current)
+                    cur_short = _line_is_short_for_column(unit)
+                    if (prev_label or block_has_label) and (cur_label or cur_short):
+                        # Stop at a full-width body line; keep short stubs with fields.
+                        current.append(unit)
+                        continue
                 close()
                 current = [unit]
                 continue
@@ -864,7 +1129,9 @@ def _reference_section_line_ids(units: list[dict]) -> set[int]:
 def _non_body_role(unit: dict) -> str | None:
     """Return a skip reason when the unit role is not a body paragraph target."""
     role = str(unit.get("role") or "body").strip().lower()
-    if role.startswith(HEADING_ROLE_PREFIX):
+    # Only numbered heading1..N skip indent. Weak heading_other wraps must stay
+    # inside the body paragraph so eligibility is not wiped for the whole block.
+    if _STRUCTURAL_HEADING_ROLE_RE.match(role):
         return "heading"
     if role in NON_BODY_INDENT_ROLES:
         return role
@@ -930,6 +1197,15 @@ def eligibility(
         if nested_meta:
             return False, nested_meta
 
+    # Unmarked cover/title page (no body structure) — never first-line indent targets.
+    # WHY: without pagination.title_page, roles stayed "body" and decorative cover
+    # lines raised false 0" indent findings on PaperPilot / school title pages.
+    if page == 0 and max((int(u.get("page_index") or 0) for u in units), default=0) >= 1:
+        from app.compliance import _is_title_or_cover_page
+
+        if _is_title_or_cover_page(units, 0):
+            return False, "title_page"
+
     if first.get("table_row") or first.get("source") == "table" or _looks_like_table_row(first):
         return False, "table"
     # Far-right column / table cell (not body text).
@@ -939,9 +1215,17 @@ def eligibility(
         return False, "far_right_column"
     if _is_heading_unit(first):
         return False, "heading"
+    # Centered / right / display-title first lines — skip or undetermined (flag on).
+    align_gate = _non_body_first_line_gate(paragraph, rule)
+    if align_gate:
+        return False, align_gate
     if CAPTION_RE.match(text):
         return False, "caption"
-    if LABEL_VALUE_RE.match(text) and len(lines) == 1:
+    # Form / CV / biodata "Label: value" lines are not body paragraphs.
+    # WHY: the old single-line-only gate missed multi-line field blocks (Name /
+    # Address / Contact merged into one flush paragraph) and raised 0" indent FPs.
+    # Structural pattern only — never sample field names or manuscript literals.
+    if _is_label_value_field_block(lines):
         return False, "label_value"
     if _is_list_paragraph(lines):
         return False, "list"
@@ -982,6 +1266,71 @@ def _bbox_matches_words(unit: dict, words: str) -> bool:
     if not needle:
         return False
     return needle in text or text.startswith(needle[: max(3, len(needle) // 2)])
+
+
+def _indent_anchor_bbox(unit: dict, opening: str) -> list[float]:
+    """First-word ink box on the first line when possible; else the line bbox.
+
+    WHY: shipping the full first-line box invited client rematches onto continuation
+    lines. The indent violation lives at the paragraph start / first word.
+    """
+    line_box = list(unit.get("bbox") or [])
+    if len(line_box) < 4:
+        return line_box
+    token = (opening or "").split()[:1]
+    if not token:
+        return list(line_box[:4])
+    word = token[0]
+    text = str(unit.get("text") or "")
+    start = text.find(word)
+    if start < 0:
+        start = text.lower().find(word.lower())
+    if start < 0:
+        return list(line_box[:4])
+    end = start + len(word)
+    cursor = 0
+    best: list[float] | None = None
+    for span in unit.get("spans") or unit.get("line_runs") or []:
+        span_text = str(span.get("text") or "")
+        span_box = span.get("bbox")
+        span_start = cursor
+        span_end = cursor + len(span_text)
+        cursor = span_end
+        if not span_box or len(span_box) < 4:
+            continue
+        if span_end <= start or span_start >= end:
+            continue
+        overlap_start = max(start, span_start)
+        overlap_end = min(end, span_end)
+        local_n = max(1, len(span_text))
+        x0, y0, x1, y1 = (float(span_box[0]), float(span_box[1]), float(span_box[2]), float(span_box[3]))
+        # Prefer the whole span when it is (almost) the first word — avoids thin
+        # proportional slices on variable-width fonts for a single token.
+        if span_start <= start and span_end >= end and abs(len(span_text.strip()) - len(word)) <= 1:
+            box = [x0, y0, x1, y1]
+        else:
+            left = x0 + (x1 - x0) * ((overlap_start - span_start) / local_n)
+            right = x0 + (x1 - x0) * ((overlap_end - span_start) / local_n)
+            box = [left, y0, right, y1]
+        if best is None:
+            best = box
+        else:
+            best = [
+                min(best[0], box[0]),
+                min(best[1], box[1]),
+                max(best[2], box[2]),
+                max(best[3], box[3]),
+            ]
+    if best is None:
+        # No spans: keep the first-line box (still paragraph-start, not a rematch).
+        return list(line_box[:4])
+    pad = max(0.75, (best[2] - best[0]) * 0.04)
+    return [
+        round(best[0] - pad, 2),
+        round(best[1], 2),
+        round(best[2] + pad, 2),
+        round(best[3], 2),
+    ]
 
 
 def _classify(measured: float, expected: float, tolerance: float) -> str:
@@ -1046,13 +1395,18 @@ def check_pdf_indentation(
         )
         if not ok:
             meta["skipped"].append({"paragraph_id": paragraph["paragraph_id"], "reason": skip_reason})
+            if skip_reason == "undetermined_align" and geometry_hardening_enabled():
+                meta["uncertain"] += 1
+                if hasattr(stats, "observe_undetermined"):
+                    stats.observe_undetermined(1)
             prev_was_list = is_list or skip_reason == "list"
             continue
         measured = measure_paragraph_indent(paragraph, indent_type)
         first = paragraph["lines"][0]
         opening = _first_words(_text(first))
         if measured is None:
-            # No following line in the same block to measure against → Uncertain.
+            # No following line → cannot measure first-line indent. Not a center/right
+            # conflict, so do not mark undetermined; keep prior pass-through behavior.
             meta["uncertain"] += 1
             stats.observe(True)
             meta.setdefault("needs_review", []).append(
@@ -1063,6 +1417,13 @@ def check_pdf_indentation(
                     "opening": opening,
                     "reason": "no_following_line",
                 }
+            )
+            prev_was_list = False
+            continue
+        # Centered-looking measurement far past the user's rule → not a first-line indent unit.
+        if _measured_beyond_rule_centered(measured["measured_in"], rule, first):
+            meta["skipped"].append(
+                {"paragraph_id": paragraph["paragraph_id"], "reason": "beyond_rule_centered"}
             )
             prev_was_list = False
             continue
@@ -1129,7 +1490,8 @@ def check_pdf_indentation(
                 "page_index": page_index,
                 "printed_page_label": printed,
                 "excerpt": opening,
-                "bbox": list(first["bbox"][:4]),
+                # First-word box when spans exist; never a continuation-line rematch target.
+                "bbox": _indent_anchor_bbox(first, opening),
                 "measured_x0": measured["measured_x0"],
                 "baseline_x0": measured["baseline_x0"],
                 "measured_indent_in": measured["measured_in"],

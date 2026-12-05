@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     ml_service_url: str = ""
     ml_service_key: str = ""
 
+    # Geometry hardening for Indentation / Alignment (center-title skip, label-block
+    # majority gate, alignment vote confidence). Set PAPERPILOT_GEOMETRY_HARDENING=0 to disable.
+    paperpilot_geometry_hardening: bool = True
+
 
 settings = Settings()
 

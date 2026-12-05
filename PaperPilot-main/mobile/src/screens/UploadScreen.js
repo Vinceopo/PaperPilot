@@ -302,6 +302,7 @@ export default function UploadScreen({ navigation }) {
       if (scanFlow.step === "results" || scanFlow.step === "documentTrace" || scanFlow.step === "summary") {
         return;
       }
+      resetUploadWizard(1);
       navigation.setParams({ chooseFormat: undefined });
       return;
     }

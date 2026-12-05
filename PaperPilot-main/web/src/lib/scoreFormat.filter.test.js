@@ -4,8 +4,22 @@ import {
   displayScoreCategory,
   filterIssuesByActiveRules,
   filterScoreBreakdownByRules,
+  formatOverallScore,
   resolveScoreCategory,
 } from "./scoreFormat.js";
+
+describe("formatOverallScore", () => {
+  it("never rounds up to 100 when issues remain", () => {
+    expect(formatOverallScore(99.6, { issueCount: 1 })).toBe("99");
+    expect(formatOverallScore(99.9, { issueCount: 3 })).toBe("99");
+    expect(formatOverallScore(100, { issueCount: 1 })).toBe("99");
+  });
+
+  it("shows 100 only when perfect and issue-free", () => {
+    expect(formatOverallScore(100, { issueCount: 0 })).toBe("100");
+    expect(formatOverallScore(99.2, { issueCount: 0 })).toBe("99");
+  });
+});
 
 describe("score breakdown rule filtering", () => {
   it("maps Spacing to Line Spacing for display", () => {

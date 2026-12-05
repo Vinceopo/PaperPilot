@@ -290,6 +290,23 @@ export function formatScore(value, digits = 1) {
 }
 
 /**
+ * Overall compliance integer for display.
+ * Never round up to 100 when findings remain or the raw mean is imperfect —
+ * floor instead so 99.6 with issues shows 99, not 100.
+ * Shows 100 only when there are zero issues and the score is truly 100.
+ */
+export function formatOverallScore(value, { issueCount = 0 } = {}) {
+  if (!hasValue(value)) return "-";
+  const n = Math.max(0, Math.min(100, Number(value)));
+  const issues = Math.max(0, Math.round(Number(issueCount) || 0));
+  if (issues > 0) {
+    return String(Math.min(99, Math.floor(n)));
+  }
+  if (n >= 100 - 1e-9) return "100";
+  return String(Math.floor(n));
+}
+
+/**
  * Round shares of one whole so the displayed values still add up to exactly 100
  * (largest-remainder method). Rounding each share on its own can show 99.9 or 100.1.
  * Inputs that are not shares of one whole are rounded individually.
@@ -349,6 +366,7 @@ function rowUnitFields(row = {}) {
     unitsChecked: row.unitsChecked ?? row.units_checked,
     unitsPassed: row.unitsPassed ?? row.units_passed,
     unitsFailed: row.unitsFailed ?? row.units_failed,
+    unitsUndetermined: row.unitsUndetermined ?? row.units_undetermined,
   };
 }
 
@@ -401,11 +419,17 @@ export function resolveCategoryUnitDisplays(rows = []) {
       : null;
     const displayIssueCount = occurrenceIssues != null ? occurrenceIssues : nonCompliant;
     const displayScore = compliancePercentFromUnits(total, nonCompliant);
+    const rawUndetermined = row.unitsUndetermined ?? row.units_undetermined;
+    const undetermined = hasValue(rawUndetermined)
+      ? Math.max(0, Math.round(Number(rawUndetermined)))
+      : 0;
+
     return {
       ...row,
       displayTotal: total,
       displayCompliant: compliant,
       displayNonCompliant: nonCompliant,
+      displayUndetermined: undetermined,
       displayIssueCount,
       displayScore: displayScore != null ? displayScore : hasValue(row.score) ? Number(row.score) : null,
     };
@@ -489,11 +513,14 @@ export function alignHeaderTilesToTracedIssues(unitTiles = {}, issueTotal = 0) {
  * `issueCount` should be traced Issue Tracing cards for that category so both
  * UIs stay in sync; the ring % still uses failed units separately.
  */
-export function formatCategoryIssuesDetail(issueCount, total) {
+export function formatCategoryIssuesDetail(issueCount, total, undetermined) {
   if (!hasValue(total)) return null;
   const issues = hasValue(issueCount) ? Math.max(0, Math.round(Number(issueCount))) : 0;
   const units = Math.max(0, Math.round(Number(total)));
-  return `${formatCount(issues)} ${plural(issues, "issue")} found on ${formatCount(units)} total ${plural(units, "unit")} checked`;
+  const base = `${formatCount(issues)} ${plural(issues, "issue")} found on ${formatCount(units)} total ${plural(units, "unit")} checked`;
+  const skipped = hasValue(undetermined) ? Math.max(0, Math.round(Number(undetermined))) : 0;
+  if (skipped <= 0) return base;
+  return `${base} · ${formatCount(skipped)} ${plural(skipped, "line")} not evaluated`;
 }
 
 export function plural(count, word, pluralWord = `${word}s`) {

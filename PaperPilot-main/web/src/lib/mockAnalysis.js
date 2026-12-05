@@ -12,6 +12,7 @@ import {
   filterScoreBreakdownByRules,
   formatCategoryIssuesDetail,
   formatCount,
+  formatOverallScore,
   formatPct,
   formatScore,
   hasValue,
@@ -360,7 +361,7 @@ export async function downloadReport(result, opts = {}) {
 
   doc.setFontSize(6.5).setFont("helvetica", "bold").setTextColor(...SLATE);
   doc.text("OVERALL COMPLIANCE SCORE", ML + 5, Y + 8);
-  const scoreStr = formatScore(scoreValue, 0);
+  const scoreStr = formatOverallScore(scoreValue, { issueCount: traced.total });
   doc.setFontSize(22).setFont("helvetica", "bold").setTextColor(...bandColor);
   doc.text(scoreStr, ML + 5, Y + 20);
   const scoreW = doc.getTextWidth(scoreStr);

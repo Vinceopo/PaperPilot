@@ -87,6 +87,7 @@ def _normalized_severity(issue: dict) -> str:
 
 
 def _category_entry(name: str, stats, occurrences: int, issue_types: list[str], total_failed: int) -> dict:
+    undetermined = int(getattr(stats, "undetermined", 0) or 0)
     if bool(getattr(stats, "unreliable", False)):
         return {
             "category": name,
@@ -95,6 +96,7 @@ def _category_entry(name: str, stats, occurrences: int, issue_types: list[str], 
             "units_checked": 0,
             "units_passed": 0,
             "units_failed": 0,
+            "units_undetermined": 0,
             "score": pct_metric(0, 0, f"{name} units that passed / {name} units checked"),
             "failed_share": pct_metric(
                 0, total_failed, f"{name} failed units / failed units in all categories"
@@ -118,6 +120,7 @@ def _category_entry(name: str, stats, occurrences: int, issue_types: list[str], 
         "units_checked": checked,
         "units_passed": passed,
         "units_failed": failed,
+        "units_undetermined": undetermined,
         "score": pct_metric(passed, checked, f"{name} units that passed / {name} units checked"),
         "failed_share": pct_metric(
             failed, total_failed, f"{name} failed units / failed units in all categories"
@@ -151,6 +154,7 @@ def build_scoring_payload(stats: dict, issues: list[dict]) -> dict:
     total_checked = sum(int(getattr(stats.get(n), "checked", 0) or 0) for n in BREAKDOWN_ORDER)
     total_failed = sum(int(getattr(stats.get(n), "failed", 0) or 0) for n in BREAKDOWN_ORDER)
     total_passed = total_checked - total_failed
+    total_undetermined = sum(int(getattr(stats.get(n), "undetermined", 0) or 0) for n in BREAKDOWN_ORDER)
 
     categories = [
         _category_entry(
@@ -209,7 +213,12 @@ def build_scoring_payload(stats: dict, issues: list[dict]) -> dict:
 
     scoring = {
         "version": SCORING_VERSION,
-        "units": {"checked": total_checked, "passed": total_passed, "failed": total_failed},
+        "units": {
+            "checked": total_checked,
+            "passed": total_passed,
+            "failed": total_failed,
+            "undetermined": total_undetermined,
+        },
         "passed_pct": pct_metric(total_passed, total_checked, "units passed / units checked"),
         "failed_pct": pct_metric(total_failed, total_checked, "units failed / units checked"),
         "overall": overall,
@@ -260,6 +269,7 @@ def build_sections(scoring: dict) -> list[dict]:
             "units_checked": item["units_checked"],
             "units_passed": item["units_passed"],
             "units_failed": item["units_failed"],
+            "units_undetermined": item.get("units_undetermined", 0),
             "issue_count": item["issue_occurrences"],
             "issues": item["issue_types"],
             "notice": item.get("notice"),

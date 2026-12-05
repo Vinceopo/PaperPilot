@@ -212,10 +212,9 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
             const step = scanFlow.step;
             if (step === "results" || step === "documentTrace" || step === "summary") {
               scanFlow.leaveResultsForWizard?.();
-              resetUploadWizard(1);
-            } else if (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlow.file))) {
-              resetUploadWizard(1);
             }
+            // Always restart at Choose Format — do not leave File Details after results.
+            resetUploadWizard(1);
             navigation.navigate("Upload", { face: "analyze", chooseFormat: true });
           });
         }}

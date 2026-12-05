@@ -15,6 +15,77 @@ from app.compliance import (
     _classify_block_alignment,
     _pdf_alignment,
 )
+from app.scoring import build_scoring_payload, validate_scoring
+
+
+def _char_width(size: float) -> float:
+    return max(4.0, 0.5 * float(size))
+
+
+def _word_width(word: str, size: float) -> float:
+    return max(_char_width(size), _char_width(size) * max(1, len(word)))
+
+
+def _constant_gap_spans(
+    text: str,
+    *,
+    x0: float,
+    y0: float,
+    size: float,
+    font: str,
+    gap: float,
+) -> list[dict]:
+    """Left-aligned style: constant inter-word gaps; line ends where words end."""
+    spans: list[dict] = []
+    x = float(x0)
+    for word in text.split():
+        width = _word_width(word, size)
+        spans.append(
+            {"text": word, "bbox": [x, y0, x + width, y0 + size + 2.0], "size": size, "font": font}
+        )
+        x += width + gap
+    return spans
+
+
+def _stretched_gap_spans(
+    text: str,
+    *,
+    x0: float,
+    x1: float,
+    y0: float,
+    size: float,
+    font: str,
+) -> list[dict]:
+    """Justified style: words packed into [x0, x1] with uneven inter-word gaps."""
+    words = text.split()
+    if not words:
+        return []
+    widths = [_word_width(word, size) for word in words]
+    free = max(0.0, float(x1) - float(x0) - sum(widths))
+    n_gaps = max(0, len(words) - 1)
+    if n_gaps == 0:
+        return [
+            {
+                "text": words[0],
+                "bbox": [x0, y0, x0 + widths[0], y0 + size + 2.0],
+                "size": size,
+                "font": font,
+            }
+        ]
+    # Uneven weights so gap range exceeds a natural space width.
+    weights = [1.0 + (index % 3) * 0.85 for index in range(n_gaps)]
+    weight_sum = sum(weights)
+    gaps = [free * weight / weight_sum for weight in weights]
+    spans: list[dict] = []
+    x = float(x0)
+    for index, word in enumerate(words):
+        width = widths[index]
+        spans.append(
+            {"text": word, "bbox": [x, y0, x + width, y0 + size + 2.0], "size": size, "font": font}
+        )
+        if index < n_gaps:
+            x += width + gaps[index]
+    return spans
 
 
 def _pdf_body_line(
@@ -31,11 +102,37 @@ def _pdf_body_line(
     size: float = 12.0,
     font: str = "TimesNewRomanPSMT",
     spans: list[dict] | None = None,
+    spacing: str | None = None,
+    gap: float | None = None,
 ):
+    """Build a synthetic body line.
+
+    ``spacing``:
+      - ``"left"``: constant word gaps; ``x1`` defaults to the natural ragged end
+      - ``"justify"``: stretched gaps filling ``[x0, x1]`` (``x1`` required/defaulted to column)
+      - ``None``: legacy single-span box (caller may pass ``spans``)
+    """
+    natural_gap = float(gap) if gap is not None else max(2.0, 0.25 * float(size))
+    if spacing == "left" and spans is None:
+        spans = _constant_gap_spans(
+            text, x0=x0, y0=y0, size=size, font=font, gap=natural_gap
+        )
+        if spans and x1 is None:
+            x1 = float(spans[-1]["bbox"][2])
+    elif spacing == "justify" and spans is None:
+        right = x1 if x1 is not None else float(column[1])
+        spans = _stretched_gap_spans(
+            text, x0=x0, x1=right, y0=y0, size=size, font=font
+        )
+        x1 = right
     right = x1 if x1 is not None else min(column[1] - 8.0, x0 + max(80.0, 6.2 * len(text)))
     bbox = [x0, y0, right, y0 + size + 2.0]
     if spans is None:
         spans = [{"text": text, "bbox": list(bbox), "size": size, "font": font}]
+    elif spans and x1 is None:
+        # Keep bbox right edge consistent with the last span when caller omitted x1.
+        right = float(spans[-1]["bbox"][2])
+        bbox = [x0, y0, right, y0 + size + 2.0]
     return {
         "text": text,
         "role": "body",
@@ -66,31 +163,31 @@ class PdfAlignmentClassificationTests(unittest.TestCase):
         column = (72.0, 540.0)
         lines = [
             _pdf_body_line(
-                "Students examine how formatting rules affect manuscript quality over time.",
+                "Students examine how formatting rules affect manuscript quality over time and across cohorts.",
                 line=0,
                 para=0,
                 x0=72.0,
-                x1=510.0,
                 y0=120.0,
                 column=column,
+                spacing="left",
             ),
             _pdf_body_line(
-                "They compare left edges and ragged right edges across several printed pages.",
+                "They compare left edges and ragged right edges.",
                 line=1,
                 para=0,
                 x0=72.0,
-                x1=470.0,
                 y0=138.0,
                 column=column,
+                spacing="left",
             ),
             _pdf_body_line(
-                "A final measured sentence stays shorter on purpose for the paragraph end.",
+                "Short measured end line.",
                 line=2,
                 para=0,
                 x0=72.0,
-                x1=390.0,
                 y0=156.0,
                 column=column,
+                spacing="left",
             ),
         ]
         self.assertEqual(_classify_block_alignment(lines[:-1]), "left")
@@ -106,10 +203,9 @@ class PdfAlignmentClassificationTests(unittest.TestCase):
         bad_collector = IssueCollector()
         _check_alignment(lines, {"alignment": "justify"}, bad, bad_collector)
         self.assertIn("alignment", bad_collector.items)
-        explanations = " ".join(
-            loc.get("explanation") or ""
-            for loc in bad_collector.items["alignment"]["locations"]
-        )
+        locations = bad_collector.items["alignment"]["locations"]
+        self.assertEqual(len(locations), 1)
+        explanations = " ".join(loc.get("explanation") or "" for loc in locations)
         self.assertIn("left-aligned", explanations)
         self.assertNotIn("appears justify", explanations)
 
@@ -124,6 +220,7 @@ class PdfAlignmentClassificationTests(unittest.TestCase):
                 x1=540.0,
                 y0=120.0,
                 column=column,
+                spacing="justify",
             ),
             _pdf_body_line(
                 "The next full line also meets the right margin with the same flush edge.",
@@ -133,15 +230,16 @@ class PdfAlignmentClassificationTests(unittest.TestCase):
                 x1=539.5,
                 y0=138.0,
                 column=column,
+                spacing="justify",
             ),
             _pdf_body_line(
                 "Last line is short.",
                 line=2,
                 para=0,
                 x0=72.0,
-                x1=220.0,
                 y0=156.0,
                 column=column,
+                spacing="left",
             ),
         ]
         self.assertEqual(_classify_block_alignment(lines[:-1]), "justify")
@@ -167,9 +265,783 @@ class PdfAlignmentClassificationTests(unittest.TestCase):
             self.assertFalse(stats.applicable)
             self.assertEqual(stats.checked, 0)
 
+    def test_justified_noisy_right_edge_not_classified_left(self):
+        """PDF extraction jitter on the right edge must not flip justify → left."""
+        column = (72.0, 540.0)
+        # Interior lines only (caller already drops the short last line).
+        lines = [
+            _pdf_body_line(
+                "Justified manuscripts stretch words so each full line meets the margin.",
+                line=0,
+                para=0,
+                x0=72.0,
+                x1=540.0,
+                y0=120.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "The next full line also aims for the right edge with extraction noise.",
+                line=1,
+                para=0,
+                x0=72.0,
+                x1=525.0,
+                y0=138.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "A third full line stays near the margin despite a few points of jitter.",
+                line=2,
+                para=0,
+                x0=72.0,
+                x1=533.0,
+                y0=156.0,
+                column=column,
+                spacing="justify",
+            ),
+        ]
+        self.assertEqual(_classify_block_alignment(lines), "justify")
+        self.assertNotEqual(_classify_block_alignment(lines), "left")
+
+        full_para = lines + [
+            _pdf_body_line(
+                "Short last line.",
+                line=3,
+                para=0,
+                x0=72.0,
+                y0=174.0,
+                column=column,
+                spacing="left",
+            )
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(full_para, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
+
+    def test_justified_with_first_line_indent_not_left_or_right(self):
+        """Indented first line + short last must not yield a false left/right label."""
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Indented opening line of a justified body paragraph with real prose.",
+                line=0,
+                para=0,
+                x0=96.0,
+                x1=538.0,
+                y0=120.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Second full justified line meeting the right margin approximately here.",
+                line=1,
+                para=0,
+                x0=72.0,
+                x1=535.0,
+                y0=138.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Third justified full line also near the right edge with slight jitter.",
+                line=2,
+                para=0,
+                x0=72.0,
+                x1=528.0,
+                y0=156.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Short end.",
+                line=3,
+                para=0,
+                x0=72.0,
+                y0=174.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        # Qualifying interior (indent + two body lines): must classify justify, not right/left.
+        self.assertEqual(_classify_block_alignment(lines[:-1]), "justify")
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
+
+    def test_short_paragraph_undetermined_when_rule_is_justify(self):
+        """1–2 evidence lines after dropping last/indent must not flag a mismatch."""
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Only two visual lines make confidence too thin for alignment.",
+                line=0,
+                para=0,
+                x0=72.0,
+                x1=500.0,
+                y0=120.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "Short end.",
+                line=1,
+                para=0,
+                x0=72.0,
+                x1=180.0,
+                y0=138.0,
+                column=column,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+
+    def test_right_and_center_blocks_still_classify(self):
+        column = (72.0, 540.0)
+        packer = RightCenterSyntheticGeometryTests
+        right_lines = [
+            packer._pack_right(
+                "Right aligned body line one with enough words for evidence here.",
+                column=column,
+                y0=120.0,
+                line=0,
+            ),
+            packer._pack_right(
+                "Right short.",
+                column=column,
+                y0=138.0,
+                line=1,
+            ),
+            packer._pack_right(
+                "Right aligned body line three also flush on the column right edge.",
+                column=column,
+                y0=156.0,
+                line=2,
+            ),
+        ]
+        self.assertEqual(_classify_block_alignment(right_lines), "right")
+
+        center_lines = [
+            packer._pack_center(
+                "Centered title-like body line with symmetric gaps around ink.",
+                column=column,
+                y0=120.0,
+                line=0,
+            ),
+            packer._pack_center(
+                "Centered short.",
+                column=column,
+                y0=138.0,
+                line=1,
+            ),
+            packer._pack_center(
+                "Third centered measured line still inset from both column edges.",
+                column=column,
+                y0=156.0,
+                line=2,
+            ),
+        ]
+        self.assertEqual(_classify_block_alignment(center_lines), "center")
+
+    def test_table_cells_excluded_from_alignment_check(self):
+        column = (72.0, 540.0)
+        cells = [
+            _pdf_body_line(
+                "Table cell line alpha with enough words to look like body prose.",
+                line=0,
+                para=0,
+                x0=72.0,
+                x1=200.0,
+                y0=120.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "Table cell line beta continues under alpha inside the same grid.",
+                line=1,
+                para=0,
+                x0=72.0,
+                x1=210.0,
+                y0=138.0,
+                column=column,
+            ),
+        ]
+        for unit in cells:
+            unit["table_row"] = True
+            unit["source"] = "table"
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(cells, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.checked, 0)
+
+    def test_thin_two_line_paragraph_is_undetermined_not_scored(self):
+        """Thin evidence must not invent left/justify and must count as not evaluated."""
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Only two visual lines make confidence too thin for alignment.",
+                line=0,
+                para=0,
+                x0=72.0,
+                x1=500.0,
+                y0=120.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "Short end.",
+                line=1,
+                para=0,
+                x0=72.0,
+                x1=180.0,
+                y0=138.0,
+                column=column,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
+        self.assertEqual(stats.checked, 0)
+        self.assertGreaterEqual(getattr(stats, "undetermined", 0), 1)
+
+    def test_label_block_excluded_from_alignment_evidence(self):
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line("Name: Example Person Name Here", line=0, x0=72.0, x1=320.0, y0=120.0, column=column),
+            _pdf_body_line("Address: Example street city region", line=1, x0=72.0, x1=340.0, y0=138.0, column=column),
+            _pdf_body_line("Contact: 0000-000-0000", line=2, x0=72.0, x1=280.0, y0=156.0, column=column),
+            _pdf_body_line("Email: person.example@email.test", line=3, x0=72.0, x1=330.0, y0=174.0, column=column),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.checked, 0)
+
+    def test_left_ragged_body_classified_left(self):
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Students examine how formatting rules affect manuscript quality over time and across cohorts.",
+                line=0,
+                x0=72.0,
+                y0=120.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "They compare left edges and ragged right edges.",
+                line=1,
+                x0=72.0,
+                y0=138.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "A measured sentence stays shorter on purpose.",
+                line=2,
+                x0=72.0,
+                y0=156.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Short end.",
+                line=3,
+                x0=72.0,
+                y0=174.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        self.assertEqual(_classify_block_alignment(lines[:-1]), "left")
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "left"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertGreaterEqual(stats.checked, 1)
+        self.assertEqual(stats.failed, 0)
+
+
+class LeftVsJustifySyntheticGeometryTests(unittest.TestCase):
+    """Varied synthetic geometries only — no manuscript-tuned thresholds."""
+
+    def _left_para(self, column, size, *, near_margin=False, hyphenate=False, page_width=612.0):
+        # Longer lines naturally end nearer the margin under constant word gaps.
+        if near_margin:
+            texts = [
+                "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi.",
+                "Rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon.",
+                "A shorter measured line ends earlier so the right edge remains ragged.",
+                "Short end.",
+            ]
+        else:
+            texts = [
+                "Students examine how formatting rules affect manuscript quality over time and across cohorts.",
+                "They compare left edges and ragged right edges.",
+                "A measured sentence ends earlier on purpose.",
+                "Short end.",
+            ]
+        if hyphenate:
+            texts[1] = texts[1].rstrip(".") + "-"
+        lines = []
+        for index, text in enumerate(texts):
+            lines.append(
+                _pdf_body_line(
+                    text,
+                    line=index,
+                    para=0,
+                    x0=column[0],
+                    y0=120.0 + 18.0 * index,
+                    column=column,
+                    page_width=page_width,
+                    size=size,
+                    spacing="left",
+                )
+            )
+        return lines
+
+    def _just_para(self, column, size, *, hyphenate=False, jitter=0.0, page_width=612.0):
+        texts = [
+            "Justified manuscripts stretch the final word of each full printed line out now.",
+            "The next full line also meets the right margin with the same flush edge value.",
+            "A third justified full line remains near the right margin for block evidence.",
+            "Short end.",
+        ]
+        if hyphenate:
+            texts[1] = "The next full line also meets the right margin with the same flush ed-"
+        lines = []
+        for index, text in enumerate(texts):
+            if index == 3:
+                lines.append(
+                    _pdf_body_line(
+                        text,
+                        line=index,
+                        para=0,
+                        x0=column[0],
+                        y0=120.0 + 18.0 * index,
+                        column=column,
+                        page_width=page_width,
+                        size=size,
+                        spacing="left",
+                    )
+                )
+                continue
+            x1 = column[1] - (jitter if index == 1 else (jitter * 0.4 if index == 2 else 0.0))
+            lines.append(
+                _pdf_body_line(
+                    text,
+                    line=index,
+                    para=0,
+                    x0=column[0],
+                    x1=x1,
+                    y0=120.0 + 18.0 * index,
+                    column=column,
+                    page_width=page_width,
+                    size=size,
+                    spacing="justify",
+                )
+            )
+        return lines
+
+    def test_ragged_right_near_margin_never_justified(self):
+        geometries = [
+            {"col": (72.0, 540.0), "size": 12.0, "page_w": 612.0},
+            {"col": (48.0, 420.0), "size": 10.0, "page_w": 595.0},
+            {"col": (90.0, 500.0), "size": 11.0, "page_w": 612.0},
+        ]
+        for geo in geometries:
+            for near_margin, hyphenate in ((False, False), (True, False), (True, True)):
+                lines = self._left_para(
+                    geo["col"],
+                    geo["size"],
+                    near_margin=near_margin,
+                    hyphenate=hyphenate,
+                    page_width=geo["page_w"],
+                )
+                actual = _classify_block_alignment(lines[:-1])
+                self.assertIn(
+                    actual,
+                    {"left", None},
+                    msg=f"geo={geo} near={near_margin} hyph={hyphenate} got {actual}",
+                )
+                stats = CategoryStats()
+                collector = IssueCollector()
+                _check_alignment(lines, {"alignment": "left"}, stats, collector)
+                self.assertEqual(collector.result(), [], msg=geo)
+                if actual == "left":
+                    self.assertEqual(stats.failed, 0)
+                    self.assertGreaterEqual(stats.checked, 1)
+                else:
+                    self.assertEqual(stats.checked, 0)
+                    self.assertGreaterEqual(stats.undetermined, 1)
+
+    def test_true_justified_including_hyphen_and_short_last(self):
+        geometries = [
+            {"col": (72.0, 540.0), "size": 12.0, "page_w": 612.0, "jitter": 0.0},
+            {"col": (48.0, 420.0), "size": 10.0, "page_w": 595.0, "jitter": 8.0},
+        ]
+        for geo in geometries:
+            for hyphenate in (False, True):
+                lines = self._just_para(
+                    geo["col"],
+                    geo["size"],
+                    hyphenate=hyphenate,
+                    jitter=geo["jitter"],
+                    page_width=geo["page_w"],
+                )
+                self.assertEqual(
+                    _classify_block_alignment(lines[:-1]),
+                    "justify",
+                    msg=f"geo={geo} hyph={hyphenate}",
+                )
+                stats = CategoryStats()
+                collector = IssueCollector()
+                _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+                self.assertEqual(collector.result(), [])
+                self.assertEqual(stats.failed, 0)
+                self.assertGreaterEqual(stats.checked, 1)
+
+    def test_same_logic_two_very_different_geometries(self):
+        left_a = self._left_para((72.0, 540.0), 12.0, near_margin=True, page_width=612.0)
+        left_b = self._left_para((36.0, 360.0), 9.0, near_margin=True, page_width=420.0)
+        for lines in (left_a, left_b):
+            actual = _classify_block_alignment(lines[:-1])
+            self.assertIn(actual, {"left", None})
+            self.assertNotEqual(actual, "justify")
+
+        just_a = self._just_para((72.0, 540.0), 12.0, jitter=12.0, page_width=612.0)
+        just_b = self._just_para((40.0, 380.0), 10.0, jitter=6.0, page_width=450.0)
+        for lines in (just_a, just_b):
+            self.assertEqual(_classify_block_alignment(lines[:-1]), "justify")
+
+    def test_one_issue_per_paragraph_and_unit_invariants(self):
+        column = (72.0, 540.0)
+        lines = self._left_para(column, 12.0)
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertIn("alignment", collector.items)
+        self.assertEqual(len(collector.items["alignment"]["locations"]), 1)
+        self.assertEqual(stats.checked, stats.failed + (stats.checked - stats.failed))
+        self.assertEqual(stats.checked, 1)
+        self.assertEqual(stats.failed, 1)
+
+        # Undetermined stays outside checked/pass/fail.
+        thin = [
+            _pdf_body_line(
+                "Only two visual lines make confidence too thin for alignment.",
+                line=0,
+                x0=72.0,
+                y0=120.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Short end.",
+                line=1,
+                x0=72.0,
+                y0=138.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        thin_stats = CategoryStats()
+        _check_alignment(thin, {"alignment": "left"}, thin_stats, IssueCollector())
+        self.assertEqual(thin_stats.checked, 0)
+        self.assertGreaterEqual(thin_stats.undetermined, 1)
+
+        payload_stats = {
+            name: CategoryStats()
+            for name in (
+                "Fonts",
+                "Margins",
+                "Indentation",
+                "Spacing",
+                "Alignment",
+                "Pagination",
+                "Captions",
+                "Citations",
+            )
+        }
+        payload_stats["Alignment"] = stats
+        payload_stats["Alignment"].observe_undetermined(thin_stats.undetermined)
+        payload = build_scoring_payload(
+            payload_stats,
+            [
+                {
+                    "issue_type": "alignment",
+                    "severity": "moderate",
+                    "category": "Alignment",
+                    "count": 1,
+                    "locations": [{"section": "Alignment"}],
+                }
+            ],
+        )
+        consistency = validate_scoring(payload["scoring"])
+        self.assertTrue(consistency["ok"], consistency["errors"])
+        units = payload["scoring"]["units"]
+        self.assertEqual(units["checked"], units["passed"] + units["failed"])
+        self.assertGreaterEqual(units["undetermined"], 1)
+
+
+class RightCenterSyntheticGeometryTests(unittest.TestCase):
+    """Right/center block classification from varied synthetic geometries only."""
+
+    @staticmethod
+    def _pack_right(text: str, *, column, y0, line, size=12.0, page_width=612.0):
+        unit = _pdf_body_line(
+            text,
+            line=line,
+            x0=column[0],
+            y0=y0,
+            column=column,
+            page_width=page_width,
+            size=size,
+            spacing="left",
+        )
+        shift = column[1] - float(unit["bbox"][2])
+        unit["bbox"][0] += shift
+        unit["bbox"][2] = column[1]
+        for span in unit["spans"]:
+            span["bbox"][0] += shift
+            span["bbox"][2] += shift
+        unit["alignment"] = _pdf_alignment(unit["bbox"], column, font_size=size)
+        return unit
+
+    @staticmethod
+    def _pack_center(text: str, *, column, y0, line, size=12.0, page_width=612.0):
+        unit = _pdf_body_line(
+            text,
+            line=line,
+            x0=column[0],
+            y0=y0,
+            column=column,
+            page_width=page_width,
+            size=size,
+            spacing="left",
+        )
+        width = float(unit["bbox"][2]) - float(unit["bbox"][0])
+        col_mid = 0.5 * (column[0] + column[1])
+        new_x0 = col_mid - width / 2.0
+        shift = new_x0 - float(unit["bbox"][0])
+        unit["bbox"][0] = new_x0
+        unit["bbox"][2] = new_x0 + width
+        for span in unit["spans"]:
+            span["bbox"][0] += shift
+            span["bbox"][2] += shift
+        unit["alignment"] = _pdf_alignment(unit["bbox"], column, font_size=size)
+        return unit
+
+    def test_right_and_center_varied_geometries(self):
+        geometries = [
+            {"col": (72.0, 540.0), "size": 12.0, "page_w": 612.0},
+            {"col": (48.0, 420.0), "size": 10.0, "page_w": 595.0},
+            {"col": (90.0, 500.0), "size": 11.0, "page_w": 612.0},
+        ]
+        for geo in geometries:
+            col = geo["col"]
+            size = geo["size"]
+            # Multi-line right with a short middle line.
+            right_lines = [
+                self._pack_right(
+                    "Right aligned body line one with enough words for evidence here.",
+                    column=col,
+                    y0=120.0,
+                    line=0,
+                    size=size,
+                    page_width=geo["page_w"],
+                ),
+                self._pack_right(
+                    "Right short line.",
+                    column=col,
+                    y0=138.0,
+                    line=1,
+                    size=size,
+                    page_width=geo["page_w"],
+                ),
+                self._pack_right(
+                    "Right aligned body line three also flush on the column right edge.",
+                    column=col,
+                    y0=156.0,
+                    line=2,
+                    size=size,
+                    page_width=geo["page_w"],
+                ),
+                self._pack_right(
+                    "End.",
+                    column=col,
+                    y0=174.0,
+                    line=3,
+                    size=size,
+                    page_width=geo["page_w"],
+                ),
+            ]
+            self.assertEqual(
+                _classify_block_alignment(right_lines[:-1]),
+                "right",
+                msg=geo,
+            )
+            stats = CategoryStats()
+            collector = IssueCollector()
+            _check_alignment(right_lines, {"alignment": "right"}, stats, collector)
+            self.assertEqual(collector.result(), [], msg=geo)
+            self.assertEqual(stats.failed, 0, msg=geo)
+            self.assertGreaterEqual(stats.checked, 1, msg=geo)
+
+            # Multi-line center with a short middle line.
+            center_lines = [
+                self._pack_center(
+                    "Centered body line one with enough words for evidence on this page.",
+                    column=col,
+                    y0=120.0,
+                    line=0,
+                    size=size,
+                    page_width=geo["page_w"],
+                ),
+                self._pack_center(
+                    "Centered short.",
+                    column=col,
+                    y0=138.0,
+                    line=1,
+                    size=size,
+                    page_width=geo["page_w"],
+                ),
+                self._pack_center(
+                    "Centered body line three still balanced inside the column edges.",
+                    column=col,
+                    y0=156.0,
+                    line=2,
+                    size=size,
+                    page_width=geo["page_w"],
+                ),
+                self._pack_center(
+                    "End.",
+                    column=col,
+                    y0=174.0,
+                    line=3,
+                    size=size,
+                    page_width=geo["page_w"],
+                ),
+            ]
+            self.assertEqual(
+                _classify_block_alignment(center_lines[:-1]),
+                "center",
+                msg=geo,
+            )
+            stats_c = CategoryStats()
+            collector_c = IssueCollector()
+            _check_alignment(center_lines, {"alignment": "center"}, stats_c, collector_c)
+            self.assertEqual(collector_c.result(), [], msg=geo)
+            self.assertEqual(stats_c.failed, 0, msg=geo)
+
+    def test_left_and_justify_never_read_as_right_or_center(self):
+        helper = LeftVsJustifySyntheticGeometryTests()
+        for col, size in (((72.0, 540.0), 12.0), ((40.0, 380.0), 10.0)):
+            left = helper._left_para(col, size, near_margin=True)
+            actual_left = _classify_block_alignment(left[:-1])
+            self.assertIn(actual_left, {"left", None})
+            self.assertNotIn(actual_left, {"right", "center", "justify"})
+
+            just = helper._just_para(col, size, jitter=8.0)
+            self.assertEqual(_classify_block_alignment(just[:-1]), "justify")
+            self.assertNotEqual(_classify_block_alignment(just[:-1]), "right")
+            self.assertNotEqual(_classify_block_alignment(just[:-1]), "center")
+
+    def test_right_and_center_never_read_as_left_or_justify(self):
+        col = (72.0, 540.0)
+        right = [
+            self._pack_right("Right line alpha with enough words for block evidence.", column=col, y0=120, line=0),
+            self._pack_right("Right line beta shorter.", column=col, y0=138, line=1),
+            self._pack_right("Right line gamma also flush against the column right.", column=col, y0=156, line=2),
+        ]
+        self.assertEqual(_classify_block_alignment(right), "right")
+        self.assertNotIn(_classify_block_alignment(right), {"left", "justify", "center"})
+
+        center = [
+            self._pack_center("Center line alpha with enough words for block evidence.", column=col, y0=120, line=0),
+            self._pack_center("Center line beta short.", column=col, y0=138, line=1),
+            self._pack_center("Center line gamma stays balanced in the column.", column=col, y0=156, line=2),
+        ]
+        self.assertEqual(_classify_block_alignment(center), "center")
+        self.assertNotIn(_classify_block_alignment(center), {"left", "justify", "right"})
+
+    def test_thin_right_or_center_is_undetermined_not_guessed(self):
+        col = (72.0, 540.0)
+        thin_right = [
+            self._pack_right(
+                "Only two visual lines make confidence too thin for alignment.",
+                column=col,
+                y0=120,
+                line=0,
+            ),
+            self._pack_right("Short end.", column=col, y0=138, line=1),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(thin_right, {"alignment": "right"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.checked, 0)
+        self.assertGreaterEqual(stats.undetermined, 1)
+
+        thin_center = [
+            self._pack_center(
+                "Only two visual lines make confidence too thin for alignment.",
+                column=col,
+                y0=120,
+                line=0,
+            ),
+            self._pack_center("Short end.", column=col, y0=138, line=1),
+        ]
+        stats_c = CategoryStats()
+        _check_alignment(thin_center, {"alignment": "center"}, stats_c, IssueCollector())
+        self.assertEqual(stats_c.checked, 0)
+        self.assertGreaterEqual(stats_c.undetermined, 1)
+
+    def test_unset_ignore_alignment_silent_for_right_center_blocks(self):
+        col = (72.0, 540.0)
+        lines = [
+            self._pack_right("Right line one with enough words for a silent ignore check.", column=col, y0=120, line=0),
+            self._pack_right("Right line two continues flush on the column right edge.", column=col, y0=138, line=1),
+            self._pack_right("End.", column=col, y0=156, line=2),
+        ]
+        for raw in (None, "", "IGNORE", "ignore"):
+            stats = CategoryStats()
+            collector = IssueCollector()
+            rules = {} if raw is None else {"alignment": raw}
+            _check_alignment(lines, rules, stats, collector)
+            self.assertEqual(collector.result(), [])
+            self.assertFalse(stats.applicable)
+            self.assertEqual(stats.checked, 0)
+
+    def test_unit_invariants_with_right_mismatch(self):
+        col = (72.0, 540.0)
+        lines = [
+            self._pack_right("Right line one with enough words for a mismatch invariant.", column=col, y0=120, line=0),
+            self._pack_right("Right line two shorter.", column=col, y0=138, line=1),
+            self._pack_right("Right line three flush on the column right edge here.", column=col, y0=156, line=2),
+            self._pack_right("End.", column=col, y0=174, line=3),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "left"}, stats, collector)
+        self.assertIn("alignment", collector.items)
+        self.assertEqual(len(collector.items["alignment"]["locations"]), 1)
+        self.assertEqual(stats.checked, 1)
+        self.assertEqual(stats.failed, 1)
+        self.assertEqual(stats.checked, stats.failed + (stats.checked - stats.failed))
+
 
 class SingleCharacterFontTests(unittest.TestCase):
     def test_single_character_wrong_size_is_flagged(self):
+
         line = _pdf_body_line(
             "A sample sentence surrounds the lone letter marker X inside body text.",
             spans=[

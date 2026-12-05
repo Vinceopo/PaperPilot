@@ -14,6 +14,7 @@ import {
   formatCount,
   compliancePercentFromUnits,
   formatPct,
+  formatOverallScore,
   formatScore,
   hasValue,
   alignHeaderTilesToTracedIssues,
@@ -94,6 +95,7 @@ function CategoryScoreCard({
   status,
   displayTotal,
   displayNonCompliant,
+  displayUndetermined,
   issuesFound,
   displayScore,
   notice,
@@ -127,7 +129,7 @@ function CategoryScoreCard({
     ? String(notice || CATEGORY_STATUS_LABEL.could_not_check_reliably)
     : zeroUnits
       ? CATEGORY_STATUS_LABEL[status] || "Not applicable"
-      : formatCategoryIssuesDetail(findingCount, displayTotal)
+      : formatCategoryIssuesDetail(findingCount, displayTotal, displayUndetermined)
         || (evaluated ? null : CATEGORY_STATUS_LABEL[status] || "Not evaluated")
         || (evaluated ? "0 issues found on 0 total units checked" : "Not evaluated");
 
@@ -343,7 +345,7 @@ export default function ScanResultsScreen({
             </p>
             <div className="mt-2 flex flex-wrap items-end gap-1">
               <span className={`text-5xl font-extrabold tabular-nums leading-none ${band.scoreColor}`}>
-                {evaluated ? formatScore(overallFromCards, 0) : "-"}
+                {evaluated ? formatOverallScore(overallFromCards, { issueCount: traced.total }) : "-"}
               </span>
               {evaluated ? (
                 <span className={`pb-1 text-2xl font-extrabold tabular-nums ${band.scoreColor}`}>%</span>
@@ -427,6 +429,7 @@ export default function ScanResultsScreen({
               status={item.status}
               displayTotal={item.displayTotal}
               displayNonCompliant={item.displayNonCompliant}
+              displayUndetermined={item.displayUndetermined}
               issuesFound={item.issuesFound}
               displayScore={item.displayScore}
               notice={item.notice}

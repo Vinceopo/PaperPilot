@@ -17,6 +17,7 @@ import {
   formatCategoryIssuesDetail,
   formatCount,
   formatPct,
+  formatOverallScore,
   formatScore,
   hasValue,
   plural,
@@ -51,6 +52,7 @@ function CategoryScoreCard({
   status,
   displayTotal,
   displayNonCompliant,
+  displayUndetermined,
   displayIssueCount,
   displayScore,
 }) {
@@ -72,7 +74,7 @@ function CategoryScoreCard({
   const offset = circumference - (safe / 100) * circumference;
   const stroke = ringStroke(evaluated ? safe : null);
   const findingCount = hasValue(displayIssueCount) ? displayIssueCount : displayNonCompliant;
-  const detail = formatCategoryIssuesDetail(findingCount, displayTotal)
+  const detail = formatCategoryIssuesDetail(findingCount, displayTotal, displayUndetermined)
     || (evaluated ? null : CATEGORY_STATUS_LABEL[status] || "Not evaluated")
     || (evaluated ? "0 issues found on 0 total units checked" : "Not evaluated");
 
@@ -391,7 +393,7 @@ function ScanResultBody({ navigation }) {
         <Text style={styles.cardKicker}>Overall compliance score</Text>
         <View style={styles.overallScoreLine}>
           <Text style={[styles.overallScoreValue, { color: overallBand.text }]}>
-            {formatScore(overallFromCards, 0)}
+            {formatOverallScore(overallFromCards, { issueCount: tracedIssueTotal })}
           </Text>
           {hasValue(overallFromCards) ? (
             <Text style={[styles.overallScorePct, { color: overallBand.text }]}>%</Text>
@@ -437,6 +439,7 @@ function ScanResultBody({ navigation }) {
               status={item.status}
               displayTotal={item.displayTotal}
               displayNonCompliant={item.displayNonCompliant}
+              displayUndetermined={item.displayUndetermined}
               displayIssueCount={item.displayIssueCount}
               displayScore={item.displayScore}
             />

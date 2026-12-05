@@ -4,6 +4,7 @@ import {
   compliancePercentFromUnits,
   formatCount,
   formatPct as pctLabel,
+  formatOverallScore,
   formatScore,
   hasValue,
   plural,
@@ -83,7 +84,9 @@ export default function ScanSummaryModal({
               <View style={[styles.scoreBox, styles.scoreOverall]}>
                 <Text style={[styles.scoreLabel, { color: colors.muted }]}>Overall</Text>
                 <Text style={[styles.scoreValue, { color: "#172033" }]}>
-                  {hasValue(overall) ? `${formatScore(overall, 0)}%` : "-"}
+                  {hasValue(overall)
+                    ? `${formatOverallScore(overall, { issueCount })}%`
+                    : "-"}
                 </Text>
               </View>
               <View style={[styles.scoreBox, styles.scoreRight]}>

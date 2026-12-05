@@ -916,13 +916,15 @@ export default function App() {
         });
         return;
       }
-      // `#/analyze` must open the Choose Format wizard (not sticky Compliance Result).
+      // `#/analyze` must open the Choose Format wizard from step 1 (not sticky
+      // Compliance Result or leftover File Details after a prior scan).
       if (page === "analyze") {
         const step = scanFlowRef.current?.step;
         if (step === "results" || step === "tracing" || step === "summary") {
           scanFlowRef.current?.leaveResultsForWizard?.();
         }
         setActivePage("analyze");
+        resetUploadWizard(1);
         return;
       }
       // Leaving results for manuscripts / upload / account hides Compliance Result.
@@ -1833,7 +1835,8 @@ export default function App() {
   }
 
   function openChooseFormatAnalyze() {
-    // Sidebar is source of truth: always open the Choose Format wizard.
+    // Sidebar is source of truth: always open the Choose Format wizard from step 1.
+    // After a completed analysis, step 3 (File Details) must not stick — start over.
     requestLeaveWhileAnalyzing(() => {
       const step = scanFlowRef.current?.step;
       const leavingResults = step === "results" || step === "tracing" || step === "summary";
@@ -1842,12 +1845,7 @@ export default function App() {
       }
       setActivePage("analyze");
       setDashboardHash(hashForPage("analyze"));
-      if (
-        leavingResults ||
-        (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlowRef.current?.file)))
-      ) {
-        resetUploadWizard(1);
-      }
+      resetUploadWizard(1);
     });
   }
 

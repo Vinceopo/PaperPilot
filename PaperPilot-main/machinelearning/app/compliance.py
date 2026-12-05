@@ -258,11 +258,17 @@ def _iter_font_words(unit: dict) -> list[tuple[str, list[dict], int, int]]:
 
 
 def _estimate_word_bbox(unit: dict, start: int, end: int) -> list[float] | None:
-    """Ink box for characters [start:end) — span box when tight, else proportional line slice."""
+    """Ink box for characters [start:end) — union of real span boxes for the whole word.
+
+    WHY: proportional character slicing on variable-width fonts painted only part of
+    the token. Prefer the full span when it is (essentially) the word; otherwise
+    union every overlapping span box, and only then fall back to a line slice.
+    """
     text = str(unit.get("text") or "")
     if not text or end <= start or start < 0 or end > len(text):
         return None
     word = text[start:end]
+    word_core = word.strip().strip(".,;:!?\"'()[]")
     line_bbox = unit.get("bbox")
     best: list[float] | None = None
     cursor = 0
@@ -276,14 +282,22 @@ def _estimate_word_bbox(unit: dict, start: int, end: int) -> list[float] | None:
             continue
         if span_end <= start or span_start >= end:
             continue
-        # Whole word lives in this span — use a proportional slice inside the span box.
-        overlap_start = max(start, span_start)
-        overlap_end = min(end, span_end)
-        local_n = max(1, len(span_text))
         x0, y0, x1, y1 = (float(span_box[0]), float(span_box[1]), float(span_box[2]), float(span_box[3]))
-        left = x0 + (x1 - x0) * ((overlap_start - span_start) / local_n)
-        right = x0 + (x1 - x0) * ((overlap_end - span_start) / local_n)
-        box = [left, y0, right, y1]
+        span_core = span_text.strip().strip(".,;:!?\"'()[]")
+        # Dedicated (or padded) span for this token → use the real ink box, not a slice.
+        if span_core and word_core and span_core == word_core:
+            box = [x0, y0, x1, y1]
+        elif span_start >= start and span_end <= end:
+            # Span is entirely inside the word (e.g. per-glyph runs) → keep full span.
+            box = [x0, y0, x1, y1]
+        else:
+            # Word is a substring of a longer run — proportional is the only option.
+            overlap_start = max(start, span_start)
+            overlap_end = min(end, span_end)
+            local_n = max(1, len(span_text))
+            left = x0 + (x1 - x0) * ((overlap_start - span_start) / local_n)
+            right = x0 + (x1 - x0) * ((overlap_end - span_start) / local_n)
+            box = [left, y0, right, y1]
         if best is None:
             best = box
         else:
@@ -304,7 +318,7 @@ def _estimate_word_bbox(unit: dict, start: int, end: int) -> list[float] | None:
         ]
     if not best:
         return None
-    pad = max(0.75, (best[2] - best[0]) * 0.04)
+    pad = max(1.0, (best[2] - best[0]) * 0.06)
     return [
         round(best[0] - pad, 2),
         round(best[1], 2),
@@ -412,6 +426,8 @@ class CategoryStats:
     def __init__(self) -> None:
         self.checked = 0
         self.failed = 0
+        # Weak-evidence lines: neither compliant nor non-compliant (not in totals).
+        self.undetermined = 0
         # False until a check finds a rule for this category in the mechanics file.
         # Blank / IGNORE / missing rules leave applicable False / checked 0 (not scored).
         self.applicable = False
@@ -423,6 +439,10 @@ class CategoryStats:
         self.checked += 1
         if not ok:
             self.failed += 1
+
+    def observe_undetermined(self, count: int = 1) -> None:
+        """Record lines that were candidates but not evaluated (weak evidence)."""
+        self.undetermined += max(0, int(count))
 
 
 def _pass_all(stats: CategoryStats, count: int) -> None:
@@ -1173,13 +1193,6 @@ def _alignment_geom_tol(font_size: float | None, column_span: float) -> float:
     return max(0.35 * size, 0.015 * span)
 
 
-def _alignment_geom_tol(font_size: float | None, column_span: float) -> float:
-    """Document-relative edge tolerance (points) from font size and column width."""
-    size = float(font_size) if font_size and font_size > 0 else 11.0
-    span = max(1.0, float(column_span))
-    return max(0.35 * size, 0.015 * span)
-
-
 def _pdf_alignment(
     bbox,
     column: tuple[float, float] | None,
@@ -1236,6 +1249,87 @@ def _gap_variance(values: list[float]) -> float | None:
     return sum((value - mean) ** 2 for value in values) / len(values)
 
 
+def _median_float(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return float(ordered[len(ordered) // 2])
+
+
+def _block_word_space_widths(units: list[dict]) -> tuple[float | None, float | None]:
+    """Median word width and inter-word space from this block's own span boxes.
+
+    Word widths come only from single-token spans (multi-word span boxes bake in
+    spaces and inflate the median). Gaps are taken between consecutive spans on
+    the same line. Returns (None, None) when the block has no measurable geometry.
+    """
+    word_widths: list[float] = []
+    spaces: list[float] = []
+    for unit in units:
+        spans = [
+            span
+            for span in unit.get("spans") or []
+            if str(span.get("text") or "").strip() and len(span.get("bbox") or []) >= 4
+        ]
+        if not spans:
+            continue
+        spans = sorted(spans, key=lambda item: float(item["bbox"][0]))
+        for span in spans:
+            text = str(span.get("text") or "").strip()
+            tokens = text.split()
+            # Multi-token span boxes include inter-word space — not a word width.
+            if len(tokens) != 1:
+                continue
+            width = float(span["bbox"][2]) - float(span["bbox"][0])
+            if width > 0:
+                word_widths.append(width)
+        for prev, nxt in zip(spans, spans[1:]):
+            gap = float(nxt["bbox"][0]) - float(prev["bbox"][2])
+            if gap > 0:
+                spaces.append(gap)
+    return _median_float(word_widths), _median_float(spaces)
+
+
+def _block_word_gaps_stretched(units: list[dict]) -> bool | None:
+    """Return True when inter-word gaps show line stretching; False when constant; None if unmeasurable.
+
+    Natural space is the median of each line's *minimum* gap (unstretched floor from
+    this block). Stretch evidence:
+    - Within a line: gap range exceeds that natural space, or
+    - Across lines: mean gaps differ by more than that natural space.
+    Constant spacing (left-aligned) yields False. Missing gap geometry yields None.
+    """
+    line_means: list[float] = []
+    line_mins: list[float] = []
+    line_ranges: list[float] = []
+    for unit in units:
+        gaps = _span_inter_word_gaps(unit)
+        if not gaps:
+            continue
+        line_means.append(sum(gaps) / len(gaps))
+        line_mins.append(min(gaps))
+        if len(gaps) >= 2:
+            line_ranges.append(max(gaps) - min(gaps))
+    natural = _median_float(line_mins)
+    if natural is None or natural <= 0:
+        return None
+    if line_ranges:
+        stretched_hits = sum(1 for spread in line_ranges if spread > natural)
+        measurable_lines = len(line_ranges)
+        if stretched_hits >= max(1, measurable_lines // 2):
+            return True
+        if stretched_hits == 0 and len(line_means) >= 2:
+            if max(line_means) - min(line_means) > natural:
+                return True
+            return False
+        if stretched_hits == 0:
+            return False
+        return None
+    if len(line_means) >= 2:
+        return (max(line_means) - min(line_means)) > natural
+    return None
+
+
 def _explicit_unit_alignment(unit: dict) -> str | None:
     """DOCX (or other) alignment from paragraph formatting when present."""
     raw = (unit.get("formatting") or {}).get("alignment") or unit.get("alignment")
@@ -1256,19 +1350,67 @@ def _explicit_unit_alignment(unit: dict) -> str | None:
     return parsed if parsed in {"left", "right", "center", "justify"} else None
 
 
-def _classify_block_alignment(lines: list[dict]) -> str | None:
-    """Classify alignment from several full-width body lines of one block.
+def _alignment_vote_confidence(votes: list[str], winner: str) -> float:
+    """Share of per-line votes for ``winner`` (0..1). Empty → 0."""
+    if not votes:
+        return 0.0
+    return sum(1 for vote in votes if vote == winner) / len(votes)
 
-    Uses left-edge consistency, right-edge variance, centering symmetry, and
-    (when available) inter-word gap variance. Returns None when evidence is thin.
+
+def _alignment_confidence_threshold(n_lines: int) -> float:
+    """Document-derived confidence floor: strict majority of the measured lines.
+
+    For n lines the winner needs more than half the votes → (floor(n/2)+1)/n.
+    """
+    n = max(1, int(n_lines))
+    return (n // 2 + 1) / n
+
+
+def _geometry_hardening_enabled() -> bool:
+    try:
+        from app.indent_check import geometry_hardening_enabled
+
+        return bool(geometry_hardening_enabled())
+    except Exception:
+        return True
+
+
+def _block_edge_consistency_tol(
+    med_size: float,
+    med_span: float,
+    med_word: float | None,
+    med_space: float | None,
+) -> float:
+    """Block-derived band for 'nearly identical' edges / midpoints."""
+    tol = _alignment_geom_tol(med_size, med_span)
+    parts = [1.5 * tol]
+    if med_space is not None:
+        parts.append(med_space)
+    if med_word is not None:
+        parts.append(med_word)
+    return max(parts)
+
+
+def _classify_block_alignment(lines: list[dict]) -> str | None:
+    """Classify alignment from several body lines of one paragraph block.
+
+    Block geometry only (never per-line guesses):
+    - center: midpoints consistent at the column center; both edges ragged
+    - right: right edges consistent (and at the column right); left edge ragged
+    - justify: left+right consistent AND stretched word gaps (both required)
+    - left: left edges consistent; right edge ragged
+    Weak / conflicting evidence → None (undetermined). Near-margin endings alone
+    are never a justify signal.
     """
     boxed = [unit for unit in lines if _has_box(unit)]
     if len(boxed) < 2:
         return None
 
     # Drop a first-line indent outlier so left-edge flush is measured on the body edge.
+    # WHY: justified paragraphs commonly indent the first line. Requiring 3+ measure
+    # lines before dropping it mis-labeled short justified blocks as right/left.
     measure = boxed
-    if len(boxed) >= 3:
+    if len(boxed) >= 2:
         rest_lefts = [float(unit["bbox"][0]) for unit in boxed[1:]]
         med_rest = sorted(rest_lefts)[len(rest_lefts) // 2]
         probe_span = max(
@@ -1285,60 +1427,76 @@ def _classify_block_alignment(lines: list[dict]) -> str | None:
     rights: list[float] = []
     left_gaps: list[float] = []
     right_gaps: list[float] = []
+    mids: list[float] = []
+    col_centers: list[float] = []
     sizes: list[float] = []
     spans: list[float] = []
-    word_gap_vars: list[float] = []
     for unit in measure:
-        left, right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
-        col_span = max(1.0, right - left)
+        col_left, col_right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
+        col_span = max(1.0, col_right - col_left)
         lg, rg, _ = _column_gaps(unit)
-        lefts.append(float(unit["bbox"][0]))
-        rights.append(float(unit["bbox"][2]))
+        x0 = float(unit["bbox"][0])
+        x1 = float(unit["bbox"][2])
+        lefts.append(x0)
+        rights.append(x1)
         left_gaps.append(lg)
         right_gaps.append(rg)
+        mids.append(0.5 * (x0 + x1))
+        col_centers.append(0.5 * (col_left + col_right))
         spans.append(col_span)
         size = _dominant_size(unit)
         sizes.append(float(size) if size is not None else 11.0)
-        gap_var = _gap_variance(_span_inter_word_gaps(unit))
-        if gap_var is not None:
-            word_gap_vars.append(gap_var)
     if len(lefts) < 2:
         return None
 
     med_span = sorted(spans)[len(spans) // 2]
     med_size = sorted(sizes)[len(sizes) // 2]
-    tol = _alignment_geom_tol(med_size, med_span)
+    med_word, med_space = _block_word_space_widths(measure)
+    edge_tol = _block_edge_consistency_tol(med_size, med_span, med_word, med_space)
     left_spread = max(lefts) - min(lefts)
     right_spread = max(rights) - min(rights)
-    left_flush = left_spread <= 1.5 * tol
-    # Right edges of left-aligned prose wander by more than a couple of character widths.
-    right_flush = right_spread <= 1.5 * tol
+    mid_spread = max(mids) - min(mids)
+    left_flush = left_spread <= edge_tol
+    right_flush = right_spread <= edge_tol
+    mid_flush = mid_spread <= edge_tol
+    col_center = sorted(col_centers)[len(col_centers) // 2]
+    mids_at_column_center = all(abs(mid - col_center) <= edge_tol for mid in mids)
+    # Right-aligned ink sits on the column's right edge (consistency alone is not enough
+    # if the whole block floats inset). Uses the same block-derived edge band.
+    right_at_column = max(right_gaps) <= edge_tol
+    both_edges_ragged = (not left_flush) and (not right_flush)
 
-    center_hits = 0
-    for left_gap, right_gap in zip(left_gaps, right_gaps):
-        if abs(left_gap - right_gap) <= tol and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * med_span):
-            center_hits += 1
-    if center_hits >= max(2, int(0.75 * len(left_gaps))) and not left_flush:
+    hardening = _geometry_hardening_enabled()
+
+    # CENTER: midpoints agree at the column center; left and right edges both ragged.
+    if mid_flush and mids_at_column_center and both_edges_ragged:
         return "center"
 
-    if right_flush and not left_flush and min(right_gaps) <= tol:
+    # RIGHT: right edges agree at the column right; left edge ragged.
+    # (Near-margin majority is NOT used — only right-edge consistency + ragged left.)
+    if right_flush and not left_flush and right_at_column:
         return "right"
 
-    # Justify: both edges stable across measured lines. Stretched inter-word gaps
-    # reinforce justify; ragged-right left blocks fail right_flush.
-    if left_flush and right_flush:
-        if word_gap_vars:
-            natural = max((0.12 * med_size) ** 2, 1.0)
-            stretched = sum(1 for value in word_gap_vars if value >= natural)
-            if stretched >= max(1, len(word_gap_vars) // 2):
-                return "justify"
+    # Legacy (flag off): keep older center/right vote-style fallbacks for rollback.
+    if not hardening:
+        tol = _alignment_geom_tol(med_size, med_span)
+        center_hits = 0
+        for left_gap, right_gap in zip(left_gaps, right_gaps):
+            if abs(left_gap - right_gap) <= tol and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * med_span):
+                center_hits += 1
+        if center_hits >= max(2, int(0.75 * len(left_gaps))) and not left_flush:
+            return "center"
+        if right_flush and not left_flush and min(right_gaps) <= tol:
+            return "right"
+
+    # Justify only with BOTH (a) flush right-edge spread and (b) stretched word gaps.
+    gap_stretch = _block_word_gaps_stretched(measure)
+    if left_flush and right_flush and gap_stretch is True:
         return "justify"
 
+    # Ragged right + consistent left → left-aligned.
     if left_flush and not right_flush:
         return "left"
-
-    if right_flush and not left_flush:
-        return "right"
 
     return None
 
@@ -2747,7 +2905,16 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
             ]
             if not anchors:
                 break
-            lefts = sorted({round(float(unit["bbox"][0]) / 4.0) * 4.0 for unit in anchors})
+            # Include interior span x0s so right-column wraps of a merged row match.
+            lefts: set[float] = set()
+            for unit in anchors:
+                lefts.add(round(float(unit["bbox"][0]) / 4.0) * 4.0)
+                for span in unit.get("spans") or []:
+                    box = span.get("bbox") or []
+                    if len(box) < 4 or not str(span.get("text") or "").strip():
+                        continue
+                    lefts.add(round(float(box[0]) / 4.0) * 4.0)
+            lefts_sorted = sorted(lefts)
             band_top = min(float(unit["bbox"][1]) for unit in anchors) - 8.0
             band_bottom = max(float(unit["bbox"][3]) for unit in anchors) + 8.0
             changed = False
@@ -2763,7 +2930,7 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
                 if width >= 0.85 * page_w_unit:
                     continue
                 left = float(bbox[0])
-                if not any(abs(left - edge) <= 10.0 for edge in lefts):
+                if not any(abs(left - edge) <= 10.0 for edge in lefts_sorted):
                     continue
                 # Stay inside the seeded vertical band (+ one-line pad for wraps).
                 # Do not absorb "near" body below the table — that cascade marked
@@ -2966,20 +3133,214 @@ def _pdf_spacing_multiple(unit: dict, below: dict, *, allow_large: bool = False)
     return round(min(scored[0][1], 9.0), 2)
 
 
+def _is_title_page_unit(unit: dict) -> bool:
+    """True for cover/title-page lines (role or mark from ``_mark_title_page``)."""
+    if unit.get("title_page_text"):
+        return True
+    return (unit.get("role") or "") == "title_page"
+
+
+def _spacing_looks_like_table_text(unit: dict) -> bool:
+    """Table-marked units plus geometric row lookalikes from indent detection."""
+    if _is_table_unit(unit):
+        return True
+    try:
+        from app.indent_check import _looks_like_table_row
+
+        return bool(_looks_like_table_row(unit))
+    except Exception:
+        return False
+
+
 def _spacing_pair_skippable(unit: dict, below: dict) -> bool:
     """True when a consecutive pair should not count as body line spacing."""
     if (unit.get("page_index") != below.get("page_index")):
         return True
-    # Internal table-grid pairs are not manuscript line spacing.
-    if (unit.get("table_row") or unit.get("source") == "table") and (
-        below.get("table_row") or below.get("source") == "table"
-    ):
+    # Title/cover pages use decorative leading — never body line-spacing units.
+    if _is_title_page_unit(unit) or _is_title_page_unit(below):
+        return True
+    # WHY: any table cell (not only table↔table pairs) must stay out of body spacing.
+    # Previously only both-table pairs were skipped, so unmarked/wrapped cells still
+    # produced line-spacing false positives.
+    if _spacing_looks_like_table_text(unit) or _spacing_looks_like_table_text(below):
         return True
     # Pure drawings / empty figure boxes have no typographic leading.
     if unit.get("has_drawing") and not (unit.get("text") or "").strip():
         return True
     if below.get("has_drawing") and not (below.get("text") or "").strip():
         return True
+    return False
+
+
+def _merge_spacing_object_boxes(boxes: list[list[float]]) -> list[list[float]]:
+    """Union overlapping or touching object boxes so cell fragments form one region."""
+    if not boxes:
+        return []
+    ordered = [list(box) for box in sorted(boxes, key=lambda item: (item[1], item[0], item[3], item[2]))]
+    merged: list[list[float]] = []
+    for box in ordered:
+        if not merged:
+            merged.append(box)
+            continue
+        prev = merged[-1]
+        # Touching / overlapping in both axes (0.5pt float slack from existing pair math).
+        horiz = not (box[2] < prev[0] - 0.5 or box[0] > prev[2] + 0.5)
+        vert = not (box[3] < prev[1] - 0.5 or box[1] > prev[3] + 0.5)
+        if horiz and vert:
+            prev[0] = min(prev[0], box[0])
+            prev[1] = min(prev[1], box[1])
+            prev[2] = max(prev[2], box[2])
+            prev[3] = max(prev[3], box[3])
+            continue
+        merged.append(box)
+    # Second pass: earlier fragments may only touch after later unions grow.
+    changed = True
+    while changed and len(merged) > 1:
+        changed = False
+        next_merged: list[list[float]] = []
+        for box in merged:
+            if not next_merged:
+                next_merged.append(box)
+                continue
+            hit = False
+            for prev in next_merged:
+                horiz = not (box[2] < prev[0] - 0.5 or box[0] > prev[2] + 0.5)
+                vert = not (box[3] < prev[1] - 0.5 or box[1] > prev[3] + 0.5)
+                if horiz and vert:
+                    prev[0] = min(prev[0], box[0])
+                    prev[1] = min(prev[1], box[1])
+                    prev[2] = max(prev[2], box[2])
+                    prev[3] = max(prev[3], box[3])
+                    hit = True
+                    changed = True
+                    break
+            if not hit:
+                next_merged.append(box)
+        merged = next_merged
+    return merged
+
+
+def _spacing_boundary_objects(units: list[dict], page: int) -> list[list[float]]:
+    """Image / drawing / table bboxes on a page that break text-line spacing pairs.
+
+    Built from the PDF's own extracted structure (``has_drawing`` images/drawings
+    and table-marked cells). Page-sized frames are ignored so they do not wipe
+    every pair on the page. RULE #1: geometry only — no sample literals.
+    """
+    objects: list[list[float]] = []
+    page_w = 612.0
+    page_h = 792.0
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        page_w = float(unit.get("page_width") or page_w) or page_w
+        page_h = float(unit.get("page_height") or page_h) or page_h
+        box = [float(v) for v in unit["bbox"][:4]]
+        width = max(0.0, box[2] - box[0])
+        height = max(0.0, box[3] - box[1])
+        area = width * height
+        page_area = max(1.0, page_w * page_h)
+        # Ignore page-engulfing frames (same guard as table promotion).
+        if area >= 0.55 * page_area or width >= 0.92 * page_w:
+            continue
+        is_object = bool(unit.get("has_drawing") and not (unit.get("text") or "").strip())
+        is_table = _is_table_unit(unit)
+        if not (is_object or is_table):
+            continue
+        objects.append(box)
+    return _merge_spacing_object_boxes(objects)
+
+
+def _spacing_object_between_lines(unit: dict, below: dict, objects: list[list[float]]) -> bool:
+    """True when an object bbox sits in the vertical gap between two text lines."""
+    if not objects or not _has_box(unit) or not _has_box(below):
+        return False
+    upper = [float(v) for v in unit["bbox"][:4]]
+    lower = [float(v) for v in below["bbox"][:4]]
+    gap_top = upper[3]
+    gap_bottom = lower[1]
+    if gap_bottom <= gap_top + 0.5:
+        return False
+    for box in objects:
+        # Vertical: object intersects the open band between the lines.
+        if box[3] <= gap_top or box[1] >= gap_bottom:
+            continue
+        # Horizontal: object shares the text column (side ornaments stay out).
+        if box[2] <= min(upper[0], lower[0]) or box[0] >= max(upper[2], lower[2]):
+            continue
+        return True
+    return False
+
+
+def _text_inside_spacing_object(unit: dict, objects: list[list[float]]) -> bool:
+    """True when this text line's box lies inside a table/figure/drawing region."""
+    if not objects or not _has_box(unit):
+        return False
+    box = [float(v) for v in unit["bbox"][:4]]
+    cx = 0.5 * (box[0] + box[2])
+    cy = 0.5 * (box[1] + box[3])
+    for obj in objects:
+        if obj[0] <= cx <= obj[2] and obj[1] <= cy <= obj[3]:
+            return True
+        # Majority-area containment (center can sit on a cell border).
+        overlap_w = max(0.0, min(box[2], obj[2]) - max(box[0], obj[0]))
+        overlap_h = max(0.0, min(box[3], obj[3]) - max(box[1], obj[1]))
+        line_area = max(1e-6, (box[2] - box[0]) * (box[3] - box[1]))
+        if (overlap_w * overlap_h) / line_area >= 0.5:
+            return True
+    return False
+
+
+def _is_spacing_caption_or_title(unit: dict) -> bool:
+    """Figure/table captions and titles are not body line-spacing units."""
+    if (unit.get("role") or "") == "caption":
+        return True
+    text = (unit.get("text") or "").strip()
+    if not text:
+        return False
+    if _is_caption_prose_reference(text):
+        return False
+    return bool(FIGURE_CAPTION_RE.match(text) or TABLE_CAPTION_RE.match(text))
+
+
+def _spacing_caption_adjacent_to_object(
+    unit: dict,
+    objects: list[list[float]],
+    page_text_units: list[dict],
+) -> bool:
+    """True when a caption/title is the nearest text above or below a page object.
+
+    Structural neighbor only: same column as the object, and no other text line
+    on the page sits between the caption and that object.
+    """
+    if not objects or not _has_box(unit) or not _is_spacing_caption_or_title(unit):
+        return False
+    box = [float(v) for v in unit["bbox"][:4]]
+    for obj in objects:
+        if box[2] <= obj[0] or box[0] >= obj[2]:
+            continue
+        # Overlapping the object vertically counts as attached.
+        if not (box[3] <= obj[1] or box[1] >= obj[3]):
+            return True
+        below = box[1] >= obj[3] - 0.5
+        above = box[3] <= obj[1] + 0.5
+        if not (below or above):
+            continue
+        blocked = False
+        for other in page_text_units:
+            if other is unit or not _has_box(other):
+                continue
+            other_box = [float(v) for v in other["bbox"][:4]]
+            if other_box[2] <= obj[0] or other_box[0] >= obj[2]:
+                continue
+            if below and obj[3] < other_box[1] < box[1]:
+                blocked = True
+                break
+            if above and box[3] < other_box[1] < obj[1]:
+                blocked = True
+                break
+        if not blocked:
+            return True
     return False
 
 
@@ -2990,6 +3351,12 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
         return
     stats.applicable = True
     primary = allowed[0]
+    # Cover/title pages (PaperPilot page 1, school covers, …) are not body spacing.
+    cover_pages = {
+        page
+        for page in {int(unit.get("page_index") or 0) for unit in units}
+        if _is_title_or_cover_page(units, page)
+    }
 
     # DOCX / formatted units: every visual line that carries an explicit spacing
     # value — including blank lines that create large gaps on the page.
@@ -2999,6 +3366,8 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
         if (unit.get("formatting") or {}).get("line_spacing") is not None
         and (unit.get("source") or "body") not in {"header", "footer"}
         and (unit.get("role") or "body") != "pagination"
+        and not _is_title_page_unit(unit)
+        and int(unit.get("page_index") or 0) not in cover_pages
         and not (unit.get("table_row") or unit.get("source") == "table")
     ]
     if formatted_units:
@@ -3010,27 +3379,54 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
                 _observe_spacing(unit, measured, primary, stats, collector)
         return
 
-    # PDF: every consecutive text line on each page (including lines under
-    # tables/figures). Oversized gaps are flagged, not silently skipped.
+    # PDF: consecutive text lines per page. Figures/images/tables are boundaries —
+    # never measure across an object (that counted the object's height as leading).
+    # Text inside an object and object captions/titles are excluded. Skipped pairs
+    # are not units (not pass, not fail).
     by_page: dict[int, list[dict]] = defaultdict(list)
+    objects_by_page: dict[int, list[list[float]]] = {}
+    page_text_candidates: dict[int, list[dict]] = defaultdict(list)
     for unit in units:
-        if (unit.get("source") or "body") in {"header", "footer"}:
-            continue
-        if (unit.get("role") or "body") == "pagination":
-            continue
-        text = (unit.get("text") or "").strip()
-        if not text or not _has_box(unit):
-            continue
-        by_page[int(unit.get("page_index") or 0)].append(unit)
-    for page_units in by_page.values():
+        page = int(unit.get("page_index") or 0)
+        if page not in objects_by_page:
+            objects_by_page[page] = _spacing_boundary_objects(units, page)
+        if (
+            (unit.get("source") or "body") not in {"header", "footer"}
+            and (unit.get("role") or "body") != "pagination"
+            and not _is_title_page_unit(unit)
+            and page not in cover_pages
+            and (unit.get("text") or "").strip()
+            and _has_box(unit)
+        ):
+            page_text_candidates[page].append(unit)
+    for page, candidates in page_text_candidates.items():
+        objects = objects_by_page.get(page) or []
+        for unit in candidates:
+            # Drop table cell text from the stream so body↔body pairs form across the
+            # object and are rejected by the between-object boundary (not by cell padding).
+            if _spacing_looks_like_table_text(unit):
+                continue
+            # Cell / in-figure labels: inside the object → never a spacing unit.
+            if _text_inside_spacing_object(unit, objects):
+                continue
+            # Caption/title next to an object: never pair with neighbors as body leading.
+            if _spacing_caption_adjacent_to_object(unit, objects, candidates):
+                continue
+            by_page[page].append(unit)
+    for page, page_units in by_page.items():
         page_units.sort(
             key=lambda item: (
                 float((item.get("bbox") or [0, 0])[1]),
                 int(item.get("line_index") or 0),
             )
         )
+        objects = objects_by_page.get(page) or []
         for unit, below in zip(page_units, page_units[1:]):
             if _spacing_pair_skippable(unit, below):
+                continue
+            # WHY: text-only pairing dropped drawings, so last-above↔first-below
+            # spanned the figure and minted a false line-spacing multiple.
+            if _spacing_object_between_lines(unit, below, objects):
                 continue
             actual = _pdf_spacing_multiple(unit, below, allow_large=True)
             if actual is None:
@@ -3216,22 +3612,28 @@ def _is_alignment_eligible_line(unit: dict, paragraph: list[dict], *, is_last: b
     if _is_list_like_paragraph(paragraph):
         return False
     text = (unit.get("text") or "").strip()
-    # Relative short-line gate: stubs / labels are not alignment evidence.
-    if len(text) < 24 or len(text.split()) < 4:
-        return False
     if not _has_box(unit):
         return False
     left, right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
     span = max(1.0, right - left)
     size = _dominant_size(unit)
     tol = _alignment_geom_tol(size, span)
-    left_gap, _right_gap, _ = _column_gaps(unit)
+    left_gap, right_gap, _ = _column_gaps(unit)
     line_width = float(unit["bbox"][2]) - float(unit["bbox"][0])
-    # Tiny ink runs are not full body lines (keep the gate relative to column width).
-    if line_width < 0.35 * span:
+    right_flush_line = right_gap <= tol
+    centered_line = (
+        abs(left_gap - right_gap) <= tol and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * span)
+    )
+    # Short / narrow lines are still evidence for right (ragged left) and center
+    # (both edges ragged). Stubs that are neither are not alignment evidence.
+    text_short = len(text) < 24 or len(text.split()) < 4
+    narrow = line_width < 0.35 * span
+    if (text_short or narrow) and not right_flush_line and not centered_line:
         return False
-    # Deep inset lines (block quotes / mis-parsed columns) are not body alignment evidence.
-    if left_gap > max(0.35 * span, 8.0 * tol):
+    # Deep left inset alone is normal for right-aligned / centered short lines.
+    # Only skip floating chrome inset from both edges without center/right cues.
+    deep = max(0.35 * span, 8.0 * tol)
+    if left_gap > deep and right_gap > deep and not centered_line and not right_flush_line:
         return False
     return True
 
@@ -3247,11 +3649,18 @@ def _is_indent_eligible_paragraph(paragraph: list[dict]) -> bool:
     if _is_glossary_term_paragraph(paragraph):
         return False
     unit = paragraph[0]
+    if _is_title_page_unit(unit) or any(_is_title_page_unit(line) for line in paragraph):
+        return False
     if _has_hanging_indent(unit):
         return False
     if unit.get("soft_wrap_continuation"):
         return False
     if unit.get("table_row") or unit.get("source") == "table":
+        return False
+    # Structural Label: value field blocks (CV/form) — same gate as PDF indent_check.
+    from app.indent_check import _is_label_value_field_block
+
+    if _is_label_value_field_block(paragraph):
         return False
     text = (unit.get("text") or "").strip()
     if not text:
@@ -3332,8 +3741,56 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
         # Unparseable alignment with no page overrides: not scored.
         return
     stats.applicable = True
+    hardening = _geometry_hardening_enabled()
+    cover_pages = {
+        page
+        for page in {int(unit.get("page_index") or 0) for unit in units}
+        if _is_title_or_cover_page(units, page)
+    }
     for paragraph in _prose_paragraphs(units):
         if _is_list_like_paragraph(paragraph):
+            continue
+        # Title/cover pages are decorative — never body alignment units.
+        if any(_is_title_page_unit(unit) for unit in paragraph):
+            continue
+        if any(int(unit.get("page_index") or 0) in cover_pages for unit in paragraph):
+            continue
+        # Captions, Label: value blocks, display titles, tables/figures — never scored.
+        if hardening:
+            from app.indent_check import _is_heading_unit, _is_label_value_field_block
+
+            if _is_label_value_field_block(paragraph):
+                continue
+            if any(_is_heading_unit(unit) for unit in paragraph):
+                continue
+            if any(
+                (unit.get("role") or "") == "caption"
+                or FIGURE_CAPTION_RE.match((unit.get("text") or "").strip())
+                or TABLE_CAPTION_RE.match((unit.get("text") or "").strip())
+                for unit in paragraph
+            ):
+                continue
+        if any(
+            _is_table_unit(unit)
+            or _spacing_looks_like_table_text(unit)
+            or (unit.get("has_drawing") and not (unit.get("text") or "").strip())
+            or (unit.get("role") or "") in {"table", "figure", "caption"}
+            or (unit.get("source") or "") in {"table", "figure"}
+            for unit in paragraph
+        ):
+            continue
+        # Text whose box sits inside a page table/figure/drawing region.
+        page_indexes = {int(unit.get("page_index") or 0) for unit in paragraph}
+        inside_object = False
+        for page in page_indexes:
+            objects = _spacing_boundary_objects(units, page)
+            if any(
+                int(unit.get("page_index") or 0) == page and _text_inside_spacing_object(unit, objects)
+                for unit in paragraph
+            ):
+                inside_object = True
+                break
+        if inside_object:
             continue
 
         # Prefer explicit DOCX paragraph alignment when every line carries it.
@@ -3364,51 +3821,56 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
                 docx_actual = explicit[0]
                 qualifying = list(paragraph)
             else:
+                # Count candidate body lines as not evaluated (weak evidence).
+                undetermined_n = len(qualifying) if qualifying else (1 if len(paragraph) >= 2 else 0)
+                if undetermined_n and hardening:
+                    stats.observe_undetermined(undetermined_n)
                 continue
 
         actual = docx_actual if docx_actual is not None else _classify_block_alignment(qualifying)
         if actual not in {"left", "right", "center", "justify"}:
-            # Undetermined — do not guess "justify".
+            # Undetermined — do not guess "justify" / "left".
+            undetermined_n = len(qualifying) if qualifying else len(paragraph)
+            if undetermined_n and hardening:
+                stats.observe_undetermined(max(1, undetermined_n))
             continue
 
-        # Prefer geometry-eligible lines; for DOCX-only (no boxes) still drop the last
-        # visual row of a multi-line paragraph — it cannot show justify vs left.
+        # One block decision → one unit / one issue, traced to the paragraph's first line.
         if qualifying:
-            targets = qualifying
-        elif len(paragraph) > 1:
-            targets = paragraph[:-1]
+            anchor = qualifying[0]
+        elif paragraph:
+            anchor = paragraph[0]
         else:
-            targets = paragraph
-        for unit in targets:
-            page_one_based = int(unit.get("page_index") or 0) + 1
-            wanted = page_overrides.get(page_one_based) or expected
-            if wanted not in {"left", "right", "center", "justify"}:
-                stats.observe(True)
-                continue
-            ok = actual == wanted
-            stats.observe(ok)
-            if not ok:
-                label = {
-                    "left": "left-aligned",
-                    "right": "right-aligned",
-                    "center": "centered",
-                    "justify": "justified",
-                }.get(actual, actual)
-                wanted_label = {
-                    "left": "left-aligned",
-                    "right": "right-aligned",
-                    "center": "centered",
-                    "justify": "justified",
-                }.get(wanted, wanted)
-                collector.add(
-                    "alignment",
-                    "moderate",
-                    "Alignment differs",
-                    "Paragraph alignment does not match the uploaded format mechanics.",
-                    f"This line appears {label}; body text should be {wanted_label}.",
-                    "Set body paragraphs to the mechanics-specified alignment.",
-                    _unit_location(unit, "Alignment"),
-                )
+            continue
+        page_one_based = int(anchor.get("page_index") or 0) + 1
+        wanted = page_overrides.get(page_one_based) or expected
+        if wanted not in {"left", "right", "center", "justify"}:
+            stats.observe(True)
+            continue
+        ok = actual == wanted
+        stats.observe(ok)
+        if not ok:
+            label = {
+                "left": "left-aligned",
+                "right": "right-aligned",
+                "center": "centered",
+                "justify": "justified",
+            }.get(actual, actual)
+            wanted_label = {
+                "left": "left-aligned",
+                "right": "right-aligned",
+                "center": "centered",
+                "justify": "justified",
+            }.get(wanted, wanted)
+            collector.add(
+                "alignment",
+                "moderate",
+                "Alignment differs",
+                "Paragraph alignment does not match the uploaded format mechanics.",
+                f"This line appears {label}; body text should be {wanted_label}.",
+                "Set body paragraphs to the mechanics-specified alignment.",
+                _unit_location(anchor, "Alignment"),
+            )
 
 
 CHAPTER_ROMAN_RE = re.compile(r"^chapter\s+[ivxlc]+\b", re.I)
@@ -4964,7 +5426,14 @@ def _check_one_caption(
     return not failed
 
 def _is_table_unit(unit: dict) -> bool:
-    return unit.get("source") == "table" or unit.get("role") == "table"
+    # WHY: a single definition must win. An earlier duplicate that also checked
+    # table_row was overwritten here, so unmarked PDF cells (table_row only)
+    # leaked into body spacing/indent. Keep table_row in this canonical helper.
+    return bool(
+        unit.get("table_row")
+        or unit.get("source") == "table"
+        or unit.get("role") == "table"
+    )
 
 
 def _is_decorative_drawing(unit: dict) -> bool:
@@ -5033,12 +5502,22 @@ def _nearest_caption(units: list[dict], cluster: list[int], pattern: re.Pattern,
 
 
 def _is_title_or_cover_page(units: list[dict], page: int | None) -> bool:
-    """School seals / logos on cover pages are not manuscript figures needing captions."""
+    """True for a multi-page manuscript's cover/title page (no body structure).
+
+    Used to skip line spacing, alignment, and figure-caption checks on decorative
+    first pages (PaperPilot title page, school covers) without requiring a
+    pagination ``title_page`` mechanics field.
+    """
     if page is None:
         return False
-    if page == 0 and not _page_has_body_structure([u for u in units if u.get("page_index") == 0]):
-        return True
-    return False
+    page = int(page)
+    if page != 0:
+        return False
+    # Single-page files are scored as body — do not treat the only page as a cover.
+    if max((int(unit.get("page_index") or 0) for unit in units), default=0) < 1:
+        return False
+    page_units = [unit for unit in units if int(unit.get("page_index") or 0) == 0]
+    return not _page_has_body_structure(page_units)
 
 
 def _check_object_placement(
@@ -5389,9 +5868,13 @@ def _page_has_body_structure(page_units: list[dict]) -> bool:
 
 
 def _mark_title_page(units: list[dict], rules: dict) -> None:
-    """Mark only real title-page lines. Later pages keep heading, body, and table roles."""
-    if not title_page_rule((rules.get("pagination") or {}).get("title_page")):
-        return
+    """Mark only real title-page lines. Later pages keep heading, body, and table roles.
+
+    Structural cover detection runs for every multi-page manuscript (not only when
+    pagination.title_page is set). The pagination field still controls page-number
+    hide/count behavior separately via ``title_page_rule``.
+    """
+    _ = rules  # folio hide/count uses title_page_rule elsewhere; cover marking is structural
     if max((unit["page_index"] for unit in units), default=0) < 1:
         return
     first = [unit for unit in units if unit.get("page_index") == 0]

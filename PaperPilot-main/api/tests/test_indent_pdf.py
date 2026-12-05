@@ -1033,6 +1033,204 @@ class IndentMechanicsPdfDocxParity(unittest.TestCase):
         )
 
 
+class IndentGeometryHardeningTests(unittest.TestCase):
+    """Centered titles / mixed Label:value must not raise indent FPs; reverse cases stay checked."""
+
+    def test_centered_title_not_indent_false_positive(self):
+        from app.compliance import _unit_location
+        from app.indent_check import check_pdf_indentation
+
+        # Short Title Case centered, then flush body soft-merged into one paragraph.
+        # Live FP measured ~2.3" first-line indent from centering vs body edge.
+        col_left, col_right = BODY_LEFT, PAGE_W - 72.0
+        mid = (col_left + col_right) / 2.0
+        title = "Questionnaire - Students"
+        title_w = max(80.0, len(title) * 5.5)
+        title_x0 = mid - title_w / 2.0
+        units = [
+            _unit(0, 100, title_x0, title, x1=title_x0 + title_w),
+            _unit(
+                0,
+                116,
+                BODY_LEFT,
+                "Dear Respondents this opening body line continues after the centered title line.",
+                x1=PAGE_W - 80,
+            ),
+            _unit(
+                0,
+                132,
+                BODY_LEFT,
+                "Continuation of the letter body stays flush on the manuscript column edge below.",
+                x1=PAGE_W - 72,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            units,
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        excerpts = " ".join(
+            (loc.get("excerpt") or "")
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        ).lower()
+        self.assertNotIn("questionnaire", excerpts)
+        self.assertEqual(
+            0,
+            sum(
+                1
+                for issue in collector.result()
+                for loc in issue.get("locations") or []
+                if "questionnaire" in (loc.get("excerpt") or "").lower()
+            ),
+        )
+
+    def test_mixed_cv_name_label_block_not_indent_false_positive(self):
+        from app.compliance import _unit_location
+        from app.indent_check import check_pdf_indentation
+
+        # Majority Label: value with one non-colon stub (mixed CV) — must not require 0.5".
+        # Keep similar right edges so fields stay one flush paragraph (live FP shape).
+        # CV sits on page 1 so cover/title-page skip does not hide the regression.
+        units = [
+            _unit(
+                0,
+                120,
+                BODY_LEFT + 36,
+                "Opening body paragraph on the first page establishes manuscript body structure.",
+                x1=PAGE_W - 72,
+            ),
+            _unit(
+                0,
+                136,
+                BODY_LEFT,
+                "Continuation of that opening body paragraph stays flush on the column edge.",
+                x1=PAGE_W - 72,
+            ),
+            # Prior body paragraph so Name is not skipped as page-top continuation.
+            # Large gap before the biodata block so fields form their own paragraph.
+            _unit(
+                1,
+                100,
+                BODY_LEFT + 36,
+                "A short body sentence precedes the biodata block on this manuscript page.",
+                x1=PAGE_W - 100,
+            ),
+            _unit(
+                1,
+                116,
+                BODY_LEFT,
+                "That prior sentence continues flush left before the personal information fields.",
+                x1=BODY_LEFT + 220,
+            ),
+            _unit(1, 200, BODY_LEFT, "Name: Example Person Name Here", x1=BODY_LEFT + 320),
+            _unit(1, 216, BODY_LEFT, "Address: Example street city region", x1=BODY_LEFT + 320),
+            _unit(1, 232, BODY_LEFT, "Region details without a colon mark", x1=BODY_LEFT + 320),
+            _unit(1, 248, BODY_LEFT, "Contact: 0000-000-0000", x1=BODY_LEFT + 320),
+            _unit(1, 264, BODY_LEFT, "Email: person.example@email.test", x1=BODY_LEFT + 320),
+            _unit(
+                2,
+                120,
+                BODY_LEFT + 36,
+                "Body paragraph after the field block still uses the required half inch indent.",
+                x1=PAGE_W - 72,
+            ),
+            _unit(
+                2,
+                136,
+                BODY_LEFT,
+                "Continuation of the body paragraph stays flush on the manuscript column edge.",
+                x1=PAGE_W - 72,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            units,
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        excerpts = " ".join(
+            (loc.get("excerpt") or "")
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        ).lower()
+        self.assertNotIn("name:", excerpts)
+        self.assertNotIn("address:", excerpts)
+
+    def test_real_indented_title_case_body_still_flagged(self):
+        """Title Case opening that is a real indented body line (flush right) still fails at 0\"."""
+        from app.compliance import _unit_location
+        from app.indent_check import check_pdf_indentation
+
+        units = [
+            _unit(
+                0,
+                120,
+                BODY_LEFT,
+                "Students Examine How Formatting Rules Affect Manuscript Quality Over Time Periods.",
+                x1=PAGE_W - 80,
+            ),
+            _unit(
+                0,
+                136,
+                BODY_LEFT,
+                "Continuation of that body paragraph stays flush left without a required indent.",
+                x1=PAGE_W - 72,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            units,
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        self.assertIn("first_line_indent", {issue["issue_type"] for issue in collector.result()})
+        self.assertGreaterEqual(stats.failed, 1)
+
+    def test_prose_note_colon_still_checked_reverse(self):
+        """Hard override: Note: prose must remain indent-checked even with hardening on."""
+        from app.compliance import _unit_location
+        from app.indent_check import check_pdf_indentation
+
+        units = [
+            _unit(
+                0,
+                120,
+                BODY_LEFT,
+                "Note: The following results show a clear difference across the measured cohorts.",
+                x1=PAGE_W - 90,
+            ),
+            _unit(
+                0,
+                136,
+                BODY_LEFT,
+                "Continuation of that body paragraph stays flush left without a required indent.",
+                x1=PAGE_W - 72,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            units,
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        self.assertIn("first_line_indent", {issue["issue_type"] for issue in collector.result()})
+        self.assertGreaterEqual(stats.failed, 1)
+
+
 # Allow unittest.mock.ANY without importing mock at top for the matrix sentinel
 import unittest.mock  # noqa: E402
 

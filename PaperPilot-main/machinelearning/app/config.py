@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
 
+    # Geometry hardening for Indentation / Alignment. Set PAPERPILOT_GEOMETRY_HARDENING=0 to disable.
+    paperpilot_geometry_hardening: bool = True
+
 
 settings = Settings()
 

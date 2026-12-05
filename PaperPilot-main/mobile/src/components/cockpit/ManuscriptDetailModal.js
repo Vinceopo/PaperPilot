@@ -8,6 +8,7 @@ import { versionScanId, versionToScanResult } from "../../lib/scannedLibrary";
 import {
   CATEGORY_STATUS_LABEL,
   formatCount,
+  formatOverallScore,
   formatPct,
   formatScore,
   hasValue,
@@ -457,7 +458,12 @@ export default function ManuscriptDetailModal({
                 <Text style={styles.overallKicker}>Overall compliance score</Text>
                 <View style={styles.overallScoreLine}>
                   <Text style={[styles.overallScoreValue, { color: tone.text }]}>
-                    {formatScore(selected.score, 0)}
+                    {formatOverallScore(selected.score, {
+                      issueCount: (selected.breakdown || []).reduce(
+                        (sum, row) => sum + Math.max(0, Number(row.issueCount) || 0),
+                        0,
+                      ),
+                    })}
                   </Text>
                   {selected.score != null ? (
                     <Text style={[styles.overallScorePct, { color: tone.text }]}>%</Text>
