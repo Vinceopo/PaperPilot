@@ -809,9 +809,12 @@ def _is_heading_unit(unit: dict) -> bool:
     WHY: weak roles like ``heading_other`` / ``heading_uncertain`` are often
     Title-Case soft wraps mid-sentence. Treating them as heading breaks dropped
     the wrap and started a new flush paragraph (0\" indent FP + mid-word highlight).
+<<<<<<< HEAD
 
     With geometry hardening: short Title Case lines that are inset on both left
     and right are display titles (not body), even without a heading role.
+=======
+>>>>>>> 862ffab (Stop mid-sentence indent FPs and unmarked table cell wraps.)
     """
     role = str(unit.get("role") or "")
     if _STRUCTURAL_HEADING_ROLE_RE.match(role):

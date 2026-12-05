@@ -736,6 +736,160 @@ class IndentFalseNegativeAndFalsePositiveTests(unittest.TestCase):
         self.assertEqual(collector.result(), [])
         self.assertEqual(stats.failed, 0)
 
+    def test_heading_other_title_case_soft_wrap_does_not_split_paragraph(self):
+        """Title-Case soft wraps labeled heading_other must not mint a mid-sentence 0\" indent.
+
+        Live FP: excerpt/highlight landed on \"Diagram\" after a dropped heading_other wrap.
+        """
+        from app.compliance import _unit_location
+        from app.indent_check import check_pdf_indentation, indent_prose_paragraphs
+
+        units = [
+            _unit(
+                0,
+                100,
+                BODY_LEFT + 36,
+                "This chapter uses a functional decomposition approach throughout the study methods.",
+                x1=PAGE_W - 80,
+            ),
+            _unit(
+                0,
+                116,
+                BODY_LEFT,
+                "Manuscript Management, AI Analysis Structure, Overall Results, Notification, and",
+                x1=PAGE_W - 72,
+            ),
+            _unit(
+                0,
+                132,
+                BODY_LEFT,
+                "Diagram to define the project's objectives, scope, and research boundaries clearly.",
+                x1=PAGE_W - 90,
+            ),
+            _unit(
+                0,
+                148,
+                BODY_LEFT,
+                "Continuation flush left keeps the body edge available for first-line measurement.",
+                x1=PAGE_W - 72,
+            ),
+        ]
+        # Role annotation often marks Title-Case wraps as weak headings.
+        units[1]["role"] = "heading_other"
+
+        paras = indent_prose_paragraphs(units)
+        self.assertEqual(len(paras), 1, msg=[(p["lines"][0]["text"][:40], len(p["lines"])) for p in paras])
+        joined = " ".join(line["text"] for line in paras[0]["lines"])
+        self.assertIn("Diagram to define", joined)
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            units,
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
+        for loc in [
+            loc
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        ]:
+            self.assertNotIn("Diagram", loc.get("excerpt") or "")
+
+    def test_borderless_role_table_wraps_excluded_from_indent(self):
+        """Right-column wraps of a borderless role/description table must not score as body indent.
+
+        Seed row is marked table via span gaps; solo wraps at the description x0 stay unmarked
+        unless growth uses interior span edges (live FP on ~0.006\" cell wraps).
+        """
+        from app.compliance import _promote_pdf_table_cells, _unit_location
+        from app.indent_check import _mark_indent_table_units, check_pdf_indentation
+
+        role_x = BODY_LEFT
+        desc_x = BODY_LEFT + 200.0
+        seed = _unit(
+            0,
+            140,
+            role_x,
+            "Back-end Developer Develops server-side functionalities of the platform services.",
+            x1=desc_x + 220,
+        )
+        seed["table_row"] = True
+        seed["spans"] = [
+            {"text": "Back-end Developer", "bbox": [role_x, 140, role_x + 110, 152], "size": 11},
+            {
+                "text": "Develops server-side functionalities of the platform services.",
+                "bbox": [desc_x, 140, desc_x + 220, 152],
+                "size": 11,
+            },
+        ]
+        wrap_a = _unit(
+            0,
+            156,
+            desc_x,
+            "Develops server-side functionalities for APIs and data pipelines.",
+            x1=desc_x + 220,
+        )
+        wrap_b = _unit(
+            0,
+            172,
+            desc_x,
+            "Develops and maintains the document analysis and compliance engine modules.",
+            x1=desc_x + 230,
+        )
+        wrap_c = _unit(
+            0,
+            188,
+            desc_x,
+            "Conducts functional, usability, compatibility, and security test activities.",
+            x1=desc_x + 230,
+        )
+        # Control body paragraph with correct 0.5" indent below the table band.
+        body0 = _unit(
+            0,
+            260,
+            BODY_LEFT + 36,
+            "Body paragraph after the staffing table still uses the required half inch indent.",
+            x1=PAGE_W - 72,
+        )
+        body1 = _unit(
+            0,
+            276,
+            BODY_LEFT,
+            "Continuation of the body paragraph stays flush on the manuscript column edge here.",
+            x1=PAGE_W - 72,
+        )
+        units = [seed, wrap_a, wrap_b, wrap_c, body0, body1]
+
+        _promote_pdf_table_cells(units)
+        table_ids = _mark_indent_table_units(units)
+        self.assertIn(0, table_ids)
+        self.assertIn(1, table_ids)
+        self.assertIn(2, table_ids)
+        self.assertIn(3, table_ids)
+        self.assertNotIn(4, table_ids)
+        self.assertNotIn(5, table_ids)
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            units,
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        locs = [loc for issue in collector.result() for loc in issue["locations"]]
+        for loc in locs:
+            excerpt = (loc.get("excerpt") or "").lower()
+            self.assertNotIn("develops", excerpt)
+            self.assertNotIn("conducts", excerpt)
+        self.assertEqual(stats.failed, 0)
+
     def test_bordered_and_single_cell_table_excluded_from_indent(self):
         """Drawn table cells (including single-cell boxes) must not produce indent FPs."""
         from app.compliance import _unit_location
