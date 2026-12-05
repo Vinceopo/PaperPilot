@@ -18,7 +18,6 @@ import {
   findPdfWordItem,
   fitPageScale,
   hitPaint,
-  isIndentationIssue,
   isMarginTarget,
   onePageHeight,
   marginRegion,
@@ -31,10 +30,10 @@ import {
   pagesByDistance,
   pickBestRects,
   resolveDocxPageIndex,
+  resolveIssuePaintPlan,
   resolvePdfMarkY,
   shouldUsePaginationEdge,
   visualLineTarget,
-  wantsWordHighlight,
   wordMatchIndexes,
 } from "../../lib/documentPreviewLocate.js";
 
@@ -645,8 +644,9 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
     const pageWidth = pageEl.clientWidth || 1;
     const bboxY =
       bbox && Number.isFinite(Number(bbox.y)) ? Number(bbox.y) * pageHeight : null;
-    const indentIssue = isIndentationIssue(target);
-    const wordHighlight = wantsWordHighlight(target);
+    const paintPlan = resolveIssuePaintPlan(target);
+    const indentIssue = paintPlan.indent;
+    const wordHighlight = paintPlan.wordHighlight;
     const hasInkBox =
       bbox &&
       Number.isFinite(Number(bbox.x)) &&
@@ -657,7 +657,8 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
     // Line-only Y drifts when pdf.js text rows disagree with PyMuPDF line_index
     // (drawings counted as lines) and paints the wrong cell — e.g. "2 Weeks".
     // Word-level font findings prefer pdf.js text-item boxes over a full-line bbox.
-    const preferBbox = indentIssue || (hasInkBox && !wordHighlight);
+    // Indent always prefers stored first-line/first-word bbox (see resolveIssuePaintPlan).
+    const preferBbox = paintPlan.preferBbox || (hasInkBox && !wordHighlight);
     const y =
       preferBbox && bboxY != null
         ? bboxY
@@ -1279,8 +1280,9 @@ function DocxFilePreview({ file, scrollTarget, highlight, paged, pageCountHint =
 
     const searchRadius =
       sections.length < Math.max(8, Number(pageCountHint) || 0) * 0.7 ? sections.length : 3;
-    const paragraphStart = isIndentationIssue(target);
-    const exactOnly = wantsWordHighlight(target);
+    const paintPlan = resolveIssuePaintPlan(target);
+    const paragraphStart = paintPlan.paragraphStart;
+    const exactOnly = paintPlan.exactOnly;
     const box =
       locateDocxBox(sections, pageNumber, target.line, target.excerpt || target.finding, scroller, {
         searchRadius,

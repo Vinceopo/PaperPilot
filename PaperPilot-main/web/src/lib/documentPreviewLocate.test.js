@@ -13,6 +13,7 @@ import {
   shouldUsePaginationEdge,
   slicePdfItemBox,
   visualLineTarget,
+  resolveIssuePaintPlan,
   wantsWordHighlight,
   wordMatchIndexes,
 } from "./documentPreviewLocate.js";
@@ -305,6 +306,30 @@ describe("findPdfWordItem", () => {
         highlight_from: "line",
       })
     ).toBe(false);
+  });
+
+  it("does not word-rematch indentation stored_bbox anchors", () => {
+    // Regression: stored_bbox + short excerpt used to force word rematch and paint
+    // the opening phrase on a continuation line instead of the first-line indent.
+    expect(
+      wantsWordHighlight({
+        issue_type: "first_line_indent",
+        section: "Indentation",
+        highlight_from: "stored_bbox",
+        excerpt: "This opening sentence",
+      })
+    ).toBe(false);
+    const plan = resolveIssuePaintPlan({
+      issue_type: "first_line_indent",
+      section: "Indentation",
+      highlight_from: "stored_bbox",
+      excerpt: "This opening sentence",
+      bbox: { x: 0.15, y: 0.22, w: 0.4, h: 0.02 },
+    });
+    expect(plan.indent).toBe(true);
+    expect(plan.wordHighlight).toBe(false);
+    expect(plan.preferBbox).toBe(true);
+    expect(plan.paragraphStart).toBe(true);
   });
 
   it("proportionally slices pdf item boxes", () => {

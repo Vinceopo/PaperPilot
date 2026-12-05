@@ -2,14 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   excerptNeedles,
   isApproximateTracing,
+  isIndentationIssue,
   pageAlign,
   pageRegion,
   pickBestRects,
   resolveDocxHighlight,
   resolveDocxPageIndex,
+  resolveIssuePaintPlan,
   resolvePdfMarkY,
   shouldUsePaginationEdge,
   visualLineTarget,
+  wantsWordHighlight,
 } from "./documentPreviewLocate.js";
 
 describe("visualLineTarget", () => {
@@ -116,6 +119,34 @@ describe("resolvePdfMarkY", () => {
 
   it("uses bbox when no line pin exists", () => {
     expect(resolvePdfMarkY({ line: null, ys, bboxY: 55, pageHeight: 800 })).toBe(55);
+  });
+
+  it("keeps indent marks on the scanner bbox when line rows disagree", () => {
+    expect(
+      resolvePdfMarkY({ line: 4, ys, bboxY: 42, pageHeight: 800, preferBbox: true })
+    ).toBe(42);
+  });
+});
+
+describe("indent paint plan", () => {
+  it("does not word-rematch indentation stored_bbox anchors", () => {
+    expect(isIndentationIssue({ issue_type: "first_line_indent" })).toBe(true);
+    expect(
+      wantsWordHighlight({
+        issue_type: "first_line_indent",
+        section: "Indentation",
+        highlight_from: "stored_bbox",
+        excerpt: "This opening sentence",
+      })
+    ).toBe(false);
+    const plan = resolveIssuePaintPlan({
+      issue_type: "first_line_indent",
+      highlight_from: "stored_bbox",
+      excerpt: "This opening sentence",
+      bbox: { x: 0.15, y: 0.22, w: 0.4, h: 0.02 },
+    });
+    expect(plan.preferBbox).toBe(true);
+    expect(plan.wordHighlight).toBe(false);
   });
 });
 

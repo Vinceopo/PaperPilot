@@ -549,6 +549,9 @@ export function findPdfWordItem(items, excerpt, estimateY = null, wordIndex = nu
 
 /** True when the scanner / XAI payload points at a single word rather than a line band. */
 export function wantsWordHighlight(target = {}) {
+  // WHY: indent anchors are first-line stored_bbox (or first-word). Treating them as
+  // word_excerpt rematches the opening phrase mid-paragraph and paints the wrong place.
+  if (isIndentationIssue(target)) return false;
   const from = String(target.highlight_from || target.highlightFrom || "").toLowerCase();
   if (from === "word_excerpt" || from === "excerpt") return true;
   // stored_bbox with a short token still wants a tight mark when rematch is needed.
@@ -563,4 +566,22 @@ export function wantsWordHighlight(target = {}) {
   if (section === "fonts" && excerpt && excerpt.length <= 48 && !/\s/.test(excerpt)) return true;
   if (issueType.startsWith("font_") && excerpt && excerpt.length <= 48 && !/\s/.test(excerpt)) return true;
   return target.word_index != null || target.wordIndex != null;
+}
+
+/**
+ * Single paint plan for Issue Tracing (web + mobile). Prefer scanner bbox for indent;
+ * word rematch only for true word-level findings.
+ */
+export function resolveIssuePaintPlan(target = {}) {
+  const indent = isIndentationIssue(target);
+  const from = String(target.highlight_from || target.highlightFrom || "").toLowerCase();
+  const wordHighlight = wantsWordHighlight(target);
+  return {
+    indent,
+    wordHighlight,
+    // Indent always sticks to the scanner first-line / first-word box.
+    preferBbox: indent || from === "stored_bbox" || (Boolean(target.bbox) && !wordHighlight),
+    paragraphStart: indent,
+    exactOnly: wordHighlight,
+  };
 }
