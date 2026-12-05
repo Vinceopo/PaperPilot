@@ -75,6 +75,39 @@ class TableCellExemptionTests(unittest.TestCase):
                 self.assertNotIn("line_spacing", spacing_c.items, msg=f"spacing={spacing}")
                 self.assertNotIn("first_line_indent", indent_c.items, msg=f"indent={indent}")
 
+    def test_pdf_table_touching_body_pair_skips_spacing(self):
+        """A table cell next to body must not mint a line-spacing issue on the cell."""
+        units = [
+            {
+                "text": "Narrow cell value inside a grid",
+                "role": "body",
+                "source": "table",
+                "table_row": True,
+                "page_index": 0,
+                "line_index": 0,
+                "bbox": [72.0, 100.0, 200.0, 112.0],
+                "page_width": 612.0,
+                "dominant_size": 11.0,
+                "spans": [{"text": "Narrow cell value inside a grid", "size": 11.0}],
+                "formatting": {},
+            },
+            {
+                "text": "Body paragraph after the grid continues with enough words for spacing.",
+                "role": "body",
+                "source": "body",
+                "page_index": 0,
+                "line_index": 1,
+                "bbox": [72.0, 200.0, 500.0, 214.0],
+                "page_width": 612.0,
+                "dominant_size": 12.0,
+                "spans": [{"text": "Body paragraph after the grid", "size": 12.0}],
+                "formatting": {},
+            },
+        ]
+        collector = IssueCollector()
+        _check_spacing(units, {"line_spacing": 1.5}, CategoryStats(), collector)
+        self.assertNotIn("line_spacing", collector.items)
+
     def test_body_after_table_still_flagged_for_spacing_and_indent(self):
         units = [
             _body(

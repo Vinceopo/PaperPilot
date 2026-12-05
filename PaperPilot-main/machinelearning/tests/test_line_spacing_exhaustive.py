@@ -666,7 +666,7 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
             self.assertEqual(collector.result(), [])
             self.assertFalse(stats.applicable)
             self.assertEqual(stats.checked, 0)
-
+>>>>>>> 45d8f26 (Exclude table cells from line-spacing checks.)
 
 if __name__ == "__main__":
     unittest.main()
