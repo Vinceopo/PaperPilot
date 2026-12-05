@@ -14,6 +14,8 @@ from app.compliance import (
     _check_fonts,
     _classify_block_alignment,
     _pdf_alignment,
+    _prose_paragraphs,
+    _starts_paragraph,
 )
 from app.scoring import build_scoring_payload, validate_scoring
 
@@ -372,6 +374,195 @@ class PdfAlignmentClassificationTests(unittest.TestCase):
         collector = IssueCollector()
         _check_alignment(lines, {"alignment": "justify"}, stats, collector)
         self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
+
+    def test_indent_plus_one_body_never_false_right(self):
+        """Live FP: indent + one full line + short last looked 'right-aligned'."""
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "During the Planning Conception Initiation phase the projects objectives scope and deliverables.",
+                line=0,
+                x0=108.0,
+                x1=540.0,
+                y0=120.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Second full justified line meeting the right margin with stretched word gaps here.",
+                line=1,
+                x0=72.0,
+                x1=540.0,
+                y0=138.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line("Short end.", line=2, x0=72.0, y0=156.0, column=column, spacing="left"),
+        ]
+        actual = _classify_block_alignment(lines[:-1], floor_lines=lines)
+        self.assertNotEqual(actual, "right")
+        self.assertIn(actual, {"justify", None})
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
+
+    def test_indent_with_noisy_body_left_edges_still_justify(self):
+        """Body left-edge PDF jitter must not block indent drop into a right FP."""
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Indented opening line of a justified body paragraph with real prose words here.",
+                line=0,
+                x0=108.0,
+                x1=540.0,
+                y0=120.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Second full justified line meeting the right margin approximately here now.",
+                line=1,
+                x0=72.0,
+                x1=540.0,
+                y0=138.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Third justified full line also near the right edge with slight jitter today.",
+                line=2,
+                x0=80.0,
+                x1=539.0,
+                y0=156.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Fourth justified full line stays on the measure for block evidence as well.",
+                line=3,
+                x0=72.0,
+                x1=540.0,
+                y0=174.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line("Short end.", line=4, x0=72.0, y0=192.0, column=column, spacing="left"),
+        ]
+        self.assertEqual(
+            _classify_block_alignment(lines[:-1], floor_lines=lines),
+            "justify",
+        )
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
+
+    def test_indent_with_large_body_left_jitter_never_right(self):
+        """Hardened FP: large body left jitter used to skip indent detection → false right."""
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Opening indented line with enough words to stay an alignment evidence line here.",
+                line=0,
+                x0=108.0,
+                x1=540.0,
+                y0=100.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Body line two flush left and stretched to the right margin of the column.",
+                line=1,
+                x0=72.0,
+                x1=540.0,
+                y0=118.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Body line three shifted a lot from extraction noise on the left edge only.",
+                line=2,
+                x0=95.0,
+                x1=540.0,
+                y0=136.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Body line four flush left meeting the right edge for justify evidence again.",
+                line=3,
+                x0=72.0,
+                x1=539.0,
+                y0=154.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line("Short end.", line=4, x0=72.0, y0=172.0, column=column, spacing="left"),
+        ]
+        actual = _classify_block_alignment(lines[:-1], floor_lines=lines)
+        self.assertNotEqual(actual, "right")
+        self.assertEqual(actual, "justify")
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        explanations = " ".join(
+            loc.get("explanation") or ""
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        )
+        self.assertNotIn("right-aligned", explanations)
+        self.assertEqual(stats.failed, 0)
+
+    def test_indent_never_right_when_column_estimate_is_wide(self):
+        """Ink-relative indent must veto right even if column left is too far left."""
+        # Fake column starts at 40 so body at x0=72 looks "inset" by column-gap math.
+        column = (40.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Opening indented manuscript line with enough words for alignment evidence.",
+                line=0,
+                x0=108.0,
+                x1=540.0,
+                y0=100.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Body continuation flush on the true text edge and stretched to the right.",
+                line=1,
+                x0=72.0,
+                x1=540.0,
+                y0=118.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Another body line on the same left edge meeting the right margin here.",
+                line=2,
+                x0=72.0,
+                x1=539.0,
+                y0=136.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line("Short end.", line=3, x0=72.0, y0=154.0, column=column, spacing="left"),
+        ]
+        actual = _classify_block_alignment(lines[:-1], floor_lines=lines)
+        self.assertNotEqual(actual, "right")
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        explanations = " ".join(
+            loc.get("explanation") or ""
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        )
+        self.assertNotIn("right-aligned", explanations)
         self.assertEqual(stats.failed, 0)
 
     def test_short_paragraph_undetermined_when_rule_is_justify(self):
@@ -1037,6 +1228,329 @@ class RightCenterSyntheticGeometryTests(unittest.TestCase):
         self.assertEqual(stats.checked, 1)
         self.assertEqual(stats.failed, 1)
         self.assertEqual(stats.checked, stats.failed + (stats.checked - stats.failed))
+
+
+class AlignmentScopeExclusionTests(unittest.TestCase):
+    """References / hanging bibliography must not be scored as body alignment."""
+
+    def test_reference_section_entries_not_flagged_for_body_alignment(self):
+        """Live FP: References entries were labeled left vs justified body rule."""
+        column = (72.0, 540.0)
+        header = _pdf_body_line(
+            "References",
+            line=0,
+            x0=72.0,
+            x1=160.0,
+            y0=72.0,
+            column=column,
+            size=14.0,
+        )
+        header["role"] = "heading1"
+        # Flush-left citation lines that would classify as left under a justify rule
+        # if the References section were scored as body.
+        entry = [
+            _pdf_body_line(
+                "Zhang, Z., & Hyland, K. (2022). Academic writing and digital support systems in higher education research.",
+                line=1,
+                x0=72.0,
+                y0=120.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Smith, A. (2021). Another reference entry that continues the bibliography block on this page.",
+                line=2,
+                x0=72.0,
+                y0=138.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Lee, B. (2020). Third citation line stays flush left with a ragged right edge here.",
+                line=3,
+                x0=72.0,
+                y0=156.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        units = [header, *entry]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(units, {"alignment": "justify"}, stats, collector)
+        explanations = " ".join(
+            loc.get("explanation") or ""
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        )
+        self.assertNotIn("left-aligned", explanations)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
+        self.assertEqual(stats.checked, 0)
+
+    def test_hanging_indent_paragraph_excluded_even_outside_named_section(self):
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Author, A. (2020). Title of the work that wraps under a hanging indent style.",
+                line=0,
+                x0=72.0,
+                x1=540.0,
+                y0=120.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Continuation line stays inset under the hanging indent for this entry.",
+                line=1,
+                x0=108.0,
+                x1=480.0,
+                y0=138.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Second wrap line also inset from the body left edge of the entry.",
+                line=2,
+                x0=108.0,
+                x1=450.0,
+                y0=156.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.checked, 0)
+
+    def test_docx_hanging_formatting_excluded(self):
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Doe, J. (2019). Explicit hanging indent formatting on a bibliography style entry.",
+                line=0,
+                x0=72.0,
+                x1=500.0,
+                y0=120.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Wrapped continuation under the hanging indent remains on the next visual line.",
+                line=1,
+                x0=108.0,
+                x1=460.0,
+                y0=138.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        for unit in lines:
+            unit["formatting"] = {"alignment": "left", "first_line_indent_inches": -0.5}
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.checked, 0)
+
+    def test_normal_body_paragraph_still_checked_after_exclusions(self):
+        """Reverse: ordinary left body under a justify rule still raises one issue."""
+        helper = LeftVsJustifySyntheticGeometryTests()
+        lines = helper._left_para((72.0, 540.0), 12.0)
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertIn("alignment", collector.items)
+        self.assertEqual(stats.failed, 1)
+        self.assertGreaterEqual(stats.checked, 1)
+
+
+class JustifyParagraphSplitRegressionTests(unittest.TestCase):
+    """Live FP: justified+indent opening after a short last line was merged → left."""
+
+    def test_modest_indent_after_short_last_line_starts_new_paragraph(self):
+        column = (72.0, 540.0)
+        prev = _pdf_body_line(
+            "and improve the quality of their academic documents.",
+            line=4,
+            x0=72.0,
+            x1=320.0,
+            y0=120.0,
+            column=column,
+            spacing="left",
+        )
+        nxt = _pdf_body_line(
+            "This study is significant because it offers a practical solution for writers.",
+            line=5,
+            x0=108.0,
+            x1=540.0,
+            y0=138.0,
+            column=column,
+            spacing="justify",
+        )
+        # Geometry path only — synthetic paragraph_index would short-circuit.
+        prev.pop("paragraph_index", None)
+        nxt.pop("paragraph_index", None)
+        self.assertTrue(_starts_paragraph(nxt, prev, {0: 18.0}))
+
+    def test_adjacent_justified_indented_paras_not_flagged_left(self):
+        """Two justified paras sharing a page must not merge into a left false positive."""
+        column = (151.0, 543.0)
+        lines = [
+            _pdf_body_line(
+                "The development of PaperPilot is driven by the need for a dedicated system that",
+                line=0,
+                para=0,
+                x0=187.0,
+                x1=543.0,
+                y0=100.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "assists students in evaluating the compliance of their academic documents before",
+                line=1,
+                para=0,
+                x0=151.0,
+                x1=543.0,
+                y0=118.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "submission. The system automatically analyzes formatting requirements carefully.",
+                line=2,
+                para=0,
+                x0=151.0,
+                x1=543.0,
+                y0=136.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "and improve the quality of their academic documents.",
+                line=3,
+                para=0,
+                x0=151.0,
+                x1=391.0,
+                y0=154.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "This study is significant because it offers a practical solution for improving",
+                line=4,
+                para=1,
+                x0=187.0,
+                x1=543.0,
+                y0=178.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "academic document preparation and compliance verification through automation.",
+                line=5,
+                para=1,
+                x0=151.0,
+                x1=543.0,
+                y0=196.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "checking and guided assessment aims to reduce common student document errors.",
+                line=6,
+                para=1,
+                x0=151.0,
+                x1=543.0,
+                y0=214.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "and submission-ready academic documents.",
+                line=7,
+                para=1,
+                x0=151.0,
+                x1=347.0,
+                y0=232.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        # Geometry-only split (ignore synthetic para indexes): clear for this regression.
+        for unit in lines:
+            unit.pop("paragraph_index", None)
+            unit["role"] = "body"
+            unit["source"] = "body"
+        paras = _prose_paragraphs(lines)
+        self.assertGreaterEqual(len(paras), 2, msg="indent after short last must split")
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        explanations = " ".join(
+            loc.get("explanation") or ""
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        )
+        self.assertNotIn("left-aligned", explanations)
+        self.assertEqual(stats.failed, 0)
+
+    def test_stretch_with_short_mid_line_never_labels_left(self):
+        """Even a wrongly merged short peer must not turn stretched gaps into left."""
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Justified body line one stretches words so the ink meets the right margin.",
+                line=0,
+                x0=72.0,
+                x1=540.0,
+                y0=120.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Justified body line two also stretches gaps across the full measure width.",
+                line=1,
+                x0=72.0,
+                x1=540.0,
+                y0=138.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Short peer.",
+                line=2,
+                x0=72.0,
+                x1=160.0,
+                y0=156.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Justified body line four restores the flush right edge with stretched gaps.",
+                line=3,
+                x0=72.0,
+                x1=540.0,
+                y0=174.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Justified body line five keeps meeting the column right with word stretch.",
+                line=4,
+                x0=72.0,
+                x1=540.0,
+                y0=192.0,
+                column=column,
+                spacing="justify",
+            ),
+        ]
+        actual = _classify_block_alignment(lines)
+        self.assertNotEqual(actual, "left")
+        self.assertEqual(actual, "justify")
 
 
 class SingleCharacterFontTests(unittest.TestCase):

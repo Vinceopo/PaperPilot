@@ -1161,7 +1161,14 @@ def _column_from_boxes(boxes: list[list[float]]) -> tuple[float, float] | None:
 
 
 def _pdf_text_columns(parsed: dict, rules: dict) -> dict[int, tuple[float, float]]:
-    """Where body text actually starts and ends on each page (points), not where the rules say."""
+    """Body column edges per page (points).
+
+    Prefer ink-derived edges from wide lines. When the user's mechanics include
+    margins and the ink column sits inside those margins, widen to the margin
+    column so centered / right-aligned blocks are not measured against a column
+    that collapsed onto the ink itself (Rule #1: margins come from the user's
+    rules, not sample literals).
+    """
     pages = parsed.get("pages") or []
     all_boxes: list[list[float]] = []
     per_page: dict[int, list[list[float]]] = {}
@@ -1173,15 +1180,27 @@ def _pdf_text_columns(parsed: dict, rules: dict) -> dict[int, tuple[float, float
     fallback = _column_from_boxes(all_boxes)
     columns: dict[int, tuple[float, float]] = {}
     margins = rules.get("margins_inches") or {}
+    has_margin_rule = margins.get("left") is not None or margins.get("right") is not None
     for page in pages:
         index = page.get("page_index", 0)
+        width = float(page.get("width_points") or 612)
         column = _column_from_boxes(per_page.get(index) or []) or fallback
-        if column is None:
-            width = float(page.get("width_points") or 612)
-            column = (
-                float(margins.get("left") or 1.0) * PT_PER_INCH,
-                width - float(margins.get("right") or 1.0) * PT_PER_INCH,
-            )
+        if column is None or has_margin_rule:
+            margin_left = float(margins.get("left") if margins.get("left") is not None else 1.0) * PT_PER_INCH
+            margin_right = width - float(
+                margins.get("right") if margins.get("right") is not None else 1.0
+            ) * PT_PER_INCH
+            margin_col = (margin_left, margin_right)
+            if column is None:
+                column = margin_col
+            else:
+                # Widen to margins when ink sits inside the ruled measure.
+                ink_left, ink_right = column
+                if ink_left >= margin_left - 2.0 and ink_right <= margin_right + 2.0:
+                    column = (
+                        min(ink_left, margin_left),
+                        max(ink_right, margin_right),
+                    )
         columns[index] = column
     return columns
 
@@ -1290,13 +1309,22 @@ def _block_word_space_widths(units: list[dict]) -> tuple[float | None, float | N
     return _median_float(word_widths), _median_float(spaces)
 
 
-def _block_word_gaps_stretched(units: list[dict]) -> bool | None:
+def _block_word_gaps_stretched(
+    units: list[dict],
+    *,
+    floor_units: list[dict] | None = None,
+) -> bool | None:
     """Return True when inter-word gaps show line stretching; False when constant; None if unmeasurable.
 
-    Natural space is the median of each line's *minimum* gap (unstretched floor from
-    this block). Stretch evidence:
+    Natural space is derived from this block's own gaps (Rule #1): prefer the
+    minimum gap across ``floor_units`` (short/ragged peers) when provided, else
+    the median of each measure line's minimum gap.
+
+    Stretch evidence:
     - Within a line: gap range exceeds that natural space, or
-    - Across lines: mean gaps differ by more than that natural space.
+    - Across lines: mean gaps differ by more than that natural space, or
+    - Equal-space justify: a majority of measure-line mean gaps sit clearly
+      above the block's own gap floor (mean - floor > half the floor).
     Constant spacing (left-aligned) yields False. Missing gap geometry yields None.
     """
     line_means: list[float] = []
@@ -1310,9 +1338,21 @@ def _block_word_gaps_stretched(units: list[dict]) -> bool | None:
         line_mins.append(min(gaps))
         if len(gaps) >= 2:
             line_ranges.append(max(gaps) - min(gaps))
+    floor_mins: list[float] = []
+    for unit in floor_units or []:
+        gaps = _span_inter_word_gaps(unit)
+        if gaps:
+            floor_mins.append(min(gaps))
+    floor = min(floor_mins) if floor_mins else (min(line_mins) if line_mins else None)
     natural = _median_float(line_mins)
     if natural is None or natural <= 0:
         return None
+    if floor is not None and floor > 0 and line_means:
+        # Equal-space justification: gaps are uniform within a line but inflated
+        # relative to the block's own unstretched floor (often the short last line).
+        above = sum(1 for mean in line_means if (mean - floor) > 0.5 * floor)
+        if above >= max(1, len(line_means) // 2):
+            return True
     if line_ranges:
         stretched_hits = sum(1 for spread in line_ranges if spread > natural)
         measurable_lines = len(line_ranges)
@@ -1381,47 +1421,81 @@ def _block_edge_consistency_tol(
     med_word: float | None,
     med_space: float | None,
 ) -> float:
-    """Block-derived band for 'nearly identical' edges / midpoints."""
+    """Block-derived band for 'nearly identical' edges / midpoints.
+
+    Uses font/column geometry and inter-word space from this block. Full median
+    word width is NOT used — that made modest ragged-right spreads look flush
+    once word boxes were available. ``med_word`` is accepted for call compatibility
+    but ignored on purpose.
+    """
+    del med_word  # compatibility only; word width is too wide for an edge band
     tol = _alignment_geom_tol(med_size, med_span)
-    parts = [1.5 * tol]
-    if med_space is not None:
-        parts.append(med_space)
-    if med_word is not None:
-        parts.append(med_word)
+    parts = [tol]
+    if med_space is not None and med_space > 0:
+        parts.append(1.5 * med_space)
     return max(parts)
 
 
-def _classify_block_alignment(lines: list[dict]) -> str | None:
+def _classify_block_alignment(
+    lines: list[dict],
+    *,
+    floor_lines: list[dict] | None = None,
+) -> str | None:
     """Classify alignment from several body lines of one paragraph block.
 
     Block geometry only (never per-line guesses):
-    - center: midpoints consistent at the column center; both edges ragged
+    - center: midpoints consistent at the column/page center; both edges ragged
+      (or page-centered when the ink column collapsed onto near-full lines)
     - right: right edges consistent (and at the column right); left edge ragged
     - justify: left+right consistent AND stretched word gaps (both required)
     - left: left edges consistent; right edge ragged
     Weak / conflicting evidence → None (undetermined). Near-margin endings alone
     are never a justify signal.
+
+    ``floor_lines`` may include short last lines excluded from ``lines`` so
+    equal-space justification can recover an unstretched gap floor.
     """
     boxed = [unit for unit in lines if _has_box(unit)]
     if len(boxed) < 2:
         return None
+    floor_boxed = [unit for unit in (floor_lines or []) if _has_box(unit)] or boxed
+
+    def _probe_tol_for(unit: dict) -> float:
+        col_left, col_right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
+        return _alignment_geom_tol(_dominant_size(unit), max(1.0, col_right - col_left))
+
+    def _first_line_indent_pattern(units: list[dict]) -> bool:
+        """True when line 0 is inset past a left-edge body cluster on the following lines.
+
+        True right-align keeps *every* line inset on the left. A first-line indent
+        leaves a body cluster on the column left — that is the veto signal.
+        Rest-edge jitter is allowed up to half this block's own indent depth
+        (Rule #1: document-derived).
+        """
+        if len(units) < 2:
+            return False
+        rest = units[1:]
+        rest_lefts = [float(unit["bbox"][0]) for unit in rest]
+        body_left = min(rest_lefts)
+        probe_tol = _probe_tol_for(units[1])
+        indent_depth = float(units[0]["bbox"][0]) - body_left
+        if indent_depth <= probe_tol:
+            return False
+        cluster_tol = max(probe_tol, 0.5 * indent_depth)
+        clustered = sum(1 for left in rest_lefts if left - body_left <= cluster_tol)
+        # Need a real body cluster (not a single coincidentally-left short/long line).
+        need = max(2 if len(rest) >= 2 else 1, (len(rest) + 1) // 2)
+        return clustered >= need
 
     # Drop a first-line indent outlier so left-edge flush is measured on the body edge.
-    # WHY: justified paragraphs commonly indent the first line. Requiring 3+ measure
-    # lines before dropping it mis-labeled short justified blocks as right/left.
+    # Right/center blocks keep every line inset on the left, so they do not form a
+    # left-edge body cluster and are not dropped.
     measure = boxed
-    if len(boxed) >= 2:
-        rest_lefts = [float(unit["bbox"][0]) for unit in boxed[1:]]
-        med_rest = sorted(rest_lefts)[len(rest_lefts) // 2]
-        probe_span = max(
-            1.0,
-            float((boxed[1].get("column") or (0.0, boxed[1].get("page_width") or 612))[1])
-            - float((boxed[1].get("column") or (0.0, 0.0))[0]),
-        )
-        probe_size = _dominant_size(boxed[1])
-        probe_tol = _alignment_geom_tol(probe_size, probe_span)
-        if float(boxed[0]["bbox"][0]) - med_rest > probe_tol:
-            measure = boxed[1:]
+    indent_pattern = _first_line_indent_pattern(boxed)
+    if indent_pattern and len(boxed) >= 3:
+        measure = boxed[1:]
+    # Two evidence lines that are only (indent + one body): do not measure as-is —
+    # that pair looks "right" (ragged left + flush right). Prefer undetermined later.
 
     lefts: list[float] = []
     rights: list[float] = []
@@ -1457,25 +1531,100 @@ def _classify_block_alignment(lines: list[dict]) -> str | None:
     right_spread = max(rights) - min(rights)
     mid_spread = max(mids) - min(mids)
     left_flush = left_spread <= edge_tol
+    # Only when we already dropped a first-line indent: one noisy body left edge
+    # may remain. Do NOT apply this trim on true right-align (short lines are the
+    # intentional left-edge outliers).
+    if indent_pattern and not left_flush and len(lefts) >= 3:
+        med_left = sorted(lefts)[len(lefts) // 2]
+        trimmed = sorted(lefts, key=lambda value: abs(value - med_left))[:-1]
+        if trimmed and max(trimmed) - min(trimmed) <= edge_tol:
+            left_flush = True
     right_flush = right_spread <= edge_tol
     mid_flush = mid_spread <= edge_tol
     col_center = sorted(col_centers)[len(col_centers) // 2]
     mids_at_column_center = all(abs(mid - col_center) <= edge_tol for mid in mids)
+    page_widths = [
+        float(unit.get("page_width") or 612) for unit in measure
+    ]
+    page_center = sorted(page_widths)[len(page_widths) // 2] / 2.0
+    mids_at_page_center = all(abs(mid - page_center) <= edge_tol for mid in mids)
     # Right-aligned ink sits on the column's right edge (consistency alone is not enough
     # if the whole block floats inset). Uses the same block-derived edge band.
     right_at_column = max(right_gaps) <= edge_tol
     both_edges_ragged = (not left_flush) and (not right_flush)
+    # Clearly inset from both column edges (true center), not merely near-full lines
+    # whose midpoints sit at the column/page center (those look like justify/left).
+    inset_floor = max(2.0 * edge_tol, 0.08 * med_span)
+    clearly_inset = all(
+        min(left_gap, right_gap) > inset_floor for left_gap, right_gap in zip(left_gaps, right_gaps)
+    )
+    sym_hits = sum(
+        1
+        for left_gap, right_gap in zip(left_gaps, right_gaps)
+        if abs(left_gap - right_gap) <= edge_tol and min(left_gap, right_gap) > inset_floor
+    )
+    symmetric_inset_majority = sym_hits >= max(2, (len(left_gaps) // 2) + 1)
 
     hardening = _geometry_hardening_enabled()
+
+    # Gap evidence before center/left decisions that share flush-looking geometry.
+    gap_stretch = _block_word_gaps_stretched(measure, floor_units=floor_boxed)
 
     # CENTER: midpoints agree at the column center; left and right edges both ragged.
     if mid_flush and mids_at_column_center and both_edges_ragged:
         return "center"
+    # CENTER via page midpoint when the ink column collapsed: require clear inset on
+    # both sides (never claim center for near-full left/justify lines).
+    if (
+        mid_flush
+        and (mids_at_page_center or mids_at_column_center)
+        and clearly_inset
+        and symmetric_inset_majority
+        and gap_stretch is not True
+    ):
+        return "center"
+    # Soft center: near-full centered lines keep tiny but symmetric insets. Left /
+    # justify flush lines have a ~0 left or right gap and must not match.
+    soft_inset = 0.5 * edge_tol
+    sym_soft = sum(
+        1
+        for left_gap, right_gap in zip(left_gaps, right_gaps)
+        if abs(left_gap - right_gap) <= edge_tol
+        and left_gap > soft_inset
+        and right_gap > soft_inset
+    )
+    if (
+        mid_flush
+        and (mids_at_column_center or mids_at_page_center)
+        and sym_soft >= max(2, (len(left_gaps) // 2) + 1)
+        and gap_stretch is not True
+        and min(left_gaps) > soft_inset
+        and min(right_gaps) > soft_inset
+    ):
+        return "center"
 
     # RIGHT: right edges agree at the column right; left edge ragged.
-    # (Near-margin majority is NOT used — only right-edge consistency + ragged left.)
+    # Hard veto for first-line indent from ink geometry (not column estimates):
+    # opening x0 sits right of a continuation left-edge cluster. Column mis-detect
+    # must not disable this — live FPs kept firing when body left_gap looked large.
+    indent_right_veto = False
+    if len(boxed) >= 2:
+        first_x0 = float(boxed[0]["bbox"][0])
+        cont_x0s = [float(unit["bbox"][0]) for unit in boxed[1:]]
+        min_cont_x0 = min(cont_x0s)
+        indent_depth = first_x0 - min_cont_x0
+        if indent_depth > edge_tol:
+            cluster_tol = max(edge_tol, 0.5 * indent_depth)
+            clustered = sum(1 for x0 in cont_x0s if x0 - min_cont_x0 <= cluster_tol)
+            need = max(2 if len(cont_x0s) >= 2 else 1, (len(cont_x0s) + 1) // 2)
+            if clustered >= need:
+                indent_right_veto = True
     if right_flush and not left_flush and right_at_column:
-        return "right"
+        if indent_pattern or indent_right_veto:
+            # Indent signature → never "right". Fall through for justify/left.
+            pass
+        else:
+            return "right"
 
     # Legacy (flag off): keep older center/right vote-style fallbacks for rollback.
     if not hardening:
@@ -1486,15 +1635,34 @@ def _classify_block_alignment(lines: list[dict]) -> str | None:
                 center_hits += 1
         if center_hits >= max(2, int(0.75 * len(left_gaps))) and not left_flush:
             return "center"
-        if right_flush and not left_flush and min(right_gaps) <= tol:
+        if (
+            right_flush
+            and not left_flush
+            and min(right_gaps) <= tol
+            and not indent_pattern
+            and not indent_right_veto
+        ):
             return "right"
 
-    # Justify only with BOTH (a) flush right-edge spread and (b) stretched word gaps.
-    gap_stretch = _block_word_gaps_stretched(measure)
+    # Justify only with BOTH (a) flush/near-flush right edge and (b) stretched word gaps.
+    # Floor peers may include the short last line excluded from measure.
     if left_flush and right_flush and gap_stretch is True:
         return "justify"
+    # Extraction jitter / merged short peer: stretch proven + left flush. Prefer
+    # justify when a majority of measure lines meet the column right; never call
+    # stretched gaps "left" (Rule #1: gap geometry contradicts left-align).
+    if left_flush and gap_stretch is True:
+        med_right_gap = sorted(right_gaps)[len(right_gaps) // 2]
+        jitter_tol = max(edge_tol, 2.0 * (med_space or edge_tol))
+        if med_right_gap <= edge_tol and right_spread <= max(jitter_tol, 2.0 * edge_tol):
+            return "justify"
+        flush_hits = sum(1 for right_gap in right_gaps if right_gap <= edge_tol)
+        if flush_hits >= max(2, (len(right_gaps) + 1) // 2):
+            return "justify"
+        # Stretch without a right-flush majority → undetermined, not left.
+        return None
 
-    # Ragged right + consistent left → left-aligned.
+    # Ragged right + consistent left → left-aligned (only when gaps are not stretched).
     if left_flush and not right_flush:
         return "left"
 
@@ -3008,11 +3176,43 @@ def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]
         return False
     if not (_has_box(unit) and _has_box(previous)):
         return len((previous.get("text") or "").strip()) < 40
-    left_gap, _right_gap, span = _column_gaps(unit)
-    _prev_left, prev_right_gap, _prev_span = _column_gaps(previous)
+    left_gap, right_gap, span = _column_gaps(unit)
+    prev_left_gap, prev_right_gap, prev_span = _column_gaps(previous)
+    size = _dominant_size(unit)
+    tol = _alignment_geom_tol(size, span)
+    prev_tol = _alignment_geom_tol(_dominant_size(previous), prev_span)
+    right_flush = right_gap <= tol
+    prev_right_flush = prev_right_gap <= prev_tol
+    centered = (
+        abs(left_gap - right_gap) <= tol
+        and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * span)
+    )
     # Real first-line indents are ~0.3"+. A 9pt nudge is normal PDF wrap jitter and
     # must not open a new paragraph (that false-flags mid-paragraph indent).
-    indented = left_gap > max(18.0, 0.28 * PT_PER_INCH)
+    deep_left = left_gap > max(18.0, 0.28 * PT_PER_INCH)
+    # Modest first-line indent band from this column (Rule #1). Farther left insets
+    # are right-packed shorts, not body first-line indents.
+    max_first_indent = max(0.75 * PT_PER_INCH, 0.22 * span)
+    prev_short = prev_right_gap > max(3.0 * prev_tol, 0.12 * prev_span)
+    prev_at_body_left = prev_left_gap <= max(prev_tol, 0.08 * prev_span)
+    # Ragged-right deep inset starts a paragraph. Right-flush modest inset alone
+    # does not — that would shred right-aligned blocks into single-line fragments.
+    indented = deep_left and not right_flush and not centered
+    # Justified/left body: previous row ended short on the body left edge, and this
+    # line opens with a modest first-line indent (right-flush when justified).
+    if (
+        prev_short
+        and prev_at_body_left
+        and deep_left
+        and left_gap <= max_first_indent
+        and not centered
+    ):
+        indented = True
+    # Continuing a right-aligned block: both lines meet the column right.
+    if deep_left and right_flush and prev_right_flush and not (
+        prev_short and prev_at_body_left and left_gap <= max_first_indent
+    ):
+        indented = False
     typical = typical_gaps.get(unit["page_index"])
     gap = unit["bbox"][1] - previous["bbox"][1] if unit["page_index"] == previous["page_index"] else None
     # Large vertical gap is a real paragraph break. A short previous line alone is not —
@@ -3572,6 +3772,41 @@ def _has_hanging_indent(unit: dict) -> bool:
         return False
 
 
+def _paragraph_has_hanging_indent(paragraph: list[dict]) -> bool:
+    """True for DOCX hanging formatting or PDF hanging geometry (bibliography wraps).
+
+    Geometry: first line sits left of a *shared* continuation left-edge cluster.
+    True right-align also insets shorter lines, but those left edges stay ragged
+    (length-driven) and the inset is often huge — hanging wraps share one modest
+    rail. Require ≥2 inset wraps so a single short right-aligned line is not
+    mistaken for hanging (Rule #1: column/font-derived thresholds only).
+    """
+    if not paragraph:
+        return False
+    if any(_has_hanging_indent(unit) for unit in paragraph):
+        return True
+    boxed = [unit for unit in paragraph if _has_box(unit)]
+    # Need first line + at least two wraps to establish a shared hanging rail.
+    if len(boxed) < 3:
+        return False
+    first_x0 = float(boxed[0]["bbox"][0])
+    rest_x0s = [float(unit["bbox"][0]) for unit in boxed[1:]]
+    col_left, col_right = boxed[0].get("column") or (0.0, float(boxed[0].get("page_width") or 612))
+    col_w = max(1.0, col_right - col_left)
+    tol = _alignment_geom_tol(_dominant_size(boxed[0]), col_w)
+    inset_x0s = [x0 for x0 in rest_x0s if (x0 - first_x0) > tol]
+    if len(inset_x0s) < 2:
+        return False
+    # Shared hanging rail: continuation left edges agree tightly (font-scaled).
+    rest_spread = max(inset_x0s) - min(inset_x0s)
+    if rest_spread > 2.0 * tol:
+        return False
+    # Hanging outdent is modest vs measure; right-pack short lines inset far more.
+    indent_depth = min(inset_x0s) - first_x0
+    max_hang = max(3.0 * tol, 0.18 * col_w)
+    return indent_depth <= max_hang
+
+
 def _definition_of_terms_line_keys(units: list[dict]) -> set[tuple]:
     """Body lines that fall under a Definition of Terms heading until the next heading."""
     keys: set[tuple] = set()
@@ -3747,6 +3982,10 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
         for page in {int(unit.get("page_index") or 0) for unit in units}
         if _is_title_or_cover_page(units, page)
     }
+    # Same References / Bibliography gate as indentation — not body alignment units.
+    from app.indent_check import _reference_section_line_ids
+
+    reference_ids = _reference_section_line_ids(units)
     for paragraph in _prose_paragraphs(units):
         if _is_list_like_paragraph(paragraph):
             continue
@@ -3754,6 +3993,12 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
         if any(_is_title_page_unit(unit) for unit in paragraph):
             continue
         if any(int(unit.get("page_index") or 0) in cover_pages for unit in paragraph):
+            continue
+        # Bibliography / Works Cited entries are not body paragraphs.
+        if any(id(line) in reference_ids for line in paragraph):
+            continue
+        # Hanging-indent blocks (common in references) are not body alignment units.
+        if _paragraph_has_hanging_indent(paragraph):
             continue
         # Captions, Label: value blocks, display titles, tables/figures — never scored.
         if hardening:
@@ -3827,7 +4072,11 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
                     stats.observe_undetermined(undetermined_n)
                 continue
 
-        actual = docx_actual if docx_actual is not None else _classify_block_alignment(qualifying)
+        actual = (
+            docx_actual
+            if docx_actual is not None
+            else _classify_block_alignment(qualifying, floor_lines=paragraph)
+        )
         if actual not in {"left", "right", "center", "justify"}:
             # Undetermined — do not guess "justify" / "left".
             undetermined_n = len(qualifying) if qualifying else len(paragraph)

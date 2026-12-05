@@ -633,6 +633,72 @@ def _annotate_pdf_line_underlines(lines: list[dict], strokes_h: list[list[float]
             span["underline"] = bool(span.get("underline")) or hit
 
 
+def _pdf_attach_word_spans(page, lines: list[dict]) -> None:
+    """Replace whole-line spans with word boxes when dict extract lacked word gaps.
+
+    PyMuPDF ``get_text("dict")`` often emits one span per visual line. Alignment
+    justify detection needs inter-word gaps from this page's own
+    ``get_text("words")`` geometry (Rule #1: document-derived, no sample literals).
+    Lines that already have 2+ spans keep their dict extract unchanged.
+    """
+    if not lines:
+        return
+    try:
+        words = page.get_text("words") or []
+    except Exception:
+        return
+    if not words:
+        return
+    for line in lines:
+        bbox = line.get("bbox") or []
+        if len(bbox) < 4:
+            continue
+        spans = line.get("spans") or []
+        if len(spans) >= 2:
+            continue
+        text = (line.get("text") or "").strip()
+        if len(text.split()) < 2:
+            continue
+        y0, y1 = float(bbox[1]), float(bbox[3])
+        x0, x1 = float(bbox[0]), float(bbox[2])
+        matched: list = []
+        for word in words:
+            if len(word) < 5:
+                continue
+            wx0, wy0, wx1, wy1 = float(word[0]), float(word[1]), float(word[2]), float(word[3])
+            wtext = str(word[4] or "").strip()
+            if not wtext:
+                continue
+            cy = 0.5 * (wy0 + wy1)
+            if cy < y0 - 1.0 or cy > y1 + 1.0:
+                continue
+            if wx1 < x0 - 2.0 or wx0 > x1 + 2.0:
+                continue
+            matched.append(word)
+        if len(matched) < 2:
+            continue
+        matched.sort(key=lambda item: float(item[0]))
+        base = spans[0] if spans else {}
+        size = base.get("size")
+        line["spans"] = [
+            {
+                "text": str(word[4]),
+                "font": base.get("font"),
+                "size": size if size else round(max(1.0, float(word[3]) - float(word[1])), 2),
+                "bold": bool(base.get("bold")),
+                "italic": bool(base.get("italic")),
+                "color": base.get("color"),
+                "bbox": [
+                    round(float(word[0]), 2),
+                    round(float(word[1]), 2),
+                    round(float(word[2]), 2),
+                    round(float(word[3]), 2),
+                ],
+            }
+            for word in matched
+        ]
+
+
 def _parse_pdf(data: bytes, on_progress=None, *, check_columns: bool = False) -> dict:
     pages: list[dict] = []
     all_text: list[str] = []
@@ -702,6 +768,7 @@ def _parse_pdf(data: bytes, on_progress=None, *, check_columns: bool = False) ->
                     )
                     line_index += 1
             lines = _merge_pdf_rows(lines, page_index)
+            _pdf_attach_word_spans(page, lines)
             drawings, underline_strokes = _pdf_vector_drawing_bboxes(page)
             _annotate_pdf_line_underlines(lines, underline_strokes)
             page_text = "\n".join(line["text"] for line in lines)
