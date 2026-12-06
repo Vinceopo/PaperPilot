@@ -633,6 +633,11 @@ def _annotate_pdf_line_underlines(lines: list[dict], strokes_h: list[list[float]
             span["underline"] = bool(span.get("underline")) or hit
 
 
+# Figure/Table caption labels keep their dict spans — word-splitting drops spaces and
+# breaks caption title/number style matching in compliance checks.
+_PDF_CAPTION_LINE_RE = re.compile(r"^\s*(?:table|figure|fig\.?)\s+\d+", re.I)
+
+
 def _pdf_attach_word_spans(page, lines: list[dict]) -> None:
     """Replace whole-line spans with word boxes when dict extract lacked word gaps.
 
@@ -640,6 +645,7 @@ def _pdf_attach_word_spans(page, lines: list[dict]) -> None:
     justify detection needs inter-word gaps from this page's own
     ``get_text("words")`` geometry (Rule #1: document-derived, no sample literals).
     Lines that already have 2+ spans keep their dict extract unchanged.
+    Caption label lines are left alone so Captions style checks still see spaces.
     """
     if not lines:
         return
@@ -658,6 +664,9 @@ def _pdf_attach_word_spans(page, lines: list[dict]) -> None:
             continue
         text = (line.get("text") or "").strip()
         if len(text.split()) < 2:
+            continue
+        # Keep caption spans intact for title/number style + placement checks.
+        if _PDF_CAPTION_LINE_RE.match(text):
             continue
         y0, y1 = float(bbox[1]), float(bbox[3])
         x0, x1 = float(bbox[0]), float(bbox[2])

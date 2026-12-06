@@ -2313,7 +2313,7 @@ export default function App() {
             SCAN FLOW - takes over the main area; sidebar + header stay visible
         ═══════════════════════════════════════════════════════════════════ */}
         {/* Upload Mechanics — keep mounted so unsaved extract/customize drafts survive
-            navigation; only Clear draft (or a successful Save) clears them. */}
+            navigation; only Cancel (or a successful Save) clears them. */}
         <div hidden={activePage !== "upload"}>
           <MechanicsPanel
             items={mechanics}

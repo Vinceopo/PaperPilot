@@ -51,7 +51,11 @@ export const PAGE_POSITIONS = [
 
 export const TITLE_PAGE_OPTIONS = ["Hidden but counted", "Hidden and not counted", "Number shown"];
 
-export const CHAPTER_FIRST_PAGE_OPTIONS = ["No page number shown", "Same position as other pages", "Bottom center"];
+export const CHAPTER_FIRST_PAGE_OPTIONS = [
+  "No page number shown",
+  "Same position as other pages",
+  ...PAGE_POSITIONS.filter((position) => position !== PAGE_NO_NUMBERS),
+];
 
 export const PRELIMINARY_STYLE_OPTIONS = ["Lowercase Roman (i, ii, iii)", "Arabic (1, 2, 3)"];
 

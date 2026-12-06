@@ -10,6 +10,9 @@ import unittest
 from app.compliance import (
     CategoryStats,
     IssueCollector,
+    _annotate_roles,
+    _caption_title_style_pieces,
+    _check_captions,
     _check_indentation,
     _check_one_caption,
     _check_spacing,
@@ -235,6 +238,72 @@ class CaptionStyleUnderlineTests(unittest.TestCase):
             for loc in bad_collector.items["figure_caption_style"]["locations"]
         ).lower()
         self.assertIn("title", detail)
+
+    def test_word_split_spans_without_spaces_still_check_title_style(self):
+        """Alignment word-spans omit spaces; caption title style must still match."""
+        text = "Figure 2 System overview diagram"
+        match = FIGURE_LABEL_RE.match(text)
+        word_spans = [
+            {"text": "Figure", "bold": False, "underline": False},
+            {"text": "2", "bold": False, "underline": False},
+            {"text": "System", "bold": False, "underline": False},
+            {"text": "overview", "bold": False, "underline": False},
+            {"text": "diagram", "bold": False, "underline": False},
+        ]
+        title_pieces = _caption_title_style_pieces(word_spans, "System overview diagram")
+        self.assertEqual(
+            [p["text"] for p in title_pieces],
+            ["System", "overview", "diagram"],
+        )
+
+        expect = _layout_expectations(
+            "Figure <number[1..n] : Figure Title <bold, underlined>"
+        )
+        bad_unit = {
+            "text": text,
+            "role": "caption",
+            "source": "body",
+            "page_index": 1,
+            "line_index": 0,
+            "spans": word_spans,
+            "runs": word_spans,
+            "bbox": [72, 200, 400, 214],
+            "page_width": 612,
+            "page_height": 792,
+        }
+        bad_collector = IssueCollector()
+        _check_one_caption(bad_unit, "figure", match, expect, bad_collector)
+        self.assertIn("figure_caption_style", bad_collector.items)
+
+        # Caption lines marked table_row still enter Captions checking.
+        units = [
+            {
+                "text": text,
+                "role": "body",
+                "source": "body",
+                "page_index": 1,
+                "line_index": 0,
+                "paragraph_index": 0,
+                "spans": word_spans,
+                "runs": word_spans,
+                "table_row": True,
+                "bbox": [72, 200, 400, 214],
+                "page_width": 612,
+                "page_height": 792,
+            }
+        ]
+        _annotate_roles(units, {"font": {}})
+        self.assertEqual(units[0]["role"], "caption")
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_captions(
+            units,
+            {"figure_layout": "Figure <number[1..n] : Figure Title <bold, underlined>"},
+            collector,
+            stats,
+        )
+        self.assertGreaterEqual(stats.checked, 1)
+        self.assertIn("figure_caption_style", collector.items)
 
     def test_missing_underline_flagged_independently_of_bold(self):
         text = "Figure 1 Sample study workflow overview"

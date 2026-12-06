@@ -1236,13 +1236,15 @@ export default function UploadScreen({ navigation }) {
                           <Pressable
                             style={[styles.clearBtn, mechBusy && styles.disabled]}
                             disabled={mechBusy}
+                            accessibilityRole="button"
+                            accessibilityLabel="Cancel"
                             onPress={() => {
                               clearUploadDraft();
                               setMechError("");
                               setMechSuccess("");
                             }}
                           >
-                            <Text style={styles.clearBtnText}>Clear draft</Text>
+                            <Text style={styles.clearBtnText}>Cancel</Text>
                           </Pressable>
                         </View>
                       </View>

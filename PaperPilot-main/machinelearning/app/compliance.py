@@ -1494,8 +1494,48 @@ def _classify_block_alignment(
     indent_pattern = _first_line_indent_pattern(boxed)
     if indent_pattern and len(boxed) >= 3:
         measure = boxed[1:]
-    # Two evidence lines that are only (indent + one body): do not measure as-is —
-    # that pair looks "right" (ragged left + flush right). Prefer undetermined later.
+    elif indent_pattern and len(boxed) == 2:
+        # Common MLA/APA short para: indent + one mid-line (last row often excluded
+        # upstream). Measuring indent+body as-is looks "right". Drop the indent and
+        # borrow the short last line from floor_lines when available.
+        measure = list(boxed[1:])
+        boxed_ids = {id(unit) for unit in boxed}
+        for unit in floor_boxed:
+            if id(unit) in boxed_ids:
+                continue
+            measure.append(unit)
+            break
+        if len(measure) < 2:
+            # Indent + one continuation only: left/right/center from that line vs the
+            # indent opener — never invent justify from a single continuation.
+            body = measure[0] if measure else boxed[1]
+            first = boxed[0]
+            col_left, col_right = body.get("column") or (0.0, float(body.get("page_width") or 612))
+            span = max(1.0, col_right - col_left)
+            edge_tol = _alignment_geom_tol(_dominant_size(body), span)
+            body_lg, body_rg, _ = _column_gaps(body)
+            first_lg, first_rg, _ = _column_gaps(first)
+            body_left = float(body["bbox"][0])
+            first_left = float(first["bbox"][0])
+            if body_lg <= edge_tol and body_rg > edge_tol and (first_left - body_left) > edge_tol:
+                return "left"
+            if (
+                body_rg <= edge_tol
+                and body_lg > edge_tol
+                and first_rg <= edge_tol
+                and abs(float(body["bbox"][2]) - float(first["bbox"][2])) <= edge_tol
+            ):
+                return "right"
+            body_mid = 0.5 * (float(body["bbox"][0]) + float(body["bbox"][2]))
+            first_mid = 0.5 * (float(first["bbox"][0]) + float(first["bbox"][2]))
+            col_center = 0.5 * (col_left + col_right)
+            if (
+                abs(body_mid - col_center) <= edge_tol
+                and abs(first_mid - col_center) <= edge_tol
+                and min(body_lg, body_rg, first_lg, first_rg) > max(2.0 * edge_tol, 0.08 * span)
+            ):
+                return "center"
+            return None
 
     lefts: list[float] = []
     rights: list[float] = []
@@ -2316,6 +2356,13 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
         if _is_page_number_text(text) or _is_running_edge(unit, rules):
             unit["role"] = "pagination"
             continue
+        # Caption labels before table heuristics — word-span gaps can look like
+        # cell gaps and would otherwise swallow Figure/Table lines as table rows.
+        if (TABLE_CAPTION_RE.match(text) or FIGURE_CAPTION_RE.match(text)) and not _is_caption_prose_reference(
+            text
+        ):
+            unit["role"] = "caption"
+            continue
         # Table cells are never headings — including cells that mention "Chapter I".
         # Pagination chapter-first uses section detection + numbering-gap inference.
         table_hit = (
@@ -2344,11 +2391,6 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
             # Keep source/table_row in sync so spacing + indent skip the same cells.
             unit["source"] = "table"
             unit["table_row"] = True
-            continue
-        if (TABLE_CAPTION_RE.match(text) or FIGURE_CAPTION_RE.match(text)) and not _is_caption_prose_reference(
-            text
-        ):
-            unit["role"] = "caption"
             continue
         # Contents / list-of-appendices entries are navigation, not Heading 1.
         if _is_toc_entry_line(text):
@@ -4059,6 +4101,35 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
             if not re.search(r'[.?!]"?$', text) and page_one not in page_overrides:
                 continue
 
+        if docx_actual is None and len(qualifying) < 2 and len(paragraph) >= 2:
+            # Short indented body paras (MLA/APA): last visual row was dropped, leaving
+            # only the indented opener. Re-include the last line when it sits on the
+            # body left edge under a first-line indent — still never invents justify.
+            first = paragraph[0]
+            last = paragraph[-1]
+            if (
+                _has_box(first)
+                and _has_box(last)
+                and _is_prose_body(first)
+                and _is_prose_body(last)
+                and (first.get("role") or "body") == "body"
+                and (last.get("role") or "body") == "body"
+            ):
+                first_lg, _, first_span = _column_gaps(first)
+                last_lg, _, last_span = _column_gaps(last)
+                first_tol = _alignment_geom_tol(_dominant_size(first), first_span)
+                last_tol = _alignment_geom_tol(_dominant_size(last), last_span)
+                # First-line indent band from this column (Rule #1), same as _starts_paragraph.
+                indented_opener = first_lg > max(0.28 * PT_PER_INCH, 0.05 * first_span)
+                last_at_body = last_lg <= max(last_tol, 0.08 * last_span)
+                if indented_opener and last_at_body and (first_lg - last_lg) > first_tol:
+                    mid = [
+                        unit
+                        for unit in paragraph[1:-1]
+                        if _has_box(unit) and _is_prose_body(unit) and (unit.get("role") or "body") == "body"
+                    ]
+                    qualifying = [first, *mid, last] if mid else [first, last]
+
         if docx_actual is None and len(qualifying) < 2:
             # Not enough geometric evidence → undetermined, no issue.
             # Single-line DOCX blocks with explicit formatting can still compare.
@@ -4518,6 +4589,15 @@ def _pdf_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[di
                     break
             if not in_band:
                 continue
+            unit_text = (unit.get("text") or "").strip()
+            # Chapter / section labels (CHAPTER I, Chapter 2) are not page folios —
+            # their numerals sit in the header band on chapter-opening pages.
+            if _is_section_opener_text(unit_text) or CHAPTER_RE.match(unit_text):
+                continue
+            unit_role = str(unit.get("role") or "")
+            if unit_role.startswith("heading") and BARE_PAGE_TOKEN_RE.match(unit_text):
+                # Standalone chapter numeral line ("I", "IV") under a CHAPTER label.
+                continue
             found = _page_token_from_unit(unit, page_count)
             if not found:
                 continue
@@ -4666,10 +4746,27 @@ def _check_pagination(
             loc["page_align"] = align
         shown = mark["shown"]
         printed = _format_page_value(mark["value"], mark["style"] or "arabic") if shown else ""
+        chapter_want_pos: tuple[str, str] | None = None
         if page == 0 and has_title:
             want, rule_kind = ("hidden" if title_rule != "shown" else "main"), "title"
         elif page in chapter_pages and chapter_rule:
-            want, rule_kind = {"hidden": "hidden", "same": "main", "bottom_center": "bottom_center"}[chapter_rule], "chapter"
+            if chapter_rule == "hidden":
+                want, rule_kind = "hidden", "chapter"
+            elif chapter_rule == "same":
+                want, rule_kind = "main", "chapter"
+            else:
+                # Explicit chapter-first corner (top_left…bottom_right), including legacy bottom_center.
+                parts = str(chapter_rule).split("_", 1)
+                if (
+                    len(parts) == 2
+                    and parts[0] in {"top", "bottom"}
+                    and parts[1] in {"left", "center", "right"}
+                ):
+                    want, rule_kind = "chapter_position", "chapter"
+                    chapter_want_pos = (parts[0], parts[1])
+                else:
+                    # Unknown legacy token → treat as hide (prior behavior).
+                    want, rule_kind = "hidden", "chapter"
         else:
             want, rule_kind = ("main" if (vertical or horizontal) else None), "page"
         checked = want is not None
@@ -4702,8 +4799,13 @@ def _check_pagination(
                     "Hide the page number on the first page of each chapter (Word: Different First Page).",
                     loc,
                 )
-        elif want in {"main", "bottom_center"}:
-            want_v, want_h = (vertical, horizontal) if want == "main" else ("bottom", "center")
+        elif want in {"main", "bottom_center", "chapter_position"}:
+            if want == "main":
+                want_v, want_h = vertical, horizontal
+            elif want == "bottom_center":
+                want_v, want_h = "bottom", "center"
+            else:
+                want_v, want_h = chapter_want_pos or ("bottom", "center")
             if not shown:
                 ok = False
                 where = "this chapter's first page" if rule_kind == "chapter" else f"page {page + 1}"
@@ -4719,14 +4821,20 @@ def _check_pagination(
             elif (want_v and mark.get("vertical") != want_v) or (want_h and mark.get("horizontal") != want_h):
                 ok = False
                 actual = _position_label(mark.get("vertical"), mark.get("horizontal"))
-                if rule_kind == "chapter" and want == "bottom_center":
+                if rule_kind == "chapter" and want in {"bottom_center", "chapter_position"}:
                     collector.add(
                         "pagination_chapter_first",
                         "minor",
                         "Chapter first page number position differs",
-                        "The uploaded format places the page number at the bottom center on each chapter's first page.",
+                        (
+                            "The uploaded format places the page number at the "
+                            f"{_position_label(want_v, want_h)} on each chapter's first page."
+                        ),
                         f"Page {page + 1} starts a chapter; its page number is at the {actual}.",
-                        "Put the chapter's first-page number at the bottom center (Word: Different First Page footer).",
+                        (
+                            "Put the chapter's first-page number at the "
+                            f"{_position_label(want_v, want_h)} (Word: Different First Page)."
+                        ),
                         loc,
                     )
                 else:
@@ -5252,6 +5360,34 @@ def _caption_issue_loc_unit(
     return loc_unit
 
 
+def _caption_pieces_search_text(pieces: list[dict]) -> tuple[str, list[tuple[int, int, dict]]]:
+    """Join caption spans for title/number matching, restoring spaces word-splits drop.
+
+    Alignment may replace a line with per-word spans that omit inter-word spaces.
+    Insert a single space between adjacent tokens when neither side already has
+    boundary whitespace, then return (joined_text, piece_ranges).
+    """
+    parts: list[str] = []
+    ranges: list[tuple[int, int, dict]] = []
+    pos = 0
+    prev_text = ""
+    for piece in pieces:
+        text = str(piece.get("text") or "")
+        if not text:
+            continue
+        if prev_text and not prev_text[-1].isspace() and not text[0].isspace():
+            # Keep "Fig." + "1" / "1." + ")" tight; space normal word boundaries.
+            if not (prev_text[-1] in "([{/" or text[0] in ".,;:)]}%"):
+                parts.append(" ")
+                pos += 1
+        start = pos
+        parts.append(text)
+        pos += len(text)
+        ranges.append((start, pos, piece))
+        prev_text = text
+    return "".join(parts), ranges
+
+
 def _caption_title_style_pieces(pieces: list[dict], title: str) -> list[dict]:
     """Runs/spans that cover the caption title only — not the Figure/Table number label.
 
@@ -5261,18 +5397,14 @@ def _caption_title_style_pieces(pieces: list[dict], title: str) -> list[dict]:
     needle = " ".join(str(title or "").split()).strip()
     if not needle or not pieces:
         return []
-    full = "".join(str(piece.get("text") or "") for piece in pieces)
+    full, ranges = _caption_pieces_search_text(pieces)
     # Prefer the title after the label (usual “Figure N Title…” layout).
     idx = full.lower().rfind(needle.lower())
     if idx < 0:
         return []
     end = idx + len(needle)
     out: list[dict] = []
-    pos = 0
-    for piece in pieces:
-        text = str(piece.get("text") or "")
-        start, stop = pos, pos + len(text)
-        pos = stop
+    for start, stop, piece in ranges:
         if stop <= idx or start >= end:
             continue
         out.append(piece)
@@ -5286,16 +5418,12 @@ def _caption_number_style_pieces(pieces: list[dict], title: str) -> list[dict]:
     needle = " ".join(str(title or "").split()).strip()
     if not needle:
         return list(pieces)
-    full = "".join(str(piece.get("text") or "") for piece in pieces)
+    full, ranges = _caption_pieces_search_text(pieces)
     idx = full.lower().rfind(needle.lower())
     if idx <= 0:
         return []
     out: list[dict] = []
-    pos = 0
-    for piece in pieces:
-        text = str(piece.get("text") or "")
-        start, stop = pos, pos + len(text)
-        pos = stop
+    for start, stop, piece in ranges:
         if start >= idx:
             continue
         out.append(piece)
@@ -5310,6 +5438,15 @@ def _caption_title_candidate(text: str, pattern: re.Pattern) -> bool:
     if pattern.match(value) or TABLE_LABEL_RE.match(value) or FIGURE_LABEL_RE.match(value):
         return False
     if _is_caption_prose_reference(value):
+        return False
+    words = value.split()
+    # Explanatory body under a table/figure — full sentence, not a caption title.
+    if len(words) >= 12 and re.search(r'[.?!]"?$', value):
+        return False
+    if re.match(
+        r"(?i)^(this|these|the\s+following|as\s+shown|as\s+illustrated|note\s+that|source)\b",
+        value,
+    ) and len(words) >= 6:
         return False
     return True
 
@@ -5335,11 +5472,23 @@ def _caption_nearby_title(
     Skips blank / spacing units that Word soft-spacing inserts between
     ``Table N`` and the title line — those used to hide the real title and
     let a short heading above win as a false title-then-label pair.
+
+    Stops when the vertical gap exceeds a band derived from the label's own
+    line height (Rule #1), so explanatory body below the caption is not pulled in.
     """
     if direction not in (-1, 1) or limit < 1:
         return None
     unit = units[index]
     page = unit.get("page_index")
+    label_y = _caption_unit_top(unit)
+    label_bbox = unit.get("bbox") if _has_box(unit) else None
+    label_h = (
+        max(8.0, float(label_bbox[3]) - float(label_bbox[1]))
+        if label_bbox and len(label_bbox) >= 4
+        else float(_dominant_size(unit) or 11.0)
+    )
+    # Caption title sits within a few line-heights of the label; body notes sit farther.
+    max_gap = max(3.5 * label_h, 2.0 * float(_dominant_size(unit) or 11.0))
     stepped = 0
     cursor = index + direction
     while 0 <= cursor < len(units) and stepped < limit:
@@ -5351,6 +5500,10 @@ def _caption_nearby_title(
             cursor += direction
             stepped += 1
             continue
+        neighbor_y = _caption_unit_top(neighbor)
+        if label_y is not None and neighbor_y is not None:
+            if abs(neighbor_y - label_y) > max_gap:
+                break
         if _caption_title_candidate(text, pattern):
             return neighbor
         # Another label / long prose ends the caption neighborhood.
@@ -5740,9 +5893,11 @@ def _nearest_caption(units: list[dict], cluster: list[int], pattern: re.Pattern,
         if unit.get("page_index") != page and abs((unit.get("page_index") or 0) - (page or 0)) > 1:
             break
         text = (unit.get("text") or "").strip()
-        if text and not _is_table_unit(unit):
+        # Real Figure/Table labels still count even if table_row was set by gap heuristics.
+        caption_hit = bool(text and pattern.match(text) and not _is_caption_prose_reference(text))
+        if text and (caption_hit or not _is_table_unit(unit)):
             seen += 1
-            if pattern.match(text) and not _is_caption_prose_reference(text):
+            if caption_hit:
                 return index
             if seen >= 4 and len(text) > 80:
                 break
@@ -5845,10 +6000,12 @@ def _check_captions(
             text = (unit.get("text") or "").strip()
             if not text or _is_caption_prose_reference(text):
                 continue
-            # Caption labels sit outside the grid — never score table-cell text as captions.
-            if _is_table_unit(unit):
-                continue
             match = pattern.match(text)
+            # Caption labels sit outside the grid — never score plain table-cell text
+            # as captions. Real Figure/Table labels still check even if table_row was
+            # inherited from nearby word-span / cell-gap heuristics.
+            if _is_table_unit(unit) and not match:
+                continue
             if match:
                 ok = _check_one_caption(
                     unit,

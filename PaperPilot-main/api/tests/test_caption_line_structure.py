@@ -362,6 +362,48 @@ class CaptionLineStructureCheckTests(unittest.TestCase):
         self.assertIn("Figure 3", excerpt)
         self.assertIn("System Overview Diagram", excerpt)
 
+    def test_explanatory_paragraph_below_two_line_caption_not_pulled_in(self):
+        """Regression: body note under a correct two-line caption must not become the title."""
+        rules = {
+            "table_layout_requirements": [
+                "Table number in bold, with the title in italic title case on the next line"
+            ]
+        }
+        units = [
+            {
+                **_unit("Table 1", line_index=0),
+                "bbox": [72, 200, 160, 214],
+                "spans": [{"text": "Table 1", "bold": True, "italic": False, "underline": False}],
+            },
+            {
+                **_unit("Measured Survey Results", line_index=1),
+                "role": "caption",
+                "bbox": [72, 218, 360, 232],
+                "spans": [
+                    {"text": "Measured Survey Results", "bold": False, "italic": True, "underline": False}
+                ],
+            },
+            {
+                **_unit(
+                    "This table presents the full breakdown of survey responses collected across all campuses.",
+                    line_index=2,
+                ),
+                "role": "body",
+                "bbox": [72, 320, 520, 350],
+            },
+        ]
+        collector = IssueCollector()
+        stats = CategoryStats()
+        _check_captions(units, rules, collector, stats)
+        types = {issue["issue_type"] for issue in collector.result()}
+        self.assertNotIn("table_caption_line_structure", types)
+        self.assertEqual(stats.failed, 0)
+        # Title must remain the short caption line, not the explanatory sentence.
+        for issue in collector.result():
+            for loc in issue.get("locations") or []:
+                excerpt = (loc.get("excerpt") or "").lower()
+                self.assertNotIn("this table presents", excerpt)
+
 
 class EmbodiedTemplateFillTests(unittest.TestCase):
     def test_embodied_styles_fill_unset_fields(self):

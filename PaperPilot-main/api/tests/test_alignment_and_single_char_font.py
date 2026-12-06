@@ -1370,6 +1370,100 @@ class AlignmentScopeExclusionTests(unittest.TestCase):
 class JustifyParagraphSplitRegressionTests(unittest.TestCase):
     """Live FP: justified+indent opening after a short last line was merged → left."""
 
+    def test_short_mla_indented_left_paragraphs_are_evaluated(self):
+        """2–3 line MLA left paras with first-line indent must not all stay undetermined."""
+        column = (72.0, 540.0)
+        units: list[dict] = []
+        y0 = 72.0
+        for para in range(8):
+            units.append(
+                _pdf_body_line(
+                    f"Paragraph {para} opens with a normal MLA first-line indent on this line of text.",
+                    line=0,
+                    para=para,
+                    x0=108.0,
+                    x1=500.0,
+                    y0=y0,
+                    column=column,
+                    spacing="left",
+                )
+            )
+            y0 += 16.0
+            units.append(
+                _pdf_body_line(
+                    f"Continuation line stays flush left with a ragged right edge for left alignment {para}.",
+                    line=1,
+                    para=para,
+                    x0=72.0,
+                    x1=470.0 if para % 2 == 0 else 510.0,
+                    y0=y0,
+                    column=column,
+                    spacing="left",
+                )
+            )
+            y0 += 16.0
+            if para % 2 == 0:
+                units.append(
+                    _pdf_body_line(
+                        f"Short last line {para}.",
+                        line=2,
+                        para=para,
+                        x0=72.0,
+                        x1=260.0,
+                        y0=y0,
+                        column=column,
+                        spacing="left",
+                    )
+                )
+                y0 += 16.0
+            y0 += 10.0
+        # One intentional right-aligned block under a left rule.
+        units.extend(
+            [
+                _pdf_body_line(
+                    "Right aligned mismatch opener with enough words for geometry evidence.",
+                    line=0,
+                    para=99,
+                    x0=220.0,
+                    x1=540.0,
+                    y0=y0,
+                    column=column,
+                ),
+                _pdf_body_line(
+                    "Right aligned mismatch continuation meets the column right edge.",
+                    line=1,
+                    para=99,
+                    x0=240.0,
+                    x1=540.0,
+                    y0=y0 + 16.0,
+                    column=column,
+                ),
+                _pdf_body_line(
+                    "Right short.",
+                    line=2,
+                    para=99,
+                    x0=460.0,
+                    x1=540.0,
+                    y0=y0 + 32.0,
+                    column=column,
+                ),
+            ]
+        )
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(units, {"alignment": "left"}, stats, collector)
+        self.assertGreaterEqual(stats.checked, 6, "short MLA left paras must be scored")
+        self.assertEqual(stats.failed, 1)
+        self.assertIn("alignment", collector.items)
+        # Thin undetermined share: most indented left paras should resolve.
+        denom = stats.checked + int(getattr(stats, "undetermined", 0) or 0)
+        self.assertGreater(denom, 0)
+        self.assertLessEqual(
+            (getattr(stats, "undetermined", 0) or 0) / denom,
+            0.35,
+            "too many short MLA paras left undetermined",
+        )
+
     def test_modest_indent_after_short_last_line_starts_new_paragraph(self):
         column = (72.0, 540.0)
         prev = _pdf_body_line(

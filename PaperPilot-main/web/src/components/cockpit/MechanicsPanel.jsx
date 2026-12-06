@@ -102,7 +102,7 @@ export default function MechanicsPanel({
     setSuccess("");
     setConflictNotice(null);
     // Keep upload/customize drafts when switching tabs or leaving the page —
-    // only Clear draft (or a successful Save) clears them.
+    // only Cancel (or a successful Save) clears them.
   }
 
   async function onDownloadSample() {
@@ -541,8 +541,9 @@ export default function MechanicsPanel({
                     setSuccess("");
                   }}
                   className="inline-flex h-11 items-center justify-center rounded-lg border border-slate-200 bg-white px-5 text-xs font-semibold text-slate-500 hover:bg-slate-50 disabled:opacity-40"
+                  aria-label="Cancel"
                 >
-                  Clear draft
+                  Cancel
                 </button>
               </div>
             </div>
