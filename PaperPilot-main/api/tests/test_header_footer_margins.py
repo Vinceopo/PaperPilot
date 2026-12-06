@@ -193,9 +193,12 @@ class PdfHeaderFooterMarginMeasureTests(unittest.TestCase):
                 }
             ]
         }
+        # Empty-page column fallback uses Format Fields left/right (Rule #1),
+        # not a fixed 1" inset — so different rules yield different columns.
         cols_a = _pdf_text_columns(parsed, {"margins_inches": {"left": 0.5, "right": 0.5}})
         cols_b = _pdf_text_columns(parsed, {"margins_inches": {"left": 1.5, "right": 1.5}})
-        self.assertEqual(cols_a, cols_b)
+        self.assertEqual(cols_a[0], (0.5 * 72.0, 612.0 - 0.5 * 72.0))
+        self.assertEqual(cols_b[0], (1.5 * 72.0, 612.0 - 1.5 * 72.0))
 
     def test_pdf_units_equal_pages_times_set_measurable_sides(self):
         """Margins units_checked = pages × set measurable sides (gutter is not a unit)."""
