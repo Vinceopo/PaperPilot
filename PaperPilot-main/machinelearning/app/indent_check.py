@@ -66,7 +66,6 @@ CAPTION_RE = re.compile(r"^(?:figure|fig\.?|table|tbl\.?|plate|map|photo|image)\
 LABEL_VALUE_RE = re.compile(r"^[A-Za-z][^:]{0,40}:\s+\S+")
 
 
-<<<<<<< HEAD
 def geometry_hardening_enabled() -> bool:
     """Feature flag for center/title/label/alignment-hardening gates (default on).
 
@@ -146,13 +145,10 @@ def _block_has_soft_wrap(lines: list[dict]) -> bool:
     return False
 
 
-=======
->>>>>>> badcb72 (Skip multi-line Label: value field blocks from indent checks.)
 def _is_label_value_field_block(lines: list[dict]) -> bool:
     """True for form/CV ``Label: value`` field blocks (not body prose).
 
     RULE #1: structural colon-label shape only — no sample field names, people,
-<<<<<<< HEAD
     or manuscript literals.
 
     When geometry hardening is on: skip short, non-wrapping lines where a
@@ -161,16 +157,10 @@ def _is_label_value_field_block(lines: list[dict]) -> bool:
     """
     if _is_prose_colon_override(lines):
         return False
-=======
-    or manuscript literals. A single matching line, or a block where every
-    non-empty line matches, is skipped for first-line indent.
-    """
->>>>>>> badcb72 (Skip multi-line Label: value field blocks from indent checks.)
     texts = [_text(line) for line in lines if _text(line)]
     if not texts:
         return False
     matches = sum(1 for text in texts if LABEL_VALUE_RE.match(text))
-<<<<<<< HEAD
     if matches == len(texts):
         return True
     if not geometry_hardening_enabled():
@@ -283,11 +273,6 @@ def _measured_beyond_rule_centered(measured_in: float, rule: dict, first: dict) 
     if signals["align"] in {"center", "right"}:
         return True
     return float(signals["right_gap"]) > float(signals["tol"])
-=======
-    if len(texts) == 1:
-        return matches == 1
-    return matches == len(texts)
->>>>>>> badcb72 (Skip multi-line Label: value field blocks from indent checks.)
 REFERENCE_LIKE_RE = re.compile(r"^\(\d{4}[a-z]?\)|,\s*\d{4}\.?$")
 REFERENCE_HEADER_RE = re.compile(
     r"^(?:list\s+of\s+)?(?:references|bibliography|works cited|literature cited)\b",
