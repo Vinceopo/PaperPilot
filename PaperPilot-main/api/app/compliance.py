@@ -1715,6 +1715,14 @@ def _line_fonts(unit: dict) -> list[tuple[str | None, float | None]]:
 
 SIZE_TOLERANCE = 0.75
 MARGIN_TOLERANCE = 0.15  # inches - Word/PDF rounding and printer offsets
+# Geometry-only running-edge band (pt) for role tagging. Matches the former
+# default (0.5\") so body lines near a normal top margin are not marked
+# pagination. Never derived from expected margins_inches.
+PDF_RUNNING_EDGE_BAND_PT = 36.0
+# Wider fixed band (pt) used only when stripping chrome for margin measurement.
+# Large enough to catch typical header/footer positions; not tied to the rule
+# under test (that circular dependency biased XAI measured inches).
+PDF_MARGIN_CHROME_BAND_PT = 72.0
 PAGE_NUMBER_RE = re.compile(r"^(?:page\s+)?\d{1,4}(?:\s*[/\-]\s*\d{1,4})?$", re.I)
 # Same 19xx/20xx band as year-range heading rejection — calendar years are body dates, not folios.
 CALENDAR_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
@@ -1880,15 +1888,20 @@ def _mark_toc_lines(units: list[dict]) -> None:
                 unit["role"] = "toc"
 
 
-def _is_running_edge(unit: dict, rules: dict) -> bool:
+def _is_running_edge(unit: dict, rules: dict | None = None) -> bool:
+    """True when a unit sits in the geometric header/footer edge band.
+
+    ``rules`` is accepted for call-site compatibility but never used — banding
+    from expected header/footer would make role tagging (and later measurements)
+    change when the user only edits format mechanics.
+    """
+    _ = rules
     bbox = unit.get("bbox")
     height = unit.get("page_height")
     if not bbox or not height or len(bbox) < 4:
         return False
-    margins = rules.get("margins_inches") or {}
-    header = float(margins.get("header") or 0.5) * PT_PER_INCH
-    footer = float(margins.get("footer") or 0.5) * PT_PER_INCH
-    return bbox[1] <= header + 10 or bbox[3] >= height - footer - 10
+    band = PDF_RUNNING_EDGE_BAND_PT
+    return bbox[1] <= band + 10 or bbox[3] >= float(height) - band - 10
 
 
 def _size_matches(actual: float | None, expected: float | None) -> bool:
@@ -2789,9 +2802,9 @@ def _page_body_units(units: list[dict]) -> dict[int, list[dict]]:
 def _margin_edge_bbox(side: str, width: float, height: float) -> list[float]:
     """Normalized page-edge band (PDF points) for margin highlights - not a body line."""
     band = max(24.0, min(width, height) * 0.07)
-    if side == "bottom":
+    if side in {"bottom", "footer"}:
         return [0.0, max(0.0, height - band), width, height]
-    if side == "top":
+    if side in {"top", "header"}:
         return [0.0, 0.0, width, band]
     if side == "left":
         return [0.0, 0.0, band, height]
@@ -2828,17 +2841,39 @@ def _table_or_figure_pages(parsed: dict, units: list[dict]) -> set[int]:
     return pages
 
 
-def _pdf_body_lines(page: dict, rules: dict) -> list[dict]:
-    """Body text only - ignore page numbers and header/footer bands for margin measure."""
+def _pdf_all_text_lines(page: dict) -> list[dict]:
+    """Non-empty text lines with boxes — includes header/footer chrome."""
+    lines: list[dict] = []
+    for line in page.get("lines") or []:
+        bbox = line.get("bbox")
+        if not bbox or len(bbox) < 4:
+            continue
+        text = (line.get("text") or "").strip()
+        if not text:
+            continue
+        lines.append(line)
+    return lines
+
+
+def _pdf_chrome_exclude_band_pt() -> float:
+    """Fixed edge band (pt) for stripping running chrome from body measurements."""
+    return PDF_MARGIN_CHROME_BAND_PT
+
+
+def _pdf_body_lines(page: dict, rules: dict | None = None) -> list[dict]:
+    """Body text only — page numbers and fixed edge chrome excluded.
+
+    Expected header/footer rules are never consulted. Using the rule under test as
+    the exclusion band made XAI "measured" inches change whenever the user edited
+    format mechanics, even though the PDF geometry was unchanged.
+    """
+    _ = rules
     width = page.get("width_points")
     height = page.get("height_points")
     if not width or not height:
         return []
-    margins = rules.get("margins_inches") or {}
-    header_band = float(margins.get("header") or 0.5) * PT_PER_INCH + 14
-    footer_band = float(margins.get("footer") or 0.5) * PT_PER_INCH + 14
+    band = _pdf_chrome_exclude_band_pt()
     body: list[dict] = []
-    fallback: list[dict] = []
     for line in page.get("lines") or []:
         bbox = line.get("bbox")
         if not bbox or len(bbox) < 4:
@@ -2846,17 +2881,18 @@ def _pdf_body_lines(page: dict, rules: dict) -> list[dict]:
         text = (line.get("text") or "").strip()
         if not text or _is_page_number_text(text):
             continue
-        fallback.append(line)
-        if bbox[1] <= header_band or bbox[3] >= height - footer_band:
+        # Never promote header/footer chrome into body — that hides chrome and
+        # undercounts header/footer units on sparse pages.
+        if float(bbox[1]) <= band or float(bbox[3]) >= float(height) - band:
             continue
         body.append(line)
-    return body if len(body) >= 2 else fallback
+    return body
 
 
 def _pdf_page_margins(page: dict, rules: dict | None = None) -> dict[str, float] | None:
     width = page.get("width_points")
     height = page.get("height_points")
-    lines = _pdf_body_lines(page, rules or {})
+    lines = _pdf_body_lines(page, rules)
     if not lines or not width or not height:
         return None
     left = min(line["bbox"][0] for line in lines) / PT_PER_INCH
@@ -2869,6 +2905,57 @@ def _pdf_page_margins(page: dict, rules: dict | None = None) -> dict[str, float]
         "top": round(top, 3),
         "bottom": round(bottom, 3),
     }
+
+
+def _pdf_header_footer_margins(page: dict, rules: dict | None = None) -> dict[str, float]:
+    """Measure Header-from-Top / Footer-from-Bottom from chrome above/below body text.
+
+    Word's Header/Footer margin fields are distances from the page edge to the
+    running header or footer. When a page has no chrome in that band, that side
+    is omitted (undetermined) rather than guessed.
+
+    Measurement is rule-agnostic: changing expected header/footer must not change
+    the inches reported in XAI for the same PDF geometry. Chrome can still be
+    measured when the page has little/no body text (edge-band fallback).
+    """
+    _ = rules
+    width = page.get("width_points")
+    height = page.get("height_points")
+    if not width or not height:
+        return {}
+    all_lines = _pdf_all_text_lines(page)
+    if not all_lines:
+        return {}
+    body = _pdf_body_lines(page)
+    gap = 2.0
+    if body:
+        body_top = min(float(line["bbox"][1]) for line in body)
+        body_bottom = max(float(line["bbox"][3]) for line in body)
+        header_lines = [
+            line for line in all_lines if float(line["bbox"][3]) <= body_top - gap
+        ]
+        footer_lines = [
+            line for line in all_lines if float(line["bbox"][1]) >= body_bottom + gap
+        ]
+    else:
+        # Sparse / chrome-only pages: use the fixed edge band, not a body envelope.
+        band = _pdf_chrome_exclude_band_pt()
+        header_lines = [line for line in all_lines if float(line["bbox"][3]) <= band]
+        footer_lines = [
+            line for line in all_lines if float(line["bbox"][1]) >= float(height) - band
+        ]
+    measured: dict[str, float] = {}
+    if header_lines:
+        measured["header"] = round(
+            min(float(line["bbox"][1]) for line in header_lines) / PT_PER_INCH,
+            3,
+        )
+    if footer_lines:
+        measured["footer"] = round(
+            (float(height) - max(float(line["bbox"][3]) for line in footer_lines)) / PT_PER_INCH,
+            3,
+        )
+    return measured
 
 
 def _pdf_page_setup_margins(parsed: dict, rules: dict) -> dict[str, float]:
@@ -2910,14 +2997,37 @@ def _margin_severity(delta: float) -> str:
     return "critical"
 
 
+def _expected_margin_sides(rules: dict) -> dict[str, float]:
+    """Set margin sides that produce units: top/bottom/left/right/header/footer.
+
+    Gutter is not a side unit — callers fold it into left when left is set.
+    Blank / IGNORE values are omitted so they never inflate units_checked.
+    """
+    expected: dict[str, float] = {}
+    for side, value in (rules.get("margins_inches") or {}).items():
+        if side not in {"top", "bottom", "left", "right", "header", "footer"}:
+            continue
+        if value is None or (isinstance(value, str) and rule_unset(value)):
+            continue
+        try:
+            expected[side] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return expected
+
+
 def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: CategoryStats, collector: IssueCollector) -> None:
     expected = _expected_paper(rules)
-    expected_margins = {
-        side: float(value)
-        for side, value in (rules.get("margins_inches") or {}).items()
-        if side in {"top", "bottom", "left", "right"} and value is not None
-    }
-    gutter = float((rules.get("margins_inches") or {}).get("gutter") or 0.0)
+    # Header/Footer are first-class Format Fields (Word Header from Top / Footer from Bottom).
+    # Unit cardinality (PDF): pages × |set measurable sides|; gutter is never its own unit.
+    expected_margins = _expected_margin_sides(rules)
+    raw_gutter = (rules.get("margins_inches") or {}).get("gutter")
+    gutter = 0.0
+    if raw_gutter is not None and not (isinstance(raw_gutter, str) and rule_unset(raw_gutter)):
+        try:
+            gutter = float(raw_gutter)
+        except (TypeError, ValueError):
+            gutter = 0.0
     if gutter > 0 and "left" in expected_margins:
         # A binding gutter is added to the inside (left) margin.
         expected_margins["left"] = round(expected_margins["left"] + gutter, 3)
@@ -2935,6 +3045,7 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
     body_right = 0.0 if is_pdf else _docx_body_indent(units, "right_indent_inches")
     landscape_rule = canonical_landscape_pages((rules.get("paper") or {}).get("landscape_pages"))
     figure_pages = _table_or_figure_pages(parsed, units) if landscape_rule == LANDSCAPE_TABLES_FIGURES else set()
+    edge_sides = {"top", "bottom", "left", "right"}
 
     for page, width, height, source in sources:
         page_loc = _location(page if page is not None else 0, None, "Margins")
@@ -2983,9 +3094,14 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
                 )
 
         if is_pdf:
-            actual_margins = _pdf_page_margins(source, rules)
-            if actual_margins:
+            # Per-page body clearance, then document-level top/bottom fill, then chrome.
+            # Never drop a whole page when only some sides are measurable — each set
+            # side is observed independently so units_checked stays accurate.
+            actual_margins = _pdf_page_margins(source, rules) or {}
+            if page_setup:
                 actual_margins.update(page_setup)
+            # Header/Footer distances are independent of body-edge clearance.
+            actual_margins.update(_pdf_header_footer_margins(source, rules))
         else:
             # Body text sits at the page margin plus the paragraph indent, which is what a PDF shows.
             actual_margins = {
@@ -2995,27 +3111,52 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
             actual_margins.update(
                 {side: source.get(f"{side}_margin_inches") for side in ("left", "right")}
             )
-            if actual_margins["left"] is not None:
+            # Word Page Setup → Layout: Header / Footer from edge.
+            actual_margins["header"] = source.get("header_margin_inches")
+            actual_margins["footer"] = source.get("footer_margin_inches")
+            if actual_margins.get("left") is not None:
                 actual_margins["left"] = round(float(actual_margins["left"]) + body_left, 3)
-            if actual_margins["right"] is not None:
+            if actual_margins.get("right") is not None:
                 actual_margins["right"] = round(float(actual_margins["right"]) + body_right, 3)
 
-        if not expected_margins or not actual_margins:
+        if not expected_margins:
             continue
 
         # Score each side on its own so one mismatch cannot force Margins to 0%.
         for side, expected_value in expected_margins.items():
             actual = actual_margins.get(side)
             if actual is None:
+                # No measurable chrome / page setup for this side → undetermined, no unit.
                 continue
             actual = float(actual)
-            delta = _margin_delta(actual, expected_value, pdf_clearance=True)
+            # Body edges: clearance (too small fails). Header/Footer from edge: near-exact.
+            clearance = side in edge_sides
+            delta = _margin_delta(actual, expected_value, pdf_clearance=clearance)
             side_ok = delta <= 0
             stats.observe(side_ok)
             if side_ok:
                 continue
             severity = _margin_severity(delta)
-            if is_pdf:
+            if side in {"header", "footer"}:
+                edge = "top" if side == "header" else "bottom"
+                label = "Header" if side == "header" else "Footer"
+                detail = (
+                    f"The {label.lower()} sits about {actual:g}\" from the {edge} edge; "
+                    f"the format requires {expected_value:g}\". "
+                    f"Difference after tolerance: {delta:.2f}\"."
+                )
+                advice = (
+                    f"In Page Setup → Layout, set {label} to {expected_value:g} inches "
+                    f"from the {edge} edge."
+                    if not is_pdf
+                    else (
+                        f"Move the {label.lower()} so it starts {expected_value:g}\" from the "
+                        f"{edge} edge of the page."
+                    )
+                )
+                title = f"{label} margin differs"
+                summary = f"The {label.lower()} margin does not match the uploaded format mechanics."
+            elif is_pdf:
                 detail = (
                     f"Body text on this page starts about {actual:g}\" from the {side} edge "
                     f"(clearance). The format requires at least {expected_value:g}\". "
@@ -3025,6 +3166,8 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
                     f"Increase the {side} page margin so body text stays at least "
                     f"{expected_value:g}\" from the {side} edge (headers/footers excluded)."
                 )
+                title = f"{side.title()} margin differs"
+                summary = f"The {side} margin does not match the uploaded format mechanics."
             else:
                 detail = (
                     f"Body text on this page sits {actual:g}\" from the {side} edge "
@@ -3035,11 +3178,13 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
                     f"In Page Setup → Margins, set {side} to exactly {expected_value:g} inches "
                     f"to match the format mechanics."
                 )
+                title = f"{side.title()} margin differs"
+                summary = f"The {side} margin does not match the uploaded format mechanics."
             collector.add(
                 f"{side}_margin",
                 severity,
-                f"{side.title()} margin differs",
-                f"The {side} margin does not match the uploaded format mechanics.",
+                title,
+                summary,
                 detail,
                 advice,
                 _margin_side_location(page, side, body_by_page),

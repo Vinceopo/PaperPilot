@@ -290,10 +290,12 @@ class AnalyzerEdgeCaseTests(ScoringAssertions):
         result = self.scan([para(i, lines=6) for i in range(30)])
         self.assertGreater(result["page_count"], 1)
         margins_checked = by_category(result)["Margins"]["units_checked"]
-        # Four sides per measured page; title-like / empty pages may be skipped.
-        self.assertGreaterEqual(margins_checked, 4)
-        self.assertEqual(margins_checked % 4, 0)
-        self.assertLessEqual(margins_checked, 4 * result["page_count"])
+        # DOCX: one observe per set side per section (not per rendered page).
+        # RULES sets four body sides; gutter is never its own unit.
+        set_sides = 4
+        self.assertGreaterEqual(margins_checked, set_sides)
+        self.assertEqual(margins_checked % set_sides, 0)
+        self.assertLessEqual(margins_checked, set_sides * max(1, result["page_count"]))
 
     def test_15_multiple_sections(self):
         paragraphs = []
