@@ -1,0 +1,301 @@
+{
+  "tag": "after_fix",
+  "pdf": "C:\\Users\\vince\\Downloads\\Captions Testing.pdf",
+  "page_count": 8,
+  "overall": 58.4868154158215,
+  "units": {
+    "checked": 546,
+    "passed": 58,
+    "failed": 488,
+    "undetermined": 0
+  },
+  "breakdown": {
+    "Fonts": {
+      "checked": 493,
+      "passed": 12,
+      "failed": 481,
+      "undetermined": 0,
+      "percent": 2.4340770791075053,
+      "status": "fail"
+    },
+    "Margins": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    },
+    "Indentation": {
+      "checked": 6,
+      "passed": 6,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": 100.0,
+      "status": "pass"
+    },
+    "Spacing": {
+      "checked": 40,
+      "passed": 36,
+      "failed": 4,
+      "undetermined": 0,
+      "percent": 90.0,
+      "status": "fail"
+    },
+    "Alignment": {
+      "checked": 4,
+      "passed": 4,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": 100.0,
+      "status": "pass"
+    },
+    "Pagination": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    },
+    "Captions": {
+      "checked": 3,
+      "passed": 0,
+      "failed": 3,
+      "undetermined": 0,
+      "percent": 0.0,
+      "status": "fail"
+    },
+    "Citations": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    }
+  },
+  "issue_type_count": 6,
+  "issue_location_counts": {
+    "font_size": 467,
+    "font_size_caption": 14,
+    "line_spacing": 4,
+    "figure_caption_line_structure": 2,
+    "table_caption_line_structure": 1,
+    "table_caption_missing": 3
+  },
+  "issues_by_type": {
+    "font_size": 1,
+    "font_size_caption": 1,
+    "line_spacing": 1,
+    "figure_caption_line_structure": 1,
+    "table_caption_line_structure": 1,
+    "table_caption_missing": 1
+  },
+  "issues": [
+    {
+      "issue_type": "font_size",
+      "title": "body text font size differs",
+      "detail": "",
+      "location_count": 467,
+      "locations": [
+        {
+          "page": 1,
+          "excerpt": "The",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "diagram",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "below",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "presents",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "the",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "flow",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "of",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "the",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "font_size_caption",
+      "title": "caption font size differs",
+      "detail": "",
+      "location_count": 14,
+      "locations": [
+        {
+          "page": 2,
+          "excerpt": "Figure",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "1",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "Flow",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "of",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "the",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "Study",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "Table",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "1",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "line_spacing",
+      "title": "Line spacing differs",
+      "detail": "",
+      "location_count": 4,
+      "locations": [
+        {
+          "page": 2,
+          "excerpt": "submission.",
+          "measured": "3.63",
+          "expected": "1.5"
+        },
+        {
+          "page": 2,
+          "excerpt": "Comparative Matrix",
+          "measured": "2",
+          "expected": "1.5"
+        },
+        {
+          "page": 3,
+          "excerpt": "Software Engineering Methodology",
+          "measured": "1.99",
+          "expected": "1.5"
+        },
+        {
+          "page": 3,
+          "excerpt": "The Agile software development life cycle model has been chosen as the preferred",
+          "measured": "4.90548",
+          "expected": "1.5"
+        }
+      ]
+    },
+    {
+      "issue_type": "figure_caption_line_structure",
+      "title": "Figure caption line structure differs",
+      "detail": "",
+      "location_count": 2,
+      "locations": [
+        {
+          "page": 2,
+          "excerpt": "Figure 1: Flow of the Study Flow of the Study",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        },
+        {
+          "page": 4,
+          "excerpt": "Figure 2: Agile Methodology Agile Methodology",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        }
+      ]
+    },
+    {
+      "issue_type": "table_caption_line_structure",
+      "title": "Table caption line structure differs",
+      "detail": "",
+      "location_count": 1,
+      "locations": [
+        {
+          "page": 3,
+          "excerpt": "Table 1 COMPARATIVE MATRIX COMPARATIVE MATRIX",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        }
+      ]
+    },
+    {
+      "issue_type": "table_caption_missing",
+      "title": "Table is missing its caption",
+      "detail": "",
+      "location_count": 3,
+      "locations": [
+        {
+          "page": 2,
+          "excerpt": "INPUT PROCESS OUTPUT",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 4,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 4,
+          "excerpt": "Agile Phase Sprint 5 Sprint 6 Sprint 7 Sprint 8",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    }
+  ]
+}

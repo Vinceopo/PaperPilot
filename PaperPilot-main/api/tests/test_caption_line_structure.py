@@ -404,6 +404,41 @@ class CaptionLineStructureCheckTests(unittest.TestCase):
                 excerpt = (loc.get("excerpt") or "").lower()
                 self.assertNotIn("this table presents", excerpt)
 
+    def test_long_body_note_right_under_label_never_becomes_title(self):
+        """Bare Table N + long body sentence must not invent a two-line caption title."""
+        from app.compliance import _caption_title_candidate, _looks_like_caption_body_prose, TABLE_LABEL_RE
+
+        prose = (
+            "The comparison matrix summarizes related tools across formatting support, "
+            "limitations, platforms, and monetization options for this study."
+        )
+        self.assertTrue(_looks_like_caption_body_prose(prose))
+        self.assertFalse(_caption_title_candidate(prose, TABLE_LABEL_RE))
+
+        rules = {
+            "table_layout_requirements": [
+                "Table number with its title on the next line in capital letters"
+            ]
+        }
+        units = [
+            {
+                **_unit("Table 1", line_index=0),
+                "bbox": [72, 200, 160, 214],
+                "spans": [{"text": "Table 1", "bold": True, "italic": False, "underline": False}],
+            },
+            {
+                **_unit(prose, line_index=1),
+                "role": "body",
+                "bbox": [72, 220, 520, 248],
+            },
+        ]
+        collector = IssueCollector()
+        _check_captions(units, rules, collector, CategoryStats())
+        for issue in collector.result():
+            for loc in issue.get("locations") or []:
+                excerpt = (loc.get("excerpt") or "").lower()
+                self.assertNotIn("comparison matrix summarizes", excerpt)
+
 
 class EmbodiedTemplateFillTests(unittest.TestCase):
     def test_embodied_styles_fill_unset_fields(self):

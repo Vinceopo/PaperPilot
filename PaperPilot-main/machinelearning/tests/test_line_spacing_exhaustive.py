@@ -277,8 +277,9 @@ class LineSpacingExhaustiveTests(unittest.TestCase):
         collector = IssueCollector()
         _check_spacing(units, {"line_spacing": 1.5}, stats, collector)
         self.assertEqual(collector.result(), [])
-        # Above-pair + below-pair only (across-figure pair is not a unit).
-        self.assertEqual(stats.checked, 2)
+        # Above-pair + below-pair (across-figure text pair is not a unit) plus the
+        # separate object→paragraph gap unit when that gap matches the rule.
+        self.assertEqual(stats.checked, 3)
         self.assertEqual(stats.failed, 0)
 
     def test_unset_line_spacing_raises_no_issue(self):
@@ -501,11 +502,13 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
                         page_height=case["page_h"],
                     )
                 )
+            caption_y = None
             if case["caption_below"]:
+                caption_y = case["obj"][3] + 2.0
                 units.append(
                     self._line(
                         "Table 1. Caption under the object describing the synthetic grid.",
-                        case["obj"][3] + 2.0,
+                        caption_y,
                         line=len(units),
                         size=size,
                         x0=x0,
@@ -515,7 +518,12 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
                         page_height=case["page_h"],
                     )
                 )
-            y = case["obj"][3] + (size + 24.0 if case["caption_below"] else 16.0)
+            # Place the first body line at one required pitch below the caption
+            # (or object ink) so the new object→paragraph unit matches the rule.
+            if caption_y is not None:
+                y = caption_y + pitch
+            else:
+                y = case["obj"][3] + 16.0
             units.append(
                 self._line(
                     "Body line below object one resumes manuscript text at required leading.",
@@ -547,8 +555,16 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
             self.assertEqual(collector.result(), [], msg=case)
             self.assertEqual(stats.failed, 0, msg=case)
             self.assertEqual(stats.checked, stats.failed + (stats.checked - stats.failed))
-            # Above-pair + below-pair only; across-object / inside-object / caption skipped.
-            self.assertEqual(stats.checked, 2, msg=case)
+            # Intended unit change: still 2 text↔text pairs (above + below), and a
+            # separate object→paragraph gap unit when that gap matches the rule.
+            # Across-object text pairs stay excluded. Undersized object gaps are
+            # not evaluated (not pass, not fail).
+            self.assertGreaterEqual(stats.checked, 2, msg=case)
+            if case["caption_below"]:
+                self.assertEqual(stats.checked, 3, msg=case)
+            else:
+                self.assertEqual(stats.checked, 2, msg=case)
+                self.assertGreaterEqual(stats.undetermined, 1, msg=case)
 
     def test_true_wrong_spacing_still_flagged_around_objects(self):
         size = 12.0
@@ -566,6 +582,8 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
         self.assertIn("line_spacing", collector.items)
         self.assertEqual(len(collector.items["line_spacing"]["locations"]), 1)
         self.assertEqual(stats.failed, 1)
+        # Above text pair + below text pair + matching object→paragraph unit.
+        self.assertEqual(stats.checked, 3)
         self.assertEqual(stats.checked, stats.failed + (stats.checked - stats.failed))
         loc = collector.items["line_spacing"]["locations"][0]
         self.assertEqual(loc.get("page"), 1)
@@ -603,7 +621,7 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
                 ),
                 self._line(
                     "Below one resumes after the object at the required leading value.",
-                    layout["obj"][3] + 40.0,
+                    layout["obj"][3] + 3.0 + pitch,
                     size=layout["size"],
                     x0=x0,
                     x1=x1,
@@ -611,7 +629,7 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
                 ),
                 self._line(
                     "Below two stays matched to the same required leading multiple.",
-                    layout["obj"][3] + 40.0 + pitch,
+                    layout["obj"][3] + 3.0 + 2 * pitch,
                     size=layout["size"],
                     x0=x0,
                     x1=x1,
@@ -622,7 +640,8 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
             collector = IssueCollector()
             _check_spacing(units, {"line_spacing": layout["rule"]}, stats, collector)
             self.assertEqual(collector.result(), [], msg=layout)
-            self.assertEqual(stats.checked, 2, msg=layout)
+            # 2 text↔text pairs + 1 object→paragraph unit (caption-below gap matches).
+            self.assertEqual(stats.checked, 3, msg=layout)
             self.assertEqual(stats.failed, 0, msg=layout)
 
     def test_document_without_objects_unchanged(self):
@@ -666,7 +685,7 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
             self.assertEqual(collector.result(), [])
             self.assertFalse(stats.applicable)
             self.assertEqual(stats.checked, 0)
->>>>>>> 45d8f26 (Exclude table cells from line-spacing checks.)
+
 
 if __name__ == "__main__":
     unittest.main()

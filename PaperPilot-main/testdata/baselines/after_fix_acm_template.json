@@ -1,0 +1,421 @@
+{
+  "tag": "after_fix",
+  "pdf": "C:\\Users\\vince\\Downloads\\acm_template.pdf",
+  "page_count": 14,
+  "overall": 33.794376800675394,
+  "units": {
+    "checked": 5682,
+    "passed": 1269,
+    "failed": 4413,
+    "undetermined": 44
+  },
+  "breakdown": {
+    "Fonts": {
+      "checked": 5341,
+      "passed": 1021,
+      "failed": 4320,
+      "undetermined": 0,
+      "percent": 19.11627036135555,
+      "status": "fail"
+    },
+    "Margins": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    },
+    "Indentation": {
+      "checked": 26,
+      "passed": 3,
+      "failed": 23,
+      "undetermined": 0,
+      "percent": 11.538461538461538,
+      "status": "fail"
+    },
+    "Spacing": {
+      "checked": 309,
+      "passed": 242,
+      "failed": 67,
+      "undetermined": 2,
+      "percent": 78.31715210355988,
+      "status": "fail"
+    },
+    "Alignment": {
+      "checked": 5,
+      "passed": 3,
+      "failed": 2,
+      "undetermined": 42,
+      "percent": 60.0,
+      "status": "fail"
+    },
+    "Pagination": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    },
+    "Captions": {
+      "checked": 1,
+      "passed": 0,
+      "failed": 1,
+      "undetermined": 0,
+      "percent": 0.0,
+      "status": "fail"
+    },
+    "Citations": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    }
+  },
+  "issue_type_count": 9,
+  "issue_location_counts": {
+    "font_size": 4306,
+    "font_size_caption": 14,
+    "alignment": 2,
+    "line_spacing": 67,
+    "figure_caption_missing": 2,
+    "first_line_indent": 23,
+    "table_caption": 1,
+    "table_caption_line_structure": 1,
+    "table_caption_missing": 3
+  },
+  "issues_by_type": {
+    "font_size": 1,
+    "font_size_caption": 1,
+    "alignment": 1,
+    "line_spacing": 1,
+    "figure_caption_missing": 1,
+    "first_line_indent": 1,
+    "table_caption": 1,
+    "table_caption_line_structure": 1,
+    "table_caption_missing": 1
+  },
+  "issues": [
+    {
+      "issue_type": "font_size",
+      "title": "body text font size differs",
+      "detail": "",
+      "location_count": 4306,
+      "locations": [
+        {
+          "page": 1,
+          "excerpt": "This",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "is",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "Short",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "Title",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "of",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "the",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "paper",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "used",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "font_size_caption",
+      "title": "caption font size differs",
+      "detail": "",
+      "location_count": 14,
+      "locations": [
+        {
+          "page": 3,
+          "excerpt": "Table",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "1",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "Styles",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "available",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "in",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "the",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "Word",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "template",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "alignment",
+      "title": "Alignment differs",
+      "detail": "",
+      "location_count": 2,
+      "locations": [
+        {
+          "page": 4,
+          "excerpt": "Figures are \u201cfloat elements\u201d which should be inserted after their first text reference, and have spe",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 9,
+          "excerpt": "vector_sum vector_sum + vector",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "line_spacing",
+      "title": "Line spacing differs",
+      "detail": "",
+      "location_count": 67,
+      "locations": [
+        {
+          "page": 1,
+          "excerpt": "This is the subtitle of the paper, this document both explains and embodies the submission format fo",
+          "measured": "3.06",
+          "expected": "1.5"
+        },
+        {
+          "page": 1,
+          "excerpt": "Third author's affiliation, possibly the same institution, xxxx@gmail.com",
+          "measured": "2.56",
+          "expected": "1.5"
+        },
+        {
+          "page": 1,
+          "excerpt": "be added to your paper.",
+          "measured": "2.42",
+          "expected": "1.5"
+        },
+        {
+          "page": 1,
+          "excerpt": "CCS CONCEPTS \u2022 Insert your first CCS term here \u2022 Insert your second CCS term here \u2022 Insert your thir",
+          "measured": "1.97",
+          "expected": "1.5"
+        },
+        {
+          "page": 1,
+          "excerpt": "number 3, Keyword number 4",
+          "measured": "2.08",
+          "expected": "1.5"
+        },
+        {
+          "page": 1,
+          "excerpt": "automatically generated when manuscripts are processed after acceptance.",
+          "measured": "8.28",
+          "expected": "1.5"
+        },
+        {
+          "page": 2,
+          "excerpt": "document. Save as you go and backup your work regularly!",
+          "measured": "2.57",
+          "expected": "1.5"
+        },
+        {
+          "page": 2,
+          "excerpt": "and select the document language from the pop-up.",
+          "measured": "2.57",
+          "expected": "1.5"
+        }
+      ]
+    },
+    {
+      "issue_type": "figure_caption_missing",
+      "title": "Figure is missing its caption",
+      "detail": "",
+      "location_count": 2,
+      "locations": [
+        {
+          "page": 5,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 6,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "first_line_indent",
+      "title": "First-line indentation differs",
+      "detail": "",
+      "location_count": 23,
+      "locations": [
+        {
+          "page": 1,
+          "excerpt": "Submission Template for ACM Papers",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "This submission template allows authors to submit their",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "It is beneficial to create your document in",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "All style elements are specified in this template",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "1.1 Accessibility",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "To increase the accessibility of your manuscript, you",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "To set the document language, click the Review",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 2,
+          "excerpt": "1.2 More about the submission template",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "table_caption",
+      "title": "Table title is not in the required caption form",
+      "detail": "",
+      "location_count": 1,
+      "locations": [
+        {
+          "page": 3,
+          "excerpt": "Styles available in the Word template",
+          "measured": "Styles available in the Word template",
+          "expected": "ALL CAPS title"
+        }
+      ]
+    },
+    {
+      "issue_type": "table_caption_line_structure",
+      "title": "Table caption line structure differs",
+      "detail": "",
+      "location_count": 1,
+      "locations": [
+        {
+          "page": 3,
+          "excerpt": "Table 1: Styles available in the Word template Styles available in the Word template",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        }
+      ]
+    },
+    {
+      "issue_type": "table_caption_missing",
+      "title": "Table is missing its caption",
+      "detail": "",
+      "location_count": 3,
+      "locations": [
+        {
+          "page": 8,
+          "excerpt": "2. Right click on the inserted picture and select the Format Picture option.",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 11,
+          "excerpt": "Donald E. Knuth. 1997. The Art of Computer Programming, Vol. 1: Fundamental Algorithms (3rd. ed.). A",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 14,
+          "excerpt": "Authors\u2019 background",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    }
+  ]
+}

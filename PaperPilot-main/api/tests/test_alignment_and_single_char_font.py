@@ -1761,5 +1761,162 @@ class SingleCharacterFontTests(unittest.TestCase):
         self.assertNotIn("font_family", collector.items)
 
 
+class JustifyVsLeftWithoutSpanGapsTests(unittest.TestCase):
+    """Justified PDF lines without measurable word-gap spans must not become 'left'."""
+
+    def test_near_flush_right_without_gap_spans_not_left(self):
+        column = (72.0, 540.0)
+        # Full-measure lines with no per-word span boxes (gap_stretch → None).
+        lines = [
+            _pdf_body_line(
+                "The study brings multiple benefits to various stakeholders involved in research work.",
+                line=0,
+                para=0,
+                x0=72.0,
+                x1=528.0,
+                y0=120.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "These groups include students preparing manuscripts and advisers reviewing drafts carefully.",
+                line=1,
+                para=0,
+                x0=72.0,
+                x1=535.0,
+                y0=138.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Institutions also gain clearer compliance feedback before final academic submission occurs.",
+                line=2,
+                para=0,
+                x0=72.0,
+                x1=530.0,
+                y0=156.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Short end.",
+                line=3,
+                para=0,
+                x0=72.0,
+                x1=160.0,
+                y0=174.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        for unit in lines:
+            unit["spans"] = [{"text": unit["text"], "size": 12.0, "bbox": list(unit["bbox"])}]
+            unit["role"] = "body"
+        actual = _classify_block_alignment(lines[:-1], floor_lines=lines)
+        self.assertNotEqual(actual, "left")
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        explanations = " ".join(
+            loc.get("explanation") or ""
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        )
+        self.assertNotIn("left-aligned", explanations)
+
+    def test_true_left_with_constant_gaps_still_left(self):
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Left aligned body line one keeps natural word spacing and a ragged right edge.",
+                line=0,
+                para=0,
+                x0=72.0,
+                x1=480.0,
+                y0=120.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Left aligned body line two also ends well before the column right margin here.",
+                line=1,
+                para=0,
+                x0=72.0,
+                x1=460.0,
+                y0=138.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Left aligned body line three stays ragged on the right with constant gaps.",
+                line=2,
+                para=0,
+                x0=72.0,
+                x1=450.0,
+                y0=156.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        self.assertEqual(_classify_block_alignment(lines), "left")
+
+
+class RoleBasedAlignmentEligibilityTests(unittest.TestCase):
+    """Body prose that mentions Table/Figure must still be alignment-evaluated."""
+
+    def test_body_paragraph_starting_with_table_shows_is_evaluated(self):
+        column = (72.0, 540.0)
+        lines = [
+            _pdf_body_line(
+                "Table 3 shows the measured values collected during the validation period for this study.",
+                line=0,
+                para=0,
+                x0=108.0,
+                x1=540.0,
+                y0=120.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "The same paragraph continues with justified gaps that meet the column right edge.",
+                line=1,
+                para=0,
+                x0=72.0,
+                x1=540.0,
+                y0=138.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "A third justified line keeps both edges flush with stretched inter-word spaces.",
+                line=2,
+                para=0,
+                x0=72.0,
+                x1=540.0,
+                y0=156.0,
+                column=column,
+                spacing="justify",
+            ),
+            _pdf_body_line(
+                "Short end.",
+                line=3,
+                para=0,
+                x0=72.0,
+                x1=180.0,
+                y0=174.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        for unit in lines:
+            unit["role"] = "body"
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(lines, {"alignment": "justify"}, stats, collector)
+        self.assertGreaterEqual(stats.checked, 1)
+        self.assertEqual(stats.failed, 0)
+        self.assertNotIn("alignment", collector.items)
+
+
 if __name__ == "__main__":
     unittest.main()

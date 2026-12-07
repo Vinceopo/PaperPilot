@@ -304,6 +304,61 @@ class IndentPdfCleanDirtyTests(unittest.TestCase):
         self.assertEqual(collector.result(), [])
         self.assertEqual(stats.failed, 0)
 
+    def test_body_after_page_top_table_missing_indent_is_flagged(self):
+        """First body under a page-top Table/Figure must still be indent-checked.
+
+        page_top_body may skip soft wraps across a break, but not a real paragraph
+        that opens below an object. Line spacing separately measures that gap.
+        """
+        doc = fitz.open()
+        page0 = doc.new_page(width=PAGE_W, height=PAGE_H)
+        page0.insert_text(
+            (BODY_LEFT + 36, 100),
+            "Prior page body paragraph with half inch indent opening line here.",
+            fontsize=11,
+            fontname="helv",
+        )
+        page0.insert_text(
+            (BODY_LEFT, 116),
+            "Prior page continuation flush left on the body edge of the column.",
+            fontsize=11,
+            fontname="helv",
+        )
+        page1 = doc.new_page(width=PAGE_W, height=PAGE_H)
+        table_top, table_left = 72.0, BODY_LEFT
+        col_w, row_h = 200.0, 22.0
+        for r in range(3):
+            for c in range(2):
+                x0 = table_left + c * col_w
+                y0 = table_top + r * row_h
+                page1.draw_rect(fitz.Rect(x0, y0, x0 + col_w, y0 + row_h), color=(0, 0, 0), width=0.8)
+                page1.insert_text((x0 + 8, y0 + 14), f"Cell {r}-{c}", fontsize=10, fontname="helv")
+        y = table_top + 3 * row_h + 36
+        page1.insert_text(
+            (BODY_LEFT, y),
+            "Body after the table opens flush left missing the required half inch indent.",
+            fontsize=11,
+            fontname="helv",
+        )
+        page1.insert_text(
+            (BODY_LEFT, y + 16),
+            "Full width continuation line that reaches near the right margin of the page body.",
+            fontsize=11,
+            fontname="helv",
+        )
+        data = doc.tobytes()
+        doc.close()
+
+        parsed = _parse(data)
+        stats, collector, _units = _run_indent(parsed, {"first_line_indent_inches": 0.5})
+        self.assertGreaterEqual(stats.failed, 1)
+        excerpts = " ".join(
+            (loc.get("excerpt") or "")
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        ).lower()
+        self.assertIn("body after the table", excerpts)
+
     def test_ignore_rule_zero_units(self):
         data = _pdf_with_paragraphs(
             [
@@ -889,6 +944,66 @@ class IndentFalseNegativeAndFalsePositiveTests(unittest.TestCase):
             for loc in issue.get("locations") or []
         ]:
             self.assertNotIn("Diagram", loc.get("excerpt") or "")
+
+    def test_amount_wrap_not_heading1_zero_indent_false_positive(self):
+        """Live FP: '500 for domain…' as Heading 1 broke the para; next line got 0\" indent.
+
+        Budget prose after a table often wraps onto a bare amount. That shape must stay
+        body so indent/alignment/spacing keep one paragraph.
+        """
+        from app.compliance import _annotate_roles, _unit_location
+        from app.indent_check import check_pdf_indentation, indent_prose_paragraphs
+
+        units = [
+            _unit(
+                0,
+                100,
+                BODY_LEFT + 36,
+                "The project allocates Php 250 for UI tools, Php",
+                x1=PAGE_W - 80,
+            ),
+            _unit(
+                0,
+                116,
+                BODY_LEFT,
+                "500 for domain registration and Php",
+                x1=BODY_LEFT + 210,
+            ),
+            _unit(
+                0,
+                132,
+                BODY_LEFT,
+                "1,500 for web hosting to ensure the website remains accessible online.",
+                x1=PAGE_W - 90,
+            ),
+        ]
+        _annotate_roles(
+            units,
+            {
+                "font": {
+                    "heading1_size": 14,
+                    "body_size": 11,
+                    "heading_styles": {"heading1": {"bold": "Yes"}},
+                }
+            },
+        )
+        for unit in units:
+            self.assertEqual(unit.get("role"), "body", msg=unit.get("text"))
+
+        paras = indent_prose_paragraphs(units)
+        self.assertEqual(len(paras), 1, msg=[(p["lines"][0]["text"][:40], len(p["lines"])) for p in paras])
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            units,
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
 
     def test_borderless_role_table_wraps_excluded_from_indent(self):
         """Right-column wraps of a borderless role/description table must not score as body indent.

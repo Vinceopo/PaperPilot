@@ -1436,6 +1436,24 @@ def _block_edge_consistency_tol(
     return max(parts)
 
 
+def _classify_paragraph_block_alignment(
+    paragraph: list[dict],
+    *,
+    qualifying: list[dict] | None = None,
+) -> str | None:
+    """Paragraph-level alignment beside ``_pdf_alignment`` (unchanged).
+
+    Switches the alignment check to block geometry via
+    ``_classify_block_alignment``, which already drops first-line indent from
+    left-edge evidence and ignores the short last line when provided as
+    ``floor_lines``. Never classifies a single line. Weak evidence → None.
+    """
+    boxed = [unit for unit in (qualifying or paragraph) if _has_box(unit)]
+    if len(boxed) < 2:
+        return None
+    return _classify_block_alignment(boxed, floor_lines=paragraph)
+
+
 def _classify_block_alignment(
     lines: list[dict],
     *,
@@ -1684,9 +1702,11 @@ def _classify_block_alignment(
         ):
             return "right"
 
-    # Justify only with BOTH (a) flush/near-flush right edge and (b) stretched word gaps.
-    # Floor peers may include the short last line excluded from measure.
-    if left_flush and right_flush and gap_stretch is True:
+    # Both edges flush: justify when stretch is proven or unmeasurable. Never invent
+    # left for full-measure blocks (live FP on justified body under tables/figures).
+    if left_flush and right_flush:
+        if gap_stretch is False:
+            return None
         return "justify"
     # Extraction jitter / merged short peer: stretch proven + left flush. Prefer
     # justify when a majority of measure lines meet the column right; never call
@@ -1702,9 +1722,18 @@ def _classify_block_alignment(
         # Stretch without a right-flush majority → undetermined, not left.
         return None
 
-    # Ragged right + consistent left → left-aligned (only when gaps are not stretched).
+    # Ragged right + consistent left → left ONLY when gaps are proven constant.
+    # PDF lines often lack usable inter-word spans (gap_stretch is None). Calling
+    # those "left" mass-false-positives justified body as left-aligned. Near-flush
+    # right edges with unknown stretch → justify; otherwise undetermined.
     if left_flush and not right_flush:
-        return "left"
+        if gap_stretch is False:
+            return "left"
+        near_tol = max(edge_tol, 2.0 * (med_space or edge_tol))
+        near_hits = sum(1 for right_gap in right_gaps if right_gap <= near_tol)
+        if near_hits >= max(2, (len(right_gaps) + 1) // 2):
+            return "justify"
+        return None
 
     return None
 
@@ -1917,16 +1946,43 @@ HEADING_MAX_CHARS = 120
 HEADING_MAX_WORDS = 15
 # Outline numbers only (1 / 10 / 1.1). Cap first segment at 3 digits so year
 # ranges like "2020 - 2022 Senior High …" are never treated as Heading 1.
+# Shape alone is not enough: bare amounts ("500 for domain…") also match.
 NUMBERED_HEADING_RE = re.compile(r"^\d{1,3}(?:\.\d+){0,5}\s+\S")
 YEAR_RANGE_HEADING_RE = re.compile(r"^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}\b")
+
+
+def _is_numbered_outline_heading(text: str) -> bool:
+    """True for outline titles ('1 Intro', '1.1 Background'), not body amounts.
+
+    Live FP: wrap lines like '500 for domain registration…' matched the numbered
+    shape, became Heading 1 (font-size cascade on every word), then broke the
+    paragraph so the next flush line ('1,500 for web hosting…') scored as a
+    0-inch first-line indent — with alignment/spacing fragments following.
+    """
+    value = (text or "").strip()
+    if not value or YEAR_RANGE_HEADING_RE.match(value):
+        return False
+    if not NUMBERED_HEADING_RE.match(value):
+        return False
+    number_token = value.split()[0]
+    # Dotted outline (1.1 / 2.3.1) is already structural — keep it.
+    if "." in number_token:
+        return True
+    rest = value[len(number_token) :].strip()
+    if not rest:
+        return False
+    # Bare integer + lowercase prose ("500 for…", "12 of…") is body, not a title.
+    first = rest.split()[0]
+    if first[:1].islower():
+        return False
+    # Remainder must still look like a short title / section label.
+    return _is_short_standalone_title(rest) or _is_section_heading_title(rest)
 
 
 def _numbered_heading_role(text: str, defined, heading_sizes) -> str | None:
     """Map '1 …' → heading1, '1.1 …' → heading2, clamped to levels that have rules."""
     value = text or ""
-    if YEAR_RANGE_HEADING_RE.match(value):
-        return None
-    if not NUMBERED_HEADING_RE.match(value):
+    if not _is_numbered_outline_heading(value):
         return None
     prefix = re.sub(r"[^\d.]+$", "", value.split()[0])
     depth = min(6, max(1, prefix.count(".") + 1))
@@ -1993,7 +2049,7 @@ def _is_structural_heading_text(text: str) -> bool:
         return len(rest) <= 48
     if YEAR_RANGE_HEADING_RE.match(value):
         return False
-    if NUMBERED_HEADING_RE.match(value) and len(value.split()) <= HEADING_MAX_WORDS:
+    if _is_numbered_outline_heading(value) and len(value.split()) <= HEADING_MAX_WORDS:
         return True
     return False
 
@@ -2107,7 +2163,7 @@ def _section_title_confidence(unit: dict, text: str, body_size: float | None) ->
         score += 0.05 if body_sized else 0.35
     elif _is_section_heading_title(value):
         score += 0.3
-    if NUMBERED_HEADING_RE.match(value):
+    if _is_numbered_outline_heading(value):
         score += 0.35
     if body_size is not None and size is not None and float(size) >= float(body_size) + 0.6:
         score += 0.2
@@ -2339,6 +2395,373 @@ def _lowest_defined_heading(defined: set[str]) -> str | None:
     return min(defined, key=lambda role: int(role[len("heading") :]))
 
 
+def _normalize_font_face(font: str | None) -> str | None:
+    """Strip style suffixes so caption label/title faces compare as the same family."""
+    if not font:
+        return None
+    face = str(font).strip()
+    if not face or face == "inherited":
+        return None
+    face = re.sub(
+        r"(?i)[,+]?\s*(bold|italic|oblique|regular|medium|light|black|heavy|roman|mt|ps)\b",
+        "",
+        face,
+    )
+    face = re.sub(r"[-\s_]+", "", face).lower()
+    return face or None
+
+
+def _line_attr_majority(unit: dict, attr: str, threshold: float = 0.55) -> bool | None:
+    """True/False when pieces expose ``attr``; None when the parser did not measure it."""
+    pieces = unit.get("spans") or unit.get("line_runs")
+    if pieces is None:
+        pieces = unit.get("runs") or []
+    if not pieces:
+        return None
+    if not any(attr in piece for piece in pieces):
+        return None
+    total = matched = 0
+    for piece in pieces:
+        length = len(re.sub(r"\s", "", str(piece.get("text") or "")))
+        if length <= 0:
+            continue
+        total += length
+        if piece.get(attr):
+            matched += length
+    if total <= 0:
+        return None
+    return matched >= threshold * total
+
+
+def _caption_style_signature(unit: dict) -> tuple | None:
+    """Document-derived style key for caption continuation (face + size; weight optional)."""
+    font, size = _dominant_font_sample(unit)
+    if size is None:
+        size = _dominant_size(unit)
+    if size is None:
+        return None
+    face = _normalize_font_face(font)
+    return (face, round(float(size), 1))
+
+
+def _caption_styles_compatible(label: dict, candidate: dict) -> bool | None:
+    """True when faces/sizes match; False on hard mismatch; None when unmeasurable (uncertain)."""
+    left = _caption_style_signature(label)
+    right = _caption_style_signature(candidate)
+    if left is None or right is None:
+        return None
+    face_l, size_l = left
+    face_r, size_r = right
+    if face_l and face_r and face_l != face_r:
+        return False
+    if abs(float(size_l) - float(size_r)) > SIZE_TOLERANCE:
+        return False
+    return True
+
+
+def _page_body_line_pitch(units: list[dict], page: int) -> float | None:
+    """Median baseline-to-baseline pitch for body-like lines on one page (Rule #1)."""
+    rows: list[dict] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        if not (unit.get("text") or "").strip():
+            continue
+        role = unit.get("role") or "body"
+        if role in {"pagination", "empty", "table", "figure", "toc"}:
+            continue
+        rows.append(unit)
+    rows.sort(
+        key=lambda item: (
+            float(item["bbox"][1]),
+            float(item["bbox"][0]),
+            int(item.get("line_index") or 0),
+        )
+    )
+    gaps: list[float] = []
+    for prev, nxt in zip(rows, rows[1:]):
+        gap = float(nxt["bbox"][1]) - float(prev["bbox"][1])
+        if gap > 0:
+            gaps.append(gap)
+    if not gaps:
+        return None
+    gaps.sort()
+    return gaps[len(gaps) // 2]
+
+
+def _same_column_overlap(a: dict, b: dict) -> bool:
+    """True when two line boxes share horizontal span (same column / object band)."""
+    if not (_has_box(a) and _has_box(b)):
+        return True
+    left = max(float(a["bbox"][0]), float(b["bbox"][0]))
+    right = min(float(a["bbox"][2]), float(b["bbox"][2]))
+    return right > left
+
+
+def _looks_like_indented_body_opener(unit: dict, label: dict) -> bool:
+    """True when candidate left edge looks like a body first-line indent vs the label column."""
+    if not (_has_box(unit) and _has_box(label)):
+        return False
+    col_left, col_right = unit.get("column") or label.get("column") or (
+        0.0,
+        float(unit.get("page_width") or 612),
+    )
+    span = max(1.0, float(col_right) - float(col_left))
+    size = _dominant_size(unit) or _dominant_size(label) or 11.0
+    tol = _alignment_geom_tol(size, span)
+    unit_left = float(unit["bbox"][0])
+    label_left = float(label["bbox"][0])
+    # Body openers sit inward of the body/column edge; caption titles usually track the label.
+    indent_from_column = unit_left - float(col_left)
+    indent_from_label = unit_left - label_left
+    max_indent = max(0.75 * PT_PER_INCH, 0.22 * span)
+    min_indent = max(0.28 * PT_PER_INCH, 2.0 * tol)
+    if indent_from_label <= tol:
+        return False
+    return min_indent < indent_from_column <= max_indent
+
+
+def _caption_layout_cap(rules: dict, kind: str) -> int | None:
+    """Max caption lines from Format Fields (1 or 2), or None when structure is unset."""
+    raw = (
+        rules.get("table_layout_requirements") or rules.get("table_layout")
+        if kind == "table"
+        else rules.get("figure_layout_requirements") or rules.get("figure_layout")
+    )
+    if rule_unset(raw):
+        return None
+    structure = _parse_caption_line_structure(raw)
+    if structure == CAPTION_LINE_ONE:
+        return 1
+    if structure in {CAPTION_LINE_LABEL_TITLE, CAPTION_LINE_TITLE_LABEL}:
+        return 2
+    return None
+
+
+def _extend_caption_roles(units: list[dict], rules: dict) -> None:
+    """Mark caption continuations from style + body pitch; never absorb body notes.
+
+    Source of truth for caption extent used by spacing, alignment, and caption checks.
+    Ambiguous neighbors become ``uncertain`` (not evaluated), not caption and not body evidence.
+    """
+    table_cap = _caption_layout_cap(rules, "table")
+    figure_cap = _caption_layout_cap(rules, "figure")
+    pitch_by_page: dict[int, float | None] = {}
+
+    for index, unit in enumerate(units):
+        if (unit.get("role") or "") != "caption":
+            continue
+        text = (unit.get("text") or "").strip()
+        if not text:
+            continue
+        if (TABLE_LABEL_RE.match(text) or TABLE_CAPTION_RE.match(text)) and not _is_caption_prose_reference(
+            text
+        ):
+            kind = "table"
+            pattern = TABLE_LABEL_RE
+            cap = table_cap
+        elif (FIGURE_LABEL_RE.match(text) or FIGURE_CAPTION_RE.match(text)) and not _is_caption_prose_reference(
+            text
+        ):
+            kind = "figure"
+            pattern = FIGURE_LABEL_RE
+            cap = figure_cap
+        else:
+            # Already a continuation from soft-wrap / prior pass.
+            continue
+        # One-line layout: label already carries the caption; do not absorb neighbors.
+        if cap == 1:
+            match = pattern.match(text)
+            if match and _caption_template_inline_title(match):
+                unit["role_evidence"] = "caption_label_one_line"
+            continue
+        page = int(unit.get("page_index") or 0)
+        if page not in pitch_by_page:
+            pitch_by_page[page] = _page_body_line_pitch(units, page)
+        pitch = pitch_by_page[page]
+        # Table-heavy pages may lack body peers — fall back to document median pitch.
+        if not pitch:
+            if None not in pitch_by_page:
+                pitches = [
+                    _page_body_line_pitch(units, p)
+                    for p in {int(u.get("page_index") or 0) for u in units}
+                ]
+                pitches = [value for value in pitches if value]
+                pitch_by_page[None] = (
+                    sorted(pitches)[len(pitches) // 2] if pitches else None
+                )
+            pitch = pitch_by_page.get(None)
+        label_h = (
+            max(8.0, float(unit["bbox"][3]) - float(unit["bbox"][1]))
+            if _has_box(unit)
+            else float(_dominant_size(unit) or 11.0)
+        )
+        size_pt = float(_dominant_size(unit) or 11.0)
+        # Continuations must sit within a band derived from this page's body pitch
+        # (and the label's own geometry when pitch is unknown). Allow up to 2×
+        # pitch so a caption-leading blank between label and title is not treated
+        # as a new body paragraph (Rule #1: multiples of document pitch / label h).
+        if pitch and pitch > 0:
+            max_gap = 2.0 * float(pitch)
+        else:
+            max_gap = max(3.0 * label_h, 2.0 * size_pt * LINE_HEIGHT_FACTOR)
+        max_extra = 1 if cap in {2, None} else 0
+        if max_extra <= 0:
+            continue
+
+        def _try_direction(direction: int) -> None:
+            nonlocal max_extra
+            if max_extra <= 0:
+                return
+            cursor = index + direction
+            stepped = 0
+            while 0 <= cursor < len(units) and stepped < 4 and max_extra > 0:
+                neighbor = units[cursor]
+                if int(neighbor.get("page_index") or 0) != page:
+                    break
+                ntext = (neighbor.get("text") or "").strip()
+                if not ntext:
+                    cursor += direction
+                    stepped += 1
+                    continue
+                # Body is preferred. Short title lines may have been marked ``table``
+                # by cell-gap heuristics — reclaim only title candidates, never grid rows.
+                nrole = neighbor.get("role") or "body"
+                if nrole not in {"body", "uncertain", "table", "heading_other"}:
+                    break
+                if not _same_column_overlap(unit, neighbor):
+                    break
+                if _has_box(unit) and _has_box(neighbor):
+                    gap = abs(float(neighbor["bbox"][1]) - float(unit["bbox"][1]))
+                    if gap > max_gap + 0.5:
+                        break
+                if _is_caption_prose_reference(ntext):
+                    break
+                if TABLE_CAPTION_RE.match(ntext) or FIGURE_CAPTION_RE.match(ntext):
+                    break
+                if _looks_like_indented_body_opener(neighbor, unit):
+                    break
+                if not _caption_title_candidate(ntext, pattern):
+                    # Long prose / narrative openers stay body.
+                    break
+                if nrole == "table":
+                    # Real multi-cell rows keep wide span gaps; titles are single phrases.
+                    try:
+                        from app.indent_check import _looks_like_table_row
+
+                        if _looks_like_table_row(neighbor) and len(ntext.split()) >= 8:
+                            break
+                    except Exception:
+                        pass
+                compatible = _caption_styles_compatible(unit, neighbor)
+                if compatible is False:
+                    break
+                if compatible is None:
+                    neighbor["role"] = "uncertain"
+                    neighbor["role_evidence"] = "caption_style_unmeasurable"
+                    break
+                neighbor["role"] = "caption"
+                neighbor["caption_continuation"] = True
+                neighbor["role_evidence"] = f"caption_continuation_{kind}"
+                neighbor.pop("table_row", None)
+                if neighbor.get("source") == "table":
+                    neighbor["source"] = "body"
+                max_extra -= 1
+                break
+
+        # Prefer title below the label; title-then-label also probes above.
+        _try_direction(1)
+        if cap == 2 or cap is None:
+            structure = _parse_caption_line_structure(
+                rules.get("table_layout_requirements") or rules.get("table_layout")
+                if kind == "table"
+                else rules.get("figure_layout_requirements") or rules.get("figure_layout")
+            )
+            if structure == CAPTION_LINE_TITLE_LABEL or (
+                structure is None and max_extra > 0 and not any(
+                    u.get("caption_continuation") and u.get("page_index") == page
+                    for u in units[max(0, index - 3) : index]
+                )
+            ):
+                _try_direction(-1)
+
+
+def _object_regions_for_role_marking(units: list[dict], page: int) -> tuple[list[list[float]], list[list[float]]]:
+    """Return (all_objects, table_objects) large enough to contain interior text.
+
+    Single false-positive ``table_row`` caption lines must not become regions that
+    swallow themselves — require multi-line / drawing-sized boxes (Rule #1: size
+    from the page's own text height).
+    """
+    heights = [
+        max(0.0, float(unit["bbox"][3]) - float(unit["bbox"][1]))
+        for unit in units
+        if int(unit.get("page_index") or 0) == page
+        and _has_box(unit)
+        and (unit.get("text") or "").strip()
+    ]
+    heights.sort()
+    text_h = heights[len(heights) // 2] if heights else 12.0
+    min_region_h = max(2.0 * text_h, 20.0)
+
+    drawings: list[list[float]] = []
+    table_boxes: list[list[float]] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        box = [float(v) for v in unit["bbox"][:4]]
+        height = max(0.0, box[3] - box[1])
+        width = max(0.0, box[2] - box[0])
+        page_w = float(unit.get("page_width") or 612) or 612.0
+        page_h = float(unit.get("page_height") or 792) or 792.0
+        area = width * height
+        if area >= 0.55 * page_w * page_h or width >= 0.92 * page_w:
+            continue
+        if unit.get("has_drawing") and not (unit.get("text") or "").strip():
+            drawings.append(box)
+            continue
+        if _is_table_unit(unit) and height >= min_region_h:
+            table_boxes.append(box)
+    table_objects = _merge_spacing_object_boxes(table_boxes)
+    # Keep table regions that are still tall enough after merge.
+    table_objects = [box for box in table_objects if (box[3] - box[1]) >= min_region_h]
+    all_objects = _merge_spacing_object_boxes(drawings + table_objects)
+    return all_objects, table_objects
+
+
+def _mark_object_interior_text_roles(units: list[dict]) -> None:
+    """Text whose box sits inside a table/figure object is not body for spacing/alignment."""
+    pages = {int(unit.get("page_index") or 0) for unit in units}
+    for page in pages:
+        objects, table_objects = _object_regions_for_role_marking(units, page)
+        if not objects:
+            continue
+        for unit in units:
+            if int(unit.get("page_index") or 0) != page:
+                continue
+            role = unit.get("role") or "body"
+            if role in {"pagination", "toc", "empty"}:
+                continue
+            if _is_heading_role(role):
+                continue
+            if not (unit.get("text") or "").strip() or not _has_box(unit):
+                continue
+            if not _text_inside_spacing_object(unit, objects):
+                continue
+            # Geometry only — do not demote captions merely because table_row was
+            # inherited from word-span heuristics outside the object.
+            if _text_inside_spacing_object(unit, table_objects):
+                unit["role"] = "table"
+                unit["source"] = "table"
+                unit["table_row"] = True
+                unit["role_evidence"] = "inside_table_object"
+                unit.pop("caption_continuation", None)
+            elif role != "figure":
+                unit["role"] = "figure"
+                unit["role_evidence"] = "inside_figure_object"
+                unit.pop("caption_continuation", None)
+
+
 def _annotate_roles(units: list[dict], rules: dict) -> None:
     from app.indent_check import _looks_like_table_row, _mark_indent_table_units
 
@@ -2371,10 +2794,12 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
             continue
         # Caption labels before table heuristics — word-span gaps can look like
         # cell gaps and would otherwise swallow Figure/Table lines as table rows.
-        if (TABLE_CAPTION_RE.match(text) or FIGURE_CAPTION_RE.match(text)) and not _is_caption_prose_reference(
-            text
-        ):
+        # Use the same label patterns as caption checks (Fig./Figure/Table N).
+        if (
+            TABLE_LABEL_RE.match(text) or FIGURE_LABEL_RE.match(text) or TABLE_CAPTION_RE.match(text) or FIGURE_CAPTION_RE.match(text)
+        ) and not _is_caption_prose_reference(text):
             unit["role"] = "caption"
+            unit["role_evidence"] = "caption_label"
             continue
         # Table cells are never headings — including cells that mention "Chapter I".
         # Pagination chapter-first uses section detection + numbering-gap inference.
@@ -2429,7 +2854,7 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
         style_level = HEADING_STYLE_RE.search(style)
         if style_level and heading_line and (
             _is_structural_heading_text(text)
-            or NUMBERED_HEADING_RE.match(text)
+            or _is_numbered_outline_heading(text)
             or _is_short_standalone_title(text)
         ):
             level_num = int(style_level.group(1))
@@ -2443,7 +2868,8 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
                 last_heading_level = int(unit["role"][len("heading") :])
             continue
         # Numbered titles follow outline depth (1 → H1, 1.1 → H2) when those levels exist.
-        if heading_line and not YEAR_RANGE_HEADING_RE.match(text) and NUMBERED_HEADING_RE.match(text):
+        # Bare amounts ("500 for…") are rejected inside _is_numbered_outline_heading.
+        if heading_line and _is_numbered_outline_heading(text):
             unit["role"] = _numbered_heading_role(text, defined, heading_sizes) or "heading_other"
             if _is_heading_role(unit["role"]):
                 last_heading_level = int(unit["role"][len("heading") :])
@@ -2486,6 +2912,10 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
         else:
             para_role[pidx] = unit.get("role")
     _mark_toc_lines(units)
+    # Caption continuations + object-interior text: single source of truth for
+    # caption / spacing / alignment eligibility.
+    _extend_caption_roles(units, rules)
+    _mark_object_interior_text_roles(units)
 
 
 def _body_size_targets(font: dict) -> list[float]:
@@ -3278,6 +3708,10 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
                     continue
                 if (unit.get("role") or "body") != "body" or not _has_box(unit):
                     continue
+                # Under-table body / "Table N presents…" must stay body so spacing,
+                # indent, and alignment still evaluate the paragraph below the object.
+                if _refuse_table_growth_for_prose(unit):
+                    continue
                 bbox = unit["bbox"]
                 page_w_unit = float(unit.get("page_width") or 612.0)
                 width = float(bbox[2]) - float(bbox[0])
@@ -3311,7 +3745,9 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
 def _is_prose_body(unit: dict) -> bool:
     if (unit.get("source") or "body") in NON_PROSE_SOURCES:
         return False
-    if (unit.get("role") or "body") != "body":
+    role = unit.get("role") or "body"
+    # Captions, object text, headings, and ambiguous lines are never body prose.
+    if role != "body":
         return False
     # PDF grid cells / tab matrices are not body paragraphs for spacing/indent.
     if unit.get("table_row") or unit.get("has_drawing"):
@@ -3731,6 +4167,324 @@ def _spacing_caption_adjacent_to_object(
     return False
 
 
+def _looks_like_post_object_paragraph_text(text: str) -> bool:
+    """True for body openers under a table/figure (including 'Table N presents…').
+
+    Intentionally narrow: short Title Case labels must NOT match, or table-growth
+    refusal leaves them as body and the existing section-title path marks Heading N
+    (collateral FPs). Only narrative / sentence-like under-object prose qualifies.
+    """
+    value = " ".join(str(text or "").split()).strip()
+    if not value:
+        return False
+    # "Table 11 presents…" / "Figure 3 shows…" — body, not caption/table chrome.
+    if _is_caption_prose_reference(value):
+        return True
+    words = value.split()
+    # Sentence body only — never bare Title Case section labels.
+    if len(words) >= 6 and SENTENCE_END_RE.search(value):
+        return True
+    if len(words) >= 12 and ("," in value or len(value) >= 80):
+        return True
+    return False
+
+
+def _refuse_table_growth_for_prose(unit: dict) -> bool:
+    """True when under-object narrative body must stay body (not table growth).
+
+    Does not blanket-keep mid-width Title Case lines as body — that leaked into
+    heading detection. Scope: post-object paragraph checks only.
+    """
+    text = (unit.get("text") or "").strip()
+    if not text or not _has_box(unit):
+        return False
+    return _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
+
+
+def _visible_object_content_bottom(
+    obj: list[float],
+    units: list[dict],
+    page: int,
+) -> float | None:
+    """Bottom of visible ink inside ``obj`` (text/drawings), not padded frame whitespace.
+
+    Returns None when the visible edge cannot be derived confidently.
+    Body prose and 'Table N presents…' lines are never treated as object ink —
+    padded frames that swallow the gap would otherwise zero the measurement.
+    """
+    drawing_bottoms: list[float] = []
+    cell_bottoms: list[float] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        box = [float(v) for v in unit["bbox"][:4]]
+        # Require horizontal overlap with the object column.
+        if box[2] <= obj[0] or box[0] >= obj[2]:
+            continue
+        # Vertically intersect the object band (with slight slack).
+        if box[3] < obj[1] - 0.5 or box[1] > obj[3] + 0.5:
+            continue
+        text = (unit.get("text") or "").strip()
+        is_drawing = bool(unit.get("has_drawing") and not text)
+        if is_drawing:
+            drawing_bottoms.append(box[3])
+            continue
+        if not text:
+            continue
+        # Never let under-table body (or narrative Table/Figure refs) define ink bottom.
+        if _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text):
+            continue
+        is_interior_text = (
+            _is_table_unit(unit)
+            or (unit.get("role") or "") in {"table", "figure"}
+            or _text_inside_spacing_object(unit, [obj])
+        )
+        if is_interior_text:
+            cell_bottoms.append(box[3])
+    # Prefer vector cell/drawing edges; fall back to marked cell text.
+    if drawing_bottoms:
+        return max(drawing_bottoms)
+    if cell_bottoms:
+        return max(cell_bottoms)
+    return None
+
+
+def _object_gap_anchor_bottom(
+    obj: list[float],
+    units: list[dict],
+    page: int,
+) -> tuple[float | None, dict | None, str]:
+    """Bottom edge for object→paragraph gap: caption below object, else visible ink.
+
+    Returns (bottom_y, anchor_unit_or_none, status) where status is
+    ``ok`` / ``uncertain``.
+    """
+    # Caption below the object (same column) becomes the gap start as a text edge.
+    # Narrative "Table N presents…" is body, never a caption anchor.
+    caption_below: list[dict] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        text = (unit.get("text") or "").strip()
+        if _is_caption_prose_reference(text):
+            continue
+        if (unit.get("role") or "") != "caption":
+            continue
+        box = [float(v) for v in unit["bbox"][:4]]
+        if box[2] <= obj[0] or box[0] >= obj[2]:
+            continue
+        if box[1] >= obj[3] - 0.5:
+            caption_below.append(unit)
+    if caption_below:
+        # Use the caption baseline (bbox top) so the gap matches text-pair math
+        # (below_top − caption_top), not caption-bottom padding into the next line.
+        caption_below.sort(key=lambda item: float(item["bbox"][1]))
+        last = caption_below[-1]
+        return float(last["bbox"][1]), last, "ok"
+
+    ink_bottom = _visible_object_content_bottom(obj, units, page)
+    if ink_bottom is None:
+        return None, None, "uncertain"
+    # Prefer ink over padded structural bottom (ignore empty whitespace under cells).
+    return ink_bottom, None, "ok"
+
+
+def _first_prose_line_below_object(
+    obj: list[float],
+    units: list[dict],
+    page: int,
+    *,
+    after_y: float,
+) -> dict | None:
+    """First real body paragraph line below an object (same page/column).
+
+    Accepts ordinary body and narrative Table/Figure references. Rejects true
+    captions, cell chrome, and ink still inside the object band. Used so object
+    →paragraph spacing/indent/alignment are not silently dropped when growth
+    briefly marks under-table prose as table-like.
+    """
+    candidates: list[dict] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        text = (unit.get("text") or "").strip()
+        if not text:
+            continue
+        if _is_title_page_unit(unit):
+            continue
+        role = str(unit.get("role") or "body")
+        if role in {"pagination", "figure", "empty", "toc"}:
+            continue
+        if unit.get("has_drawing") and not text:
+            continue
+        box = [float(v) for v in unit["bbox"][:4]]
+        if box[2] <= obj[0] or box[0] >= obj[2]:
+            continue
+        if box[1] <= after_y + 0.5:
+            continue
+        # Still inside the object band → cell / label, not the paragraph below.
+        if box[1] < float(obj[3]) - 1.0 and _text_inside_spacing_object(unit, [obj]):
+            if not (
+                _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
+            ):
+                continue
+            # Prose whose center sits inside a padded frame can still be the target
+            # when it starts at/after the ink bottom (after_y).
+            if box[1] < after_y + 0.5:
+                continue
+        prose_like = _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
+        # Spacing/indent under objects target body prose only — never Heading N lines.
+        if role.startswith("heading"):
+            continue
+        if role == "caption" and not prose_like:
+            continue
+        if role in {"table", "figure"} and not prose_like:
+            continue
+        if (
+            (_is_table_unit(unit) or _spacing_looks_like_table_text(unit))
+            and not prose_like
+        ):
+            continue
+        if role not in {"body", "uncertain", "caption", "table"} and not prose_like:
+            continue
+        candidates.append(unit)
+    if not candidates:
+        return None
+
+    def _rank(item: dict) -> tuple:
+        text = (item.get("text") or "").strip()
+        prose = 1 if (
+            _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
+        ) else 0
+        width = float(item["bbox"][2]) - float(item["bbox"][0])
+        return (float(item["bbox"][1]), -prose, -width, float(item["bbox"][0]))
+
+    candidates.sort(key=_rank)
+    return candidates[0]
+
+
+def _first_body_line_below_object(
+    obj: list[float],
+    units: list[dict],
+    page: int,
+    *,
+    after_y: float,
+) -> dict | None:
+    """Backward-compatible alias for ``_first_prose_line_below_object``."""
+    return _first_prose_line_below_object(obj, units, page, after_y=after_y)
+
+
+def _substantial_objects_for_paragraph_gap(
+    units: list[dict],
+    page: int,
+    objects: list[list[float]],
+) -> list[list[float]]:
+    """Keep drawings and tall table regions; drop single-cell / thin rule stubs.
+
+    A lone ``table_row`` line is not a reliable object edge for paragraph-gap
+    measurement (padding and cell chrome dominate). Rule #1: height floor from
+    the page's own text line height.
+    """
+    heights = [
+        max(0.0, float(unit["bbox"][3]) - float(unit["bbox"][1]))
+        for unit in units
+        if int(unit.get("page_index") or 0) == page
+        and _has_box(unit)
+        and (unit.get("text") or "").strip()
+    ]
+    heights.sort()
+    text_h = heights[len(heights) // 2] if heights else 12.0
+    min_h = max(2.0 * text_h, 20.0)
+    drawing_boxes = {
+        tuple(float(v) for v in unit["bbox"][:4])
+        for unit in units
+        if int(unit.get("page_index") or 0) == page
+        and _has_box(unit)
+        and unit.get("has_drawing")
+        and not (unit.get("text") or "").strip()
+    }
+    kept: list[list[float]] = []
+    for obj in objects:
+        height = max(0.0, obj[3] - obj[1])
+        if height >= min_h:
+            kept.append(obj)
+            continue
+        key = (obj[0], obj[1], obj[2], obj[3])
+        if key in drawing_boxes or any(
+            abs(key[0] - d[0]) <= 0.5
+            and abs(key[1] - d[1]) <= 0.5
+            and abs(key[2] - d[2]) <= 0.5
+            and abs(key[3] - d[3]) <= 0.5
+            for d in drawing_boxes
+        ):
+            kept.append(obj)
+    return kept
+
+
+def _check_object_to_paragraph_spacing(
+    units: list[dict],
+    page: int,
+    objects: list[list[float]],
+    allowed: list[float],
+    primary: float,
+    stats: CategoryStats,
+    collector: IssueCollector,
+) -> None:
+    """Measure object→first-body gap; flag only when clearly larger than rule + tolerance."""
+    objects = _substantial_objects_for_paragraph_gap(units, page, objects)
+    if not objects:
+        return
+    # Stable top-to-bottom so split/stacked objects each get a chance.
+    ordered = sorted(objects, key=lambda box: (box[1], box[0], box[3], box[2]))
+    for obj in ordered:
+        bottom, anchor, status = _object_gap_anchor_bottom(obj, units, page)
+        if status != "ok" or bottom is None:
+            stats.observe_undetermined(1)
+            continue
+        below = _first_prose_line_below_object(obj, units, page, after_y=bottom)
+        if below is None:
+            # No body under the object on this page/column (split table) → no unit.
+            continue
+        # Another object between the anchor and the body line → not this object's gap.
+        gap_top = bottom
+        gap_bottom = float(below["bbox"][1])
+        if gap_bottom <= gap_top + 0.5:
+            stats.observe_undetermined(1)
+            continue
+        blocked = False
+        for other in ordered:
+            if other is obj:
+                continue
+            if other[3] <= gap_top or other[1] >= gap_bottom:
+                continue
+            if other[2] <= max(obj[0], float(below["bbox"][0])) or other[0] >= min(
+                obj[2], float(below["bbox"][2])
+            ):
+                continue
+            blocked = True
+            break
+        if blocked:
+            continue
+        gap = gap_bottom - gap_top
+        font = max(6.0, _unit_font_pt(below if anchor is None else anchor))
+        single = font * LINE_HEIGHT_FACTOR
+        if single <= 0:
+            stats.observe_undetermined(1)
+            continue
+        measured = gap / single
+        # Conservative: never flag a gap smaller than / matching the rule band.
+        if any(_spacing_matches(measured, value) for value in allowed):
+            stats.observe(True)
+            continue
+        if measured < primary:
+            # Undersized object padding is unreliable — record as not evaluated.
+            stats.observe_undetermined(1)
+            continue
+        # Only oversised gaps become findings.
+        loc_unit = below
+        _observe_spacing(loc_unit, measured, primary, stats, collector)
+
+
 def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collector: IssueCollector) -> None:
     allowed = _allowed_line_spacings(rules)
     if not allowed:
@@ -3747,6 +4501,7 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
 
     # DOCX / formatted units: every visual line that carries an explicit spacing
     # value — including blank lines that create large gaps on the page.
+    # Manuscript uploads are PDF-only — leave this path unchanged.
     formatted_units = [
         unit
         for unit in units
@@ -3768,8 +4523,7 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
 
     # PDF: consecutive text lines per page. Figures/images/tables are boundaries —
     # never measure across an object (that counted the object's height as leading).
-    # Text inside an object and object captions/titles are excluded. Skipped pairs
-    # are not units (not pass, not fail).
+    # Text inside an object and object captions/titles are excluded.
     by_page: dict[int, list[dict]] = defaultdict(list)
     objects_by_page: dict[int, list[list[float]]] = {}
     page_text_candidates: dict[int, list[dict]] = defaultdict(list)
@@ -3780,6 +4534,7 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
         if (
             (unit.get("source") or "body") not in {"header", "footer"}
             and (unit.get("role") or "body") != "pagination"
+            and (unit.get("role") or "body") != "uncertain"
             and not _is_title_page_unit(unit)
             and page not in cover_pages
             and (unit.get("text") or "").strip()
@@ -3817,12 +4572,17 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
                 continue
             actual = _pdf_spacing_multiple(unit, below, allow_large=True)
             if actual is None:
+                stats.observe_undetermined(1)
                 continue
             measured = float(actual)
             if any(_spacing_matches(measured, value) for value in allowed):
                 stats.observe(True)
                 continue
             _observe_spacing(unit, measured, primary, stats, collector)
+        # Separate unit: object → first body paragraph below (same page/column).
+        _check_object_to_paragraph_spacing(
+            units, page, objects, allowed, primary, stats, collector
+        )
 
 
 def _observe_spacing(unit: dict, actual: float, expected: float, stats: CategoryStats, collector: IssueCollector) -> None:
@@ -4188,6 +4948,8 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
         if _paragraph_has_hanging_indent(paragraph):
             continue
         # Captions, Label: value blocks, display titles, tables/figures — never scored.
+        # Role classifier is source of truth: body paragraphs that merely mention
+        # "Table 3 shows…" stay eligible (no TABLE/FIGURE regex skip).
         if hardening:
             from app.indent_check import _is_heading_unit, _is_label_value_field_block
 
@@ -4195,18 +4957,13 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
                 continue
             if any(_is_heading_unit(unit) for unit in paragraph):
                 continue
-            if any(
-                (unit.get("role") or "") == "caption"
-                or FIGURE_CAPTION_RE.match((unit.get("text") or "").strip())
-                or TABLE_CAPTION_RE.match((unit.get("text") or "").strip())
-                for unit in paragraph
-            ):
+            if any((unit.get("role") or "") in {"caption", "uncertain"} for unit in paragraph):
                 continue
         if any(
             _is_table_unit(unit)
             or _spacing_looks_like_table_text(unit)
             or (unit.get("has_drawing") and not (unit.get("text") or "").strip())
-            or (unit.get("role") or "") in {"table", "figure", "caption"}
+            or (unit.get("role") or "") in {"table", "figure", "caption", "uncertain"}
             or (unit.get("source") or "") in {"table", "figure"}
             for unit in paragraph
         ):
@@ -4291,7 +5048,7 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
         actual = (
             docx_actual
             if docx_actual is not None
-            else _classify_block_alignment(qualifying, floor_lines=paragraph)
+            else _classify_paragraph_block_alignment(paragraph, qualifying=qualifying)
         )
         if actual not in {"left", "right", "center", "justify"}:
             # Undetermined — do not guess "justify" / "left".
@@ -5575,6 +6332,30 @@ def _caption_number_style_pieces(pieces: list[dict], title: str) -> list[dict]:
     return out
 
 
+def _looks_like_caption_body_prose(text: str) -> bool:
+    """True when text after a Table/Figure label is a body note, not a caption title.
+
+    Structural shape only (Rule #1): sentence punctuation, or a long word run that
+    titles do not use. Short titles (a few words, optional ALL CAPS) stay eligible.
+    """
+    value = " ".join(str(text or "").split()).strip()
+    if not value:
+        return False
+    words = value.split()
+    # A terminal sentence mark with real wording → explanatory paragraph.
+    if len(words) >= 6 and re.search(r'[.?!]"?$', value):
+        return True
+    # Long runs are body notes even without a final period (wrapped first lines).
+    if len(words) >= 15:
+        return True
+    if re.match(
+        r"(?i)^(this|these|the\s+following|as\s+shown|as\s+illustrated|note\s+that|source)\b",
+        value,
+    ) and len(words) >= 6:
+        return True
+    return False
+
+
 def _caption_title_candidate(text: str, pattern: re.Pattern) -> bool:
     """True when a nearby line can be a caption title (not another label / prose)."""
     value = " ".join(str(text or "").split()).strip()
@@ -5584,14 +6365,7 @@ def _caption_title_candidate(text: str, pattern: re.Pattern) -> bool:
         return False
     if _is_caption_prose_reference(value):
         return False
-    words = value.split()
-    # Explanatory body under a table/figure — full sentence, not a caption title.
-    if len(words) >= 12 and re.search(r'[.?!]"?$', value):
-        return False
-    if re.match(
-        r"(?i)^(this|these|the\s+following|as\s+shown|as\s+illustrated|note\s+that|source)\b",
-        value,
-    ) and len(words) >= 6:
+    if _looks_like_caption_body_prose(value):
         return False
     return True
 
@@ -5614,12 +6388,9 @@ def _caption_nearby_title(
 ) -> dict | None:
     """Nearest same-page title candidate in ``direction`` (+1 below / -1 above).
 
-    Skips blank / spacing units that Word soft-spacing inserts between
-    ``Table N`` and the title line — those used to hide the real title and
-    let a short heading above win as a false title-then-label pair.
-
-    Stops when the vertical gap exceeds a band derived from the label's own
-    line height (Rule #1), so explanatory body below the caption is not pulled in.
+    Prefers role=caption continuations. Short body/heading_other title lines still
+    count when they pass ``_caption_title_candidate`` (so unit tests and unscored
+    soft titles work). Body prose / uncertain lines never become titles.
     """
     if direction not in (-1, 1) or limit < 1:
         return None
@@ -5632,7 +6403,7 @@ def _caption_nearby_title(
         if label_bbox and len(label_bbox) >= 4
         else float(_dominant_size(unit) or 11.0)
     )
-    # Caption title sits within a few line-heights of the label; body notes sit farther.
+    # Title sits within a few line-heights; body notes farther away stay out.
     max_gap = max(3.5 * label_h, 2.0 * float(_dominant_size(unit) or 11.0))
     stepped = 0
     cursor = index + direction
@@ -5645,10 +6416,17 @@ def _caption_nearby_title(
             cursor += direction
             stepped += 1
             continue
+        role = neighbor.get("role") or "body"
+        if role == "uncertain":
+            break
         neighbor_y = _caption_unit_top(neighbor)
         if label_y is not None and neighbor_y is not None:
             if abs(neighbor_y - label_y) > max_gap:
                 break
+        if role in {"table", "figure", "pagination", "toc"}:
+            break
+        if _looks_like_caption_body_prose(text) or _is_caption_prose_reference(text):
+            break
         if _caption_title_candidate(text, pattern):
             return neighbor
         # Another label / long prose ends the caption neighborhood.
@@ -6038,8 +6816,19 @@ def _nearest_caption(units: list[dict], cluster: list[int], pattern: re.Pattern,
         if unit.get("page_index") != page and abs((unit.get("page_index") or 0) - (page or 0)) > 1:
             break
         text = (unit.get("text") or "").strip()
-        # Real Figure/Table labels still count even if table_row was set by gap heuristics.
-        caption_hit = bool(text and pattern.match(text) and not _is_caption_prose_reference(text))
+        role = unit.get("role") or "body"
+        # Interior table/figure text is never a caption neighbor (role classifier).
+        if role in {"table", "figure", "uncertain", "pagination", "toc"}:
+            index += step
+            continue
+        # Real Figure/Table labels still count even if table_row was set by gap heuristics,
+        # but only when the role classifier kept them as caption/body (outside the grid).
+        caption_hit = bool(
+            text
+            and pattern.match(text)
+            and not _is_caption_prose_reference(text)
+            and role in {"caption", "body"}
+        )
         if text and (caption_hit or not _is_table_unit(unit)):
             seen += 1
             if caption_hit:
@@ -6145,12 +6934,15 @@ def _check_captions(
             text = (unit.get("text") or "").strip()
             if not text or _is_caption_prose_reference(text):
                 continue
-            match = pattern.match(text)
-            # Caption labels sit outside the grid — never score plain table-cell text
-            # as captions. Real Figure/Table labels still check even if table_row was
-            # inherited from nearby word-span / cell-gap heuristics.
-            if _is_table_unit(unit) and not match:
+            # Role classifier is source of truth: table/figure interior text and
+            # non-caption roles are never scored as caption lines. Unit tests may
+            # set source=table without running annotate — honor that too.
+            role = unit.get("role") or "body"
+            if role in {"table", "figure", "uncertain", "pagination", "toc", "empty"}:
                 continue
+            if _is_table_unit(unit) and role != "caption":
+                continue
+            match = pattern.match(text)
             if match:
                 ok = _check_one_caption(
                     unit,

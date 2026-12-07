@@ -646,6 +646,24 @@ def _mark_indent_table_units(units: list[dict]) -> set[int]:
                 page_w = float(unit.get("page_width") or page_w_default)
                 if width >= 0.85 * page_w:
                     continue
+                # Keep under-table body / narrative Table|Figure refs out of growth so
+                # indent + spacing still see a real paragraph after the object.
+                try:
+                    from app.compliance import _refuse_table_growth_for_prose
+
+                    if _refuse_table_growth_for_prose(unit):
+                        continue
+                except Exception:
+                    # Fallback: narrative Table/Figure refs only (same scope as compliance).
+                    text = _text(unit)
+                    if re.match(
+                        r"(?i)^\s*(?:tables?|figures?|fig\.?)\s+\d+",
+                        text,
+                    ) and re.search(
+                        r"(?i)\b(?:presents?|shows?|illustrates?|describes?|provides?)\b",
+                        text,
+                    ):
+                        continue
                 left = float(bbox[0])
                 if not any(abs(left - edge) <= 10.0 for edge in lefts):
                     continue
@@ -1080,6 +1098,52 @@ def _overlaps_image(unit: dict, units: list[dict]) -> bool:
     return False
 
 
+def _object_or_table_above_on_page(
+    unit: dict,
+    units: list[dict],
+    *,
+    table_ids: set[int] | None = None,
+) -> bool:
+    """True when a table/figure/caption sits above this line on the same page.
+
+    WHY: ``page_top_body`` exists to skip soft wraps across a page break. The first
+    body line under a continued Table/Figure is a real paragraph start and must
+    still receive first-line indent checks (same as mid-page body under an object).
+    """
+    if not _has_box(unit):
+        return False
+    page = int(unit.get("page_index") or 0)
+    top = float(unit["bbox"][1])
+    left = float(unit["bbox"][0])
+    right = float(unit["bbox"][2])
+    marked = table_ids if table_ids is not None else _mark_indent_table_units(units)
+    for index, other in enumerate(units):
+        if other is unit or int(other.get("page_index") or 0) != page:
+            continue
+        if not _has_box(other):
+            continue
+        ob = other["bbox"]
+        # Must sit fully above this line (not beside / overlapping).
+        if float(ob[3]) > top - 0.5:
+            continue
+        # Same column band — ignore far sidebars.
+        if float(ob[2]) <= left - 24.0 or float(ob[0]) >= right + 24.0:
+            continue
+        role = str(other.get("role") or "").lower()
+        source = str(other.get("source") or "").lower()
+        if (
+            other.get("has_drawing")
+            or source in {"table", "figure"}
+            or role in {"table", "figure", "caption"}
+            or other.get("table_row")
+            or index in marked
+            or _looks_like_table_row(other)
+            or CAPTION_RE.match(_text(other))
+        ):
+            return True
+    return False
+
+
 def _is_list_paragraph(lines: list[dict]) -> bool:
     if not lines:
         return False
@@ -1160,6 +1224,7 @@ def eligibility(
     *,
     first_body_ids: set[int] | None = None,
     reference_ids: set[int] | None = None,
+    table_ids: set[int] | None = None,
 ) -> tuple[bool, str | None]:
     """Return (eligible, skip_reason). Skipped items are not units."""
     lines = paragraph.get("lines") or []
@@ -1220,7 +1285,16 @@ def eligibility(
     if align_gate:
         return False, align_gate
     if CAPTION_RE.match(text):
-        return False, "caption"
+        # "Table 11 presents…" is body narrative under an object — still indent-check.
+        try:
+            from app.compliance import _is_caption_prose_reference
+
+            if _is_caption_prose_reference(text):
+                pass
+            else:
+                return False, "caption"
+        except Exception:
+            return False, "caption"
     # Form / CV / biodata "Label: value" lines are not body paragraphs.
     # WHY: the old single-line-only gate missed multi-line field blocks (Name /
     # Address / Contact merged into one flush paragraph) and raised 0" indent FPs.
@@ -1237,8 +1311,10 @@ def eligibility(
     if REFERENCE_LIKE_RE.search(text) and len(text) < 120:
         return False, "reference"
     if INDENT_SKIP_PAGE_CONTINUE and first_body_ids and id(first) in first_body_ids:
-        # First body line on a page (chrome excluded) — never flag; often a wrap.
-        return False, "page_top_body"
+        # Soft wraps across a page break stay skipped. Body that opens under a
+        # Table/Figure on this page is a real paragraph start — still check it.
+        if not _object_or_table_above_on_page(first, units, table_ids=table_ids):
+            return False, "page_top_body"
     return True, None
 
 
@@ -1372,6 +1448,7 @@ def check_pdf_indentation(
     labels = _printed_page_labels(units)
     first_body_ids = _first_body_line_ids(units)
     reference_ids = _reference_section_line_ids(units)
+    table_ids = _mark_indent_table_units(units)
     indent_type = rule["indent_type"]
     expected = float(rule["value_in"])
     tolerance = float(rule["tolerance_in"])
@@ -1392,6 +1469,7 @@ def check_pdf_indentation(
             rule,
             first_body_ids=first_body_ids,
             reference_ids=reference_ids,
+            table_ids=table_ids,
         )
         if not ok:
             meta["skipped"].append({"paragraph_id": paragraph["paragraph_id"], "reason": skip_reason})

@@ -132,6 +132,25 @@ class HeadingLevelDetectionTests(unittest.TestCase):
         self.assertEqual(units[1]["role"], "heading2")
         self.assertEqual(units[2]["role"], "heading3")
 
+    def test_bare_amount_prose_is_not_heading1(self):
+        """Live FP: '500 for domain…' matched numbered-heading shape → Heading 1 font cascade."""
+        units = [
+            _unit("CHAPTER I", size=16),
+            _unit(
+                "500 for domain registration and Php 1,500 for web hosting access.",
+                size=11,
+            ),
+            _unit("1 Introduction", size=16),
+            _unit("1.1 Background of the Study", size=14),
+            _unit("12 Related Work", size=16),
+        ]
+        _annotate_roles(units, _rules())
+        self.assertEqual(units[0]["role"], "heading1")
+        self.assertEqual(units[1]["role"], "body")
+        self.assertEqual(units[2]["role"], "heading1")
+        self.assertEqual(units[3]["role"], "heading2")
+        self.assertEqual(units[4]["role"], "heading1")
+
 
 if __name__ == "__main__":
     unittest.main()
