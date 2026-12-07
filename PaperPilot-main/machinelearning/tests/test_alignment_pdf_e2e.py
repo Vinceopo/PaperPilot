@@ -94,15 +94,10 @@ def _make_alignment_pdf(
 def _paragraph_predictions(units: list[dict]) -> list[str | None]:
     preds: list[str | None] = []
     for paragraph in _prose_paragraphs(units):
-        qualifying = [
-            unit
-            for index, unit in enumerate(paragraph)
-            if _is_alignment_eligible_line(unit, paragraph, is_last=index == len(paragraph) - 1)
-        ]
-        if len(qualifying) < 2:
-            preds.append(None)
-            continue
-        preds.append(_classify_block_alignment(qualifying, floor_lines=paragraph))
+        # Collective paragraph classifier analyzes every evidence line (incl. final).
+        from app.compliance import _classify_paragraph_block_alignment
+
+        preds.append(_classify_paragraph_block_alignment(paragraph))
     return preds
 
 
