@@ -8,17 +8,23 @@ import IssueTracingSection from "./IssueTracingSection.jsx";
 import { PaperPilotMark } from "../PaperPilotLogo.jsx";
 import {
   CATEGORY_STATUS_LABEL,
+  displayScoreCategory,
   filterScoreBreakdownByRules,
   formatCategoryIssuesDetail,
   formatCount,
   compliancePercentFromUnits,
   formatPct,
+  formatOverallScore,
   formatScore,
   hasValue,
   reconcileDisplayedUnits,
   resolveCategoryUnitDisplays,
   roundSharesToTotal,
 } from "../../lib/scoreFormat.js";
+import {
+  countTracedIssuesByCategory,
+  tracedCountForCategory,
+} from "../../lib/tracedIssues.js";
 import { APP_TIME_ZONE } from "../../lib/timeZone.js";
 
 function scoreBand(score) {
@@ -88,19 +94,21 @@ function CategoryScoreCard({
   status,
   displayTotal,
   displayNonCompliant,
-  displayIssueCount,
+  displayUndetermined,
+  issuesFound,
   displayScore,
   notice,
 }) {
   const unreliable = String(status || "").toLowerCase() === "could_not_check_reliably";
-  // Ring % and issue subtitle both follow failed / non-compliant units.
-  const fromUnits = unreliable
+  const zeroUnits = hasValue(displayTotal) && Number(displayTotal) === 0;
+  // Ring % uses failed units. Subtitle “issues found” uses traced Issue Tracing cards.
+  const fromUnits = unreliable || zeroUnits
     ? null
     : compliancePercentFromUnits(displayTotal, displayNonCompliant);
   const pct =
     fromUnits != null
       ? fromUnits
-      : unreliable
+      : unreliable || zeroUnits
         ? null
         : hasValue(displayScore)
           ? Number(displayScore)
@@ -114,12 +122,14 @@ function CategoryScoreCard({
   const circumference = 2 * Math.PI * radius;
   const offset = circumference - (safe / 100) * circumference;
   const stroke = ringStroke(evaluated ? safe : null);
-  const findingCount = hasValue(displayIssueCount) ? displayIssueCount : displayNonCompliant;
+  const findingCount = hasValue(issuesFound) ? Math.max(0, Math.round(Number(issuesFound))) : 0;
   const detail = unreliable
     ? String(notice || CATEGORY_STATUS_LABEL.could_not_check_reliably)
-    : formatCategoryIssuesDetail(findingCount, displayTotal)
-      || (evaluated ? null : CATEGORY_STATUS_LABEL[status] || "Not evaluated")
-      || (evaluated ? "0 issues found on 0 total units checked" : "Not evaluated");
+    : zeroUnits
+      ? CATEGORY_STATUS_LABEL[status] || "Not applicable"
+      : formatCategoryIssuesDetail(findingCount, displayTotal, displayUndetermined)
+        || (evaluated ? null : CATEGORY_STATUS_LABEL[status] || "Not evaluated")
+        || (evaluated ? "0 issues found on 0 total units checked" : "Not evaluated");
 
   return (
     <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-[#f4f6f8] px-3.5 py-3">
@@ -184,21 +194,29 @@ export default function ScanResultsScreen({
     unitsPassed,
     unitsFailed,
     scoringConsistency = null,
-    assistFindings = [],
-    assistExpected = false,
   } = result;
 
   const activeBreakdown = filterScoreBreakdownByRules(scoreBreakdown, mechanicsRules);
   const categoryDisplays = resolveCategoryUnitDisplays(activeBreakdown);
-  // Issues total must match non-compliant units (one failed unit = one issue in the summary).
-  const categoryCards = categoryDisplays.map((row) => ({
-    ...row,
-    displayIssueCount: hasValue(row.displayNonCompliant)
-      ? row.displayNonCompliant
-      : row.displayIssueCount,
-  }));
+  // Single source of truth shared with Issue Tracing (same expand + filter pipeline).
+  const traced = countTracedIssuesByCategory(
+    result.formatChecks || [],
+    result.pageCount || 0,
+    mechanicsRules
+  );
+  const categoryCards = categoryDisplays.map((row) => {
+    const name = displayScoreCategory(row.metric || row.section || "");
+    const issuesFound = tracedCountForCategory(traced.byCategory, name);
+    return {
+      ...row,
+      metric: name || row.metric || row.section,
+      issuesFound,
+      displayIssueCount: issuesFound,
+    };
+  });
 
-  // Header totals = sum of category cards so they always match what the user adds up.
+  // Header tiles use failed units (same basis as category rings). Issue Tracing
+  // keeps its own card count — mixing those made leftover units look "compliant".
   const {
     total: totalUnits,
     compliant: compliantUnits,
@@ -324,7 +342,7 @@ export default function ScanResultsScreen({
             </p>
             <div className="mt-2 flex flex-wrap items-end gap-1">
               <span className={`text-5xl font-extrabold tabular-nums leading-none ${band.scoreColor}`}>
-                {evaluated ? formatScore(overallFromCards, 0) : "-"}
+                {evaluated ? formatOverallScore(overallFromCards, { issueCount: traced.total }) : "-"}
               </span>
               {evaluated ? (
                 <span className={`pb-1 text-2xl font-extrabold tabular-nums ${band.scoreColor}`}>%</span>
@@ -408,7 +426,8 @@ export default function ScanResultsScreen({
               status={item.status}
               displayTotal={item.displayTotal}
               displayNonCompliant={item.displayNonCompliant}
-              displayIssueCount={item.displayIssueCount}
+              displayUndetermined={item.displayUndetermined}
+              issuesFound={item.issuesFound}
               displayScore={item.displayScore}
               notice={item.notice}
             />
@@ -420,54 +439,11 @@ export default function ScanResultsScreen({
         result={result}
         file={file}
         documentLoading={documentLoading}
-        issueTotal={nonCompliantUnits}
+        issueTotal={traced.total}
+        tracedByCategory={traced.byCategory}
       />
 
-      {Array.isArray(assistFindings) && assistFindings.length > 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <h3 className="text-lg font-bold text-slate-900">AI assist findings</h3>
-          <p className="mt-1 text-xs text-slate-500">
-            Visual / image / style checks from your custom guide. These do not change the score.
-          </p>
-          <ul className="mt-4 space-y-3">
-            {assistFindings.map((item) => (
-              <li
-                key={item.id}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600">
-                    {item.kind || "other"}
-                  </span>
-                  <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                    {String(item.status || "unclear").replace(/_/g, " ")}
-                  </span>
-                  <span className="text-sm font-semibold text-slate-800">{item.title}</span>
-                </div>
-                {item.summary ? (
-                  <p className="mt-1.5 text-sm text-slate-600">{item.summary}</p>
-                ) : null}
-                {item.recommendation ? (
-                  <p className="mt-1 text-xs text-slate-500">
-                    Suggestion: {item.recommendation}
-                  </p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : assistExpected ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <h3 className="text-lg font-bold text-slate-900">AI assist findings</h3>
-          <p className="mt-1 text-xs text-slate-500">
-            Visual / image / style checks from your custom guide. These do not change the score.
-          </p>
-          <p className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-            No assist findings were returned for this scan (none flagged, or assist unavailable).
-            Re-run the scan if you expected visual notes here.
-          </p>
-        </div>
-      ) : null}
+      {/* assistFindings still computed server-side; public results UI hidden */}
     </div>
   );
 }

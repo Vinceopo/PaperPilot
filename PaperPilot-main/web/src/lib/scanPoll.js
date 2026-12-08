@@ -1,7 +1,8 @@
 import { getComplianceScan, getScanProgress } from "../api.js";
 
 const TERMINAL_STAGES = new Set(["done", "failed"]);
-const MAX_POLL_MS = 20 * 60 * 1000;
+/** Match API stale window so large Pro manuscripts can finish without the UI giving up first. */
+const MAX_POLL_MS = 45 * 60 * 1000;
 const MAX_NETWORK_FAILURES = 8;
 
 export const SCAN_TIMEOUT_MESSAGE =
@@ -55,7 +56,9 @@ export async function pollScanUntilDone(scanId, onProgress, { intervalMs = 1000 
 
     if (TERMINAL_STAGES.has(stage)) {
       if (stage === "failed") {
-        throw new Error(message || "The analysis could not finish. No scan was used. Run the scan again.");
+        const raw = message || "The analysis could not finish. No scan was used. Run the scan again.";
+        // Keep KeyError / Analysis failed: 'X' out of the UI — useScanFlow maps these.
+        throw new Error(raw);
       }
       return payload;
     }

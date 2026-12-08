@@ -191,31 +191,64 @@ export default function AppShell({ active, breadcrumb, title, onBack, backLabel,
         visible={menuOpen}
         active={active}
         onClose={() => setMenuOpen(false)}
-        showComplianceResult={Boolean(scanFlow?.result)}
+        showComplianceResult={
+          Boolean(scanFlow?.result) &&
+          (active === "results" ||
+            scanFlow?.step === "results" ||
+            scanFlow?.step === "documentTrace" ||
+            scanFlow?.step === "summary")
+        }
         onUpload={() => {
           requestLeaveWhileAnalyzing(() => {
-            // Leave results and analysis, and don't resume File details after the manuscript is gone.
-            if (scanFlow.step !== "idle" && scanFlow.step !== "fileSelected") {
-              handleBackToDashboard();
-              navigation.navigate("Upload", { fresh: true });
-              return;
+            const step = scanFlow?.step;
+            if (step === "results" || step === "documentTrace" || step === "summary") {
+              scanFlow.leaveResultsForWizard?.();
             }
-            if (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlow.file))) {
-              resetUploadWizard(1);
-            }
-            navigation.navigate("Upload");
+            navigation.navigate("Upload", { face: "mechanics" });
           });
         }}
-        onManuscripts={() => requestLeaveWhileAnalyzing(() => navigation.navigate("Library"))}
+        onAnalyze={() => {
+          requestLeaveWhileAnalyzing(() => {
+            const step = scanFlow.step;
+            if (step === "results" || step === "documentTrace" || step === "summary") {
+              scanFlow.leaveResultsForWizard?.();
+            }
+            // Always restart at Choose Format — do not leave File Details after results.
+            resetUploadWizard(1);
+            navigation.navigate("Upload", { face: "analyze", chooseFormat: true });
+          });
+        }}
+        onManuscripts={() =>
+          requestLeaveWhileAnalyzing(() => {
+            const step = scanFlow?.step;
+            if (step === "results" || step === "documentTrace" || step === "summary") {
+              scanFlow.leaveResultsForWizard?.();
+            }
+            navigation.navigate("Library");
+          })
+        }
         onComplianceResult={() => {
-          if (isAnalyzing && scanFlow?.result) {
+          if (!scanFlow?.result) return;
+          if (isAnalyzing) {
             setLeaveAnalyzingConfirm(null);
+            scanFlow.openFullResult?.();
             navigation.navigate("Results");
             return;
           }
-          requestLeaveWhileAnalyzing(() => navigation.navigate("Results"));
+          requestLeaveWhileAnalyzing(() => {
+            scanFlow.openFullResult?.();
+            navigation.navigate("Results");
+          });
         }}
-        onAccount={() => requestLeaveWhileAnalyzing(() => navigation.navigate("Account"))}
+        onAccount={() =>
+          requestLeaveWhileAnalyzing(() => {
+            const step = scanFlow?.step;
+            if (step === "results" || step === "documentTrace" || step === "summary") {
+              scanFlow.leaveResultsForWizard?.();
+            }
+            navigation.navigate("Account");
+          })
+        }
         onSignOut={() => requestLeaveWhileAnalyzing(() => signOutUser(auth))}
       />
 

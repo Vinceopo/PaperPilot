@@ -157,6 +157,184 @@ def _dominant_font_sample(unit: dict) -> tuple[str | None, float | None]:
     return shown_font, shown_size
 
 
+# Letters/digits (and simple hyphen/apostrophe compounds). Symbols-only tokens are skipped.
+_FONT_WORD_RE = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*", re.UNICODE)
+
+
+def _pieces_to_char_stream(pieces: list[dict]) -> list[tuple[str, dict | None]]:
+    stream: list[tuple[str, dict | None]] = []
+    for piece in pieces:
+        for ch in str(piece.get("text") or ""):
+            stream.append((ch, piece))
+    return stream
+
+
+def _align_font_stream_to_line(
+    line_text: str, piece_chars: list[tuple[str, dict | None]]
+) -> list[tuple[str, dict | None]]:
+    """Map run/span fonts onto the visual line.
+
+    Soft-wrap keeps spaces on the line text but often drops inter-word spaces from
+    run slices, so exact string equality fails. Align non-space characters in order.
+    When pieces come from a longer paragraph, locate this line's letter window first.
+    """
+    joined = "".join(ch for ch, _ in piece_chars)
+    if not line_text:
+        return piece_chars
+    if joined == line_text:
+        return piece_chars
+    idx = joined.find(line_text)
+    if idx >= 0:
+        return piece_chars[idx : idx + len(line_text)]
+
+    line_ns = [ch for ch in line_text if not ch.isspace()]
+    piece_ns = [(ch, piece) for ch, piece in piece_chars if not ch.isspace()]
+    nonspace: list[tuple[str, dict | None]]
+    if line_ns and piece_ns:
+        start = None
+        width = len(line_ns)
+        for index in range(0, len(piece_ns) - width + 1):
+            if [ch for ch, _ in piece_ns[index : index + width]] == line_ns:
+                start = index
+                break
+        if start is None and len(piece_ns) == width:
+            start = 0
+        if start is None:
+            # Ambiguous window — do not invent fonts for the wrong letters.
+            return [(ch, None) for ch in line_text]
+        nonspace = piece_ns[start : start + width]
+    else:
+        nonspace = []
+
+    stream: list[tuple[str, dict | None]] = []
+    cursor = 0
+    for ch in line_text:
+        if ch.isspace():
+            stream.append((ch, None))
+            continue
+        if cursor < len(nonspace):
+            stream.append((ch, nonspace[cursor][1]))
+            cursor += 1
+        else:
+            stream.append((ch, None))
+    return stream
+
+
+def _line_font_char_stream(unit: dict) -> list[tuple[str, dict | None]]:
+    """(char, piece) for this visual line only; piece holds font/size/color when known."""
+    line_text = str(unit.get("text") or "")
+    pieces = list(unit.get("spans") or []) or list(unit.get("line_runs") or [])
+    if not pieces:
+        pieces = list(unit.get("runs") or [])
+        if not pieces:
+            return [(ch, None) for ch in line_text]
+        stream = _pieces_to_char_stream(pieces)
+        return _align_font_stream_to_line(line_text, stream)
+    return _align_font_stream_to_line(line_text, _pieces_to_char_stream(pieces))
+
+
+def _iter_font_words(unit: dict) -> list[tuple[str, list[dict], int, int]]:
+    """Prose words on this line with pieces and [start, end) offsets in line text."""
+    stream = _line_font_char_stream(unit)
+    text = "".join(ch for ch, _ in stream)
+    if not text.strip():
+        return []
+    words: list[tuple[str, list[dict], int, int]] = []
+    for match in _FONT_WORD_RE.finditer(text):
+        word = match.group()
+        if not _is_prose_font_text(word):
+            continue
+        pieces: list[dict] = []
+        for index in range(match.start(), match.end()):
+            ch, piece = stream[index]
+            if piece is None:
+                continue
+            # Only letters/digits inside the token decide compliance (ignore punctuation glue).
+            if not ch.isalnum():
+                continue
+            pieces.append(piece)
+        words.append((word, pieces, match.start(), match.end()))
+    return words
+
+
+def _estimate_word_bbox(unit: dict, start: int, end: int) -> list[float] | None:
+    """Ink box for characters [start:end) — union of real span boxes for the whole word.
+
+    WHY: proportional character slicing on variable-width fonts painted only part of
+    the token. Prefer the full span when it is (essentially) the word; otherwise
+    union every overlapping span box, and only then fall back to a line slice.
+    """
+    text = str(unit.get("text") or "")
+    if not text or end <= start or start < 0 or end > len(text):
+        return None
+    word = text[start:end]
+    word_core = word.strip().strip(".,;:!?\"'()[]")
+    line_bbox = unit.get("bbox")
+    best: list[float] | None = None
+    cursor = 0
+    for span in unit.get("spans") or unit.get("line_runs") or []:
+        span_text = str(span.get("text") or "")
+        span_box = span.get("bbox")
+        span_start = cursor
+        span_end = cursor + len(span_text)
+        cursor = span_end
+        if not span_box or len(span_box) < 4:
+            continue
+        if span_end <= start or span_start >= end:
+            continue
+        x0, y0, x1, y1 = (float(span_box[0]), float(span_box[1]), float(span_box[2]), float(span_box[3]))
+        span_core = span_text.strip().strip(".,;:!?\"'()[]")
+        # Dedicated (or padded) span for this token → use the real ink box, not a slice.
+        if span_core and word_core and span_core == word_core:
+            box = [x0, y0, x1, y1]
+        elif span_start >= start and span_end <= end:
+            # Span is entirely inside the word (e.g. per-glyph runs) → keep full span.
+            box = [x0, y0, x1, y1]
+        else:
+            # Word is a substring of a longer run — proportional is the only option.
+            overlap_start = max(start, span_start)
+            overlap_end = min(end, span_end)
+            local_n = max(1, len(span_text))
+            left = x0 + (x1 - x0) * ((overlap_start - span_start) / local_n)
+            right = x0 + (x1 - x0) * ((overlap_end - span_start) / local_n)
+            box = [left, y0, right, y1]
+        if best is None:
+            best = box
+        else:
+            best = [
+                min(best[0], box[0]),
+                min(best[1], box[1]),
+                max(best[2], box[2]),
+                max(best[3], box[3]),
+            ]
+    if best is None and line_bbox and len(line_bbox) >= 4:
+        x0, y0, x1, y1 = (float(line_bbox[0]), float(line_bbox[1]), float(line_bbox[2]), float(line_bbox[3]))
+        n = max(1, len(text))
+        best = [
+            x0 + (x1 - x0) * (start / n),
+            y0,
+            x0 + (x1 - x0) * (end / n),
+            y1,
+        ]
+    if not best:
+        return None
+    pad = max(1.0, (best[2] - best[0]) * 0.06)
+    return [
+        round(best[0] - pad, 2),
+        round(best[1], 2),
+        round(best[2] + pad, 2),
+        round(best[3], 2),
+    ]
+
+
+def _font_family_ok(font: str | None, allowed_fonts: set[str]) -> bool:
+    """Unknown, inherited, and decorative fonts do not fail family checks."""
+    if not allowed_fonts or not font or font == "inherited" or _is_decorative_font(font):
+        return True
+    key = _font_key(font)
+    return any(allowed in key or key in allowed for allowed in allowed_fonts)
+
+
 class IssueCollector:
     def __init__(self) -> None:
         self.items: dict[str, dict] = {}
@@ -196,10 +374,28 @@ class IssueCollector:
         # Same violation once. Prefer paragraph_id when present (indentation).
         excerpt_key = " ".join(str(loc.get("excerpt") or "").split())[:80].lower()
         paragraph_id = loc.get("paragraph_id")
+        # Include expected/measured so bold + underline misses on the same caption
+        # both surface (same technique for table and figure caption styles).
+        expected_key = str(
+            loc.get("expected_value") or loc.get("expected") or ""
+        ).strip().lower()
+        measured_key = str(
+            loc.get("measured_value") or loc.get("measured") or ""
+        ).strip().lower()[:40]
+        # word_index keeps repeated same-text words on one line from collapsing.
+        word_index = loc.get("word_index")
         key = (
-            ("paragraph", paragraph_id, loc.get("section"))
+            ("paragraph", paragraph_id, loc.get("section"), expected_key, measured_key, word_index)
             if paragraph_id
-            else (loc.get("page"), loc.get("line"), loc.get("section"), excerpt_key)
+            else (
+                loc.get("page"),
+                loc.get("line"),
+                loc.get("section"),
+                excerpt_key,
+                expected_key,
+                measured_key,
+                word_index,
+            )
         )
         if key in item["_seen"]:
             return
@@ -230,6 +426,11 @@ class CategoryStats:
     def __init__(self) -> None:
         self.checked = 0
         self.failed = 0
+        # Weak-evidence lines: neither compliant nor non-compliant (not in totals).
+        self.undetermined = 0
+        # Structural / non-body paragraphs noted but not scored (alignment coverage).
+        self.excluded = 0
+        self.exclusion_reasons: dict[str, int] = {}
         # False until a check finds a rule for this category in the mechanics file.
         # Blank / IGNORE / missing rules leave applicable False / checked 0 (not scored).
         self.applicable = False
@@ -241,6 +442,19 @@ class CategoryStats:
         self.checked += 1
         if not ok:
             self.failed += 1
+
+    def observe_undetermined(self, count: int = 1) -> None:
+        """Record lines that were candidates but not evaluated (weak evidence)."""
+        self.undetermined += max(0, int(count))
+
+    def observe_excluded(self, reason: str, count: int = 1) -> None:
+        """Record intentional non-body skips without treating them as checked units."""
+        n = max(0, int(count))
+        if not n:
+            return
+        self.excluded += n
+        key = str(reason or "excluded")
+        self.exclusion_reasons[key] = int(self.exclusion_reasons.get(key, 0) or 0) + n
 
 
 def _pass_all(stats: CategoryStats, count: int) -> None:
@@ -264,7 +478,21 @@ def _location(page: int | None, line: int | None, category: str) -> dict:
     return loc
 
 
-def _unit_location(unit: dict, category: str) -> dict:
+def _unit_location(
+    unit: dict,
+    category: str,
+    *,
+    measured=None,
+    expected=None,
+    element: str | None = None,
+    rule_id: str | None = None,
+    rule_source: str | None = None,
+    paragraph_type: str | None = None,
+) -> dict:
+    """Build a findings location. Extra kwargs are optional evidence fields.
+
+    Callers may pass measured=/expected= (Stable V4+) or only (unit, category).
+    """
     loc = _location(unit.get("page_index"), unit.get("line_index"), category)
     excerpt = " ".join(str(unit.get("text") or "").split())[:100]
     if excerpt:
@@ -279,6 +507,22 @@ def _unit_location(unit: dict, category: str) -> dict:
     page_height = unit.get("page_height") or unit.get("page_height_points")
     if page_height:
         loc["page_height"] = page_height
+    if unit.get("paragraph_index") is not None:
+        loc["paragraph_index"] = unit.get("paragraph_index")
+    role = element or unit.get("role")
+    if role:
+        loc["element"] = str(role)
+    ptype = paragraph_type or unit.get("paragraph_type") or role
+    if ptype:
+        loc["paragraph_type"] = str(ptype)
+    if measured is not None and measured != "":
+        loc["measured_value"] = measured
+    if expected is not None and expected != "":
+        loc["expected_value"] = expected
+    if rule_id:
+        loc["rule_id"] = rule_id
+    if rule_source:
+        loc["rule_source"] = rule_source
     return loc
 
 
@@ -504,17 +748,39 @@ def _soft_wrap_visual_lines_with_runs(
         def commit_line(chars: list[tuple[str, dict | None]]) -> None:
             line_text = "".join(ch for ch, _r in chars)
             line_runs: list[dict] = []
-            seen = set()
-            for _ch, run in chars:
+            # Rebuild run slices in visual order so interstitial spaces (owned by
+            # no run) stay in the piece text — otherwise "CHAPTER 1" becomes "CHAPTER1"
+            # and highlight excerpts / rematch needles drift.
+            buf_run = None
+            buf_chars: list[str] = []
+
+            def flush_run() -> None:
+                nonlocal buf_run, buf_chars
+                if buf_run is not None and buf_chars:
+                    line_runs.append({**buf_run, "text": "".join(buf_chars)})
+                buf_run = None
+                buf_chars = []
+
+            for ch, run in chars:
                 if run is None:
+                    if buf_run is not None:
+                        buf_chars.append(ch)
+                    elif line_runs:
+                        prev = line_runs[-1]
+                        line_runs[-1] = {**prev, "text": str(prev.get("text") or "") + ch}
+                    else:
+                        buf_chars.append(ch)
                     continue
-                key = id(run)
-                if key in seen:
-                    continue
-                seen.add(key)
-                # Keep only the slice of this run that appears on this line.
-                piece = "".join(ch for ch, r in chars if r is run)
-                line_runs.append({**run, "text": piece})
+                if buf_run is None:
+                    buf_run = run
+                    buf_chars.append(ch)
+                elif run is buf_run:
+                    buf_chars.append(ch)
+                else:
+                    flush_run()
+                    buf_run = run
+                    buf_chars = [ch]
+            flush_run()
             lines.append((line_text, line_runs))
 
         def emit_word(chars: list[tuple[str, dict | None]]) -> None:
@@ -907,7 +1173,14 @@ def _column_from_boxes(boxes: list[list[float]]) -> tuple[float, float] | None:
 
 
 def _pdf_text_columns(parsed: dict, rules: dict) -> dict[int, tuple[float, float]]:
-    """Where body text actually starts and ends on each page (points), not where the rules say."""
+    """Body column edges per page (points).
+
+    Prefer ink-derived edges from wide lines. When the user's mechanics include
+    margins and the ink column sits inside those margins, widen to the margin
+    column so centered / right-aligned blocks are not measured against a column
+    that collapsed onto the ink itself (Rule #1: margins come from the user's
+    rules, not sample literals).
+    """
     pages = parsed.get("pages") or []
     all_boxes: list[list[float]] = []
     per_page: dict[int, list[list[float]]] = {}
@@ -919,34 +1192,779 @@ def _pdf_text_columns(parsed: dict, rules: dict) -> dict[int, tuple[float, float
     fallback = _column_from_boxes(all_boxes)
     columns: dict[int, tuple[float, float]] = {}
     margins = rules.get("margins_inches") or {}
+    has_margin_rule = margins.get("left") is not None or margins.get("right") is not None
     for page in pages:
         index = page.get("page_index", 0)
+        width = float(page.get("width_points") or 612)
         column = _column_from_boxes(per_page.get(index) or []) or fallback
-        if column is None:
-            width = float(page.get("width_points") or 612)
-            column = (
-                float(margins.get("left") or 1.0) * PT_PER_INCH,
-                width - float(margins.get("right") or 1.0) * PT_PER_INCH,
-            )
+        if column is None or has_margin_rule:
+            margin_left = float(margins.get("left") if margins.get("left") is not None else 1.0) * PT_PER_INCH
+            margin_right = width - float(
+                margins.get("right") if margins.get("right") is not None else 1.0
+            ) * PT_PER_INCH
+            margin_col = (margin_left, margin_right)
+            if column is None:
+                column = margin_col
+            else:
+                # Widen to margins when ink sits inside the ruled measure.
+                ink_left, ink_right = column
+                if ink_left >= margin_left - 2.0 and ink_right <= margin_right + 2.0:
+                    column = (
+                        min(ink_left, margin_left),
+                        max(ink_right, margin_right),
+                    )
         columns[index] = column
     return columns
 
 
-def _pdf_alignment(bbox, column: tuple[float, float] | None) -> str | None:
+def _alignment_geom_tol(font_size: float | None, column_span: float) -> float:
+    """Document-relative edge tolerance (points) from font size and column width."""
+    size = float(font_size) if font_size and font_size > 0 else 11.0
+    span = max(1.0, float(column_span))
+    return max(0.35 * size, 0.015 * span)
+
+
+def _pdf_alignment(
+    bbox,
+    column: tuple[float, float] | None,
+    *,
+    font_size: float | None = None,
+) -> str | None:
+    """Weak single-line geometry hint for headings / chrome.
+
+    Never returns ``justify`` — flush-both on one line is ambiguous (full left-
+    aligned lines look the same). Justify requires multi-line block evidence in
+    ``_classify_block_alignment``.
+    """
     if not bbox or len(bbox) < 4 or not column:
         return None
     left, right = column
     span = max(1.0, right - left)
-    left_gap = bbox[0] - left
-    right_gap = right - bbox[2]
-    # Justified lines rarely kiss the right edge exactly in PDF text boxes.
-    if right_gap <= max(14.0, 0.045 * span) and left_gap <= 0.25 * span:
-        return "justify"
-    if abs(left_gap - right_gap) <= 14 and min(left_gap, right_gap) > 20:
+    tol = _alignment_geom_tol(font_size, span)
+    left_gap = float(bbox[0]) - left
+    right_gap = right - float(bbox[2])
+    # Center: symmetric gaps, both clearly inset from the column edges.
+    if abs(left_gap - right_gap) <= tol and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * span):
         return "center"
-    if right_gap <= 6:
+    # Right: flush right, visibly inset on the left.
+    if right_gap <= tol and left_gap > max(2.0 * tol, 0.08 * span):
         return "right"
-    return "left"
+    # Left flush (includes full-width lines that might later prove justify in a block).
+    if left_gap <= max(tol, 0.28 * span):
+        return "left"
+    return None
+
+
+def _span_inter_word_gaps(unit: dict) -> list[float]:
+    """Horizontal gaps (points) between consecutive non-empty spans on a line."""
+    spans = [
+        span
+        for span in unit.get("spans") or []
+        if str(span.get("text") or "").strip() and len(span.get("bbox") or []) >= 4
+    ]
+    if len(spans) < 2:
+        return []
+    spans = sorted(spans, key=lambda item: float(item["bbox"][0]))
+    gaps: list[float] = []
+    for prev, nxt in zip(spans, spans[1:]):
+        gap = float(nxt["bbox"][0]) - float(prev["bbox"][2])
+        if gap > 0:
+            gaps.append(gap)
+    return gaps
+
+
+def _gap_variance(values: list[float]) -> float | None:
+    if len(values) < 2:
+        return None
+    mean = sum(values) / len(values)
+    return sum((value - mean) ** 2 for value in values) / len(values)
+
+
+def _median_float(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return float(ordered[len(ordered) // 2])
+
+
+def _block_word_space_widths(units: list[dict]) -> tuple[float | None, float | None]:
+    """Median word width and inter-word space from this block's own span boxes.
+
+    Word widths come only from single-token spans (multi-word span boxes bake in
+    spaces and inflate the median). Gaps are taken between consecutive spans on
+    the same line. Returns (None, None) when the block has no measurable geometry.
+    """
+    word_widths: list[float] = []
+    spaces: list[float] = []
+    for unit in units:
+        spans = [
+            span
+            for span in unit.get("spans") or []
+            if str(span.get("text") or "").strip() and len(span.get("bbox") or []) >= 4
+        ]
+        if not spans:
+            continue
+        spans = sorted(spans, key=lambda item: float(item["bbox"][0]))
+        for span in spans:
+            text = str(span.get("text") or "").strip()
+            tokens = text.split()
+            # Multi-token span boxes include inter-word space — not a word width.
+            if len(tokens) != 1:
+                continue
+            width = float(span["bbox"][2]) - float(span["bbox"][0])
+            if width > 0:
+                word_widths.append(width)
+        for prev, nxt in zip(spans, spans[1:]):
+            gap = float(nxt["bbox"][0]) - float(prev["bbox"][2])
+            if gap > 0:
+                spaces.append(gap)
+    return _median_float(word_widths), _median_float(spaces)
+
+
+def _block_word_gaps_stretched(
+    units: list[dict],
+    *,
+    floor_units: list[dict] | None = None,
+) -> bool | None:
+    """Return True when inter-word gaps show line stretching; False when constant; None if unmeasurable.
+
+    Natural space is derived from this block's own gaps (Rule #1): prefer the
+    minimum gap across ``floor_units`` (short/ragged peers) when provided, else
+    the median of each measure line's minimum gap.
+
+    Stretch evidence:
+    - Within a line: gap range exceeds that natural space, or
+    - Across lines: mean gaps differ by more than that natural space, or
+    - Equal-space justify: a majority of measure-line mean gaps sit clearly
+      above the block's own gap floor (mean - floor > half the floor).
+    Constant spacing (left-aligned) yields False. Missing gap geometry yields None.
+    """
+    line_means: list[float] = []
+    line_mins: list[float] = []
+    line_ranges: list[float] = []
+    for unit in units:
+        gaps = _span_inter_word_gaps(unit)
+        if not gaps:
+            continue
+        line_means.append(sum(gaps) / len(gaps))
+        line_mins.append(min(gaps))
+        if len(gaps) >= 2:
+            line_ranges.append(max(gaps) - min(gaps))
+    floor_mins: list[float] = []
+    for unit in floor_units or []:
+        gaps = _span_inter_word_gaps(unit)
+        if gaps:
+            floor_mins.append(min(gaps))
+    floor = min(floor_mins) if floor_mins else (min(line_mins) if line_mins else None)
+    natural = _median_float(line_mins)
+    if natural is None or natural <= 0:
+        return None
+    if floor is not None and floor > 0 and line_means:
+        # Equal-space justification: gaps are uniform within a line but inflated
+        # relative to the block's own unstretched floor (often the short last line).
+        above = sum(1 for mean in line_means if (mean - floor) > 0.5 * floor)
+        if above >= max(1, len(line_means) // 2):
+            return True
+    if line_ranges:
+        stretched_hits = sum(1 for spread in line_ranges if spread > natural)
+        measurable_lines = len(line_ranges)
+        if stretched_hits >= max(1, measurable_lines // 2):
+            return True
+        if stretched_hits == 0 and len(line_means) >= 2:
+            if max(line_means) - min(line_means) > natural:
+                return True
+            return False
+        if stretched_hits == 0:
+            return False
+        return None
+    if len(line_means) >= 2:
+        return (max(line_means) - min(line_means)) > natural
+    return None
+
+
+def _explicit_unit_alignment(unit: dict) -> str | None:
+    """DOCX (or other) alignment from paragraph formatting when present."""
+    raw = (unit.get("formatting") or {}).get("alignment") or unit.get("alignment")
+    if not raw:
+        return None
+    # Only trust DOCX-style formatting for an explicit per-paragraph value.
+    fmt = (unit.get("formatting") or {}).get("alignment")
+    if not fmt:
+        return None
+    token = str(fmt).strip().lower()
+    if token in {"left", "right", "center", "justify"}:
+        return token
+    if token in {"both", "justified"}:
+        return "justify"
+    if token in {"centre", "centered"}:
+        return "center"
+    parsed = parse_alignment(fmt)
+    return parsed if parsed in {"left", "right", "center", "justify"} else None
+
+
+def _geometry_hardening_enabled() -> bool:
+    try:
+        from app.indent_check import geometry_hardening_enabled
+
+        return bool(geometry_hardening_enabled())
+    except Exception:
+        return True
+
+
+def _block_edge_consistency_tol(
+    med_size: float,
+    med_span: float,
+    med_word: float | None,
+    med_space: float | None,
+) -> float:
+    """Block-derived band for 'nearly identical' edges / midpoints.
+
+    Uses font/column geometry and inter-word space from this block. Full median
+    word width is NOT used — that made modest ragged-right spreads look flush
+    once word boxes were available. ``med_word`` is accepted for call compatibility
+    but ignored on purpose.
+    """
+    del med_word  # compatibility only; word width is too wide for an edge band
+    tol = _alignment_geom_tol(med_size, med_span)
+    parts = [tol]
+    if med_space is not None and med_space > 0:
+        parts.append(1.5 * med_space)
+    return max(parts)
+
+
+def _paragraph_alignment_evidence_lines(paragraph: list[dict]) -> list[dict]:
+    """Every body prose line with a bbox in the paragraph (incl. short + final).
+
+    Role filters still drop chrome/captions/pagination. Short and final lines stay
+    so collective geometry can weight them instead of silently ignoring them.
+    """
+    evidence: list[dict] = []
+    for unit in paragraph:
+        if not _has_box(unit):
+            continue
+        text = (unit.get("text") or "").strip()
+        if not text:
+            continue
+        role = unit.get("role") or "body"
+        if role in {"pagination", "caption", "table", "figure", "uncertain"}:
+            continue
+        if role != "body":
+            continue
+        if not _is_prose_body(unit):
+            continue
+        evidence.append(unit)
+    return evidence
+
+
+def _paragraph_line_alignment_geometry(
+    lines: list[dict],
+    *,
+    floor_lines: list[dict] | None = None,
+) -> list[dict]:
+    """Per-line horizontal geometry for collective paragraph classification.
+
+    ``is_final`` marks only a short last visual row of the paragraph floor — not
+    merely the last item of a pre-filtered evidence subset (which may already have
+    dropped the true short last line). JUSTIFIED majority checks may down-weight
+    ``is_final`` rows; RIGHT alignment still includes the final line.
+    """
+    floor = [unit for unit in (floor_lines or lines) if _has_box(unit)] or [
+        unit for unit in lines if _has_box(unit)
+    ]
+    floor_last = floor[-1] if len(floor) >= 2 else None
+    rows: list[dict] = []
+    for index, unit in enumerate(lines):
+        if not _has_box(unit):
+            continue
+        col_left, col_right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
+        span = max(1.0, float(col_right) - float(col_left))
+        x0 = float(unit["bbox"][0])
+        x1 = float(unit["bbox"][2])
+        lg, rg, _ = _column_gaps(unit)
+        width = max(0.0, x1 - x0)
+        is_floor_last = floor_last is not None and id(unit) == id(floor_last)
+        # Short ragged last row for JUSTIFIED only — requires both a short measure
+        # and a clear right-side gap. Flush-right short lines (true RIGHT finals)
+        # must not be treated as justify exceptions.
+        is_short_final = bool(
+            is_floor_last
+            and width < 0.65 * span
+            and rg > max(0.08 * span, 2.0)
+        )
+        rows.append(
+            {
+                "index": index,
+                "unit": unit,
+                "x0": x0,
+                "x1": x1,
+                "mid": 0.5 * (x0 + x1),
+                "width": width,
+                "left_gap": lg,
+                "right_gap": rg,
+                "span": span,
+                "is_first": index == 0,
+                "is_final": is_short_final,
+                "size": float(_dominant_size(unit) or 11.0),
+            }
+        )
+    return rows
+
+
+def _classify_paragraph_block_alignment(
+    paragraph: list[dict],
+    *,
+    qualifying: list[dict] | None = None,
+) -> str | None:
+    """Paragraph-level alignment from collective line geometry.
+
+    Analyzes every evidence line in the paragraph (short/final included). The
+    ``qualifying`` argument is accepted for call compatibility but no longer
+    restricts which lines are measured — role-weighted collective geometry does.
+    Weak evidence → None (UNCERTAIN).
+    """
+    del qualifying  # compatibility only; every evidence line is analyzed
+    evidence = _paragraph_alignment_evidence_lines(paragraph)
+    if len(evidence) < 2:
+        return None
+    return _classify_block_alignment(evidence, floor_lines=paragraph)
+
+
+def _block_first_line_indent_signal(
+    units: list[dict],
+    *,
+    edge_tol: float | None = None,
+) -> bool:
+    """True when line 0 is a first-line indent relative to continuation left edges.
+
+    Indentation and alignment are separate properties. A first-line indent leaves a
+    body left-edge cluster on the following lines; true right-align keeps *every*
+    line inset on the left without that body cluster.
+
+    Uses this block's own indent depth / font / column geometry (Rule #1). A noisy
+    wrap left inside the indent band must not disable the right-align veto.
+    """
+    boxed = [unit for unit in units if _has_box(unit)]
+    if len(boxed) < 2:
+        return False
+    rest = boxed[1:]
+    rest_lefts = [float(unit["bbox"][0]) for unit in rest]
+    body_left = min(rest_lefts)
+    first_left = float(boxed[0]["bbox"][0])
+    probe_unit = rest[0]
+    col_left, col_right = probe_unit.get("column") or (
+        0.0,
+        float(probe_unit.get("page_width") or 612),
+    )
+    span = max(1.0, float(col_right) - float(col_left))
+    probe_tol = float(edge_tol) if edge_tol is not None else _alignment_geom_tol(
+        _dominant_size(probe_unit), span
+    )
+    indent_depth = first_left - body_left
+    # Typographic first-line indents are a clear inset — shallow ragged-left
+    # variation on right-aligned near-full lines must not count.
+    min_indent = max(2.0 * probe_tol, 0.28 * PT_PER_INCH)
+    max_indent = max(0.85 * PT_PER_INCH, 0.2 * span)
+    if indent_depth < min_indent or indent_depth > max_indent:
+        return False
+    # Continuations must start left of the opener — a line at/past the opener is
+    # ragged-left right-align (short line), not first-line indentation.
+    if any(left >= first_left for left in rest_lefts):
+        return False
+    # Tight core at the shared body edge, plus peers still inside the indent band
+    # (extraction jitter between body_left and the opener).
+    tight_tol = max(probe_tol, 0.02 * span)
+    core = sum(1 for left in rest_lefts if left - body_left <= tight_tol)
+    in_band = sum(1 for left in rest_lefts if left - body_left <= indent_depth)
+    if len(rest) == 1:
+        body_ok = core >= 1
+    elif len(rest) == 2:
+        # One flush body edge + one noisy peer inside the indent band is enough.
+        body_ok = core >= 1 and in_band >= 2
+    else:
+        need = max(2, (len(rest) + 1) // 2)
+        body_ok = core >= need or (core >= 1 and in_band >= need)
+    if not body_ok:
+        return False
+    body_gap = body_left - float(col_left)
+    # Body edge flush to the column (true left margin of the measure).
+    if body_gap <= max(probe_tol, 0.02 * span):
+        return True
+    # Wide / too-left column estimate: body sits a first-line-indent distance inside
+    # the reported column left while still forming an ink-relative indent signature.
+    return min_indent <= body_gap <= max_indent
+
+
+def _majority_coord_consistent(values: list[float], tol: float) -> bool:
+    """True when a strict majority of coordinates share one cluster within ``tol``.
+
+    Uses the largest set of values that fit inside a window of width ``tol``
+    (geometric consistency), not a raw median count. Strict majority = floor(n/2)+1.
+    Fewer than two samples cannot establish a majority cluster.
+    """
+    if len(values) < 2:
+        return False
+    if max(values) - min(values) <= tol:
+        return True
+    ordered = sorted(values)
+    best = 1
+    left = 0
+    for right in range(len(ordered)):
+        while ordered[right] - ordered[left] > tol:
+            left += 1
+        best = max(best, right - left + 1)
+    need = (len(values) // 2) + 1
+    return best >= need
+
+
+def _majority_gaps_flush(gaps: list[float], tol: float) -> bool:
+    """True when a strict majority of column-edge gaps sit within ``tol`` of flush."""
+    if len(gaps) < 2:
+        return False
+    need = (len(gaps) // 2) + 1
+    return sum(1 for gap in gaps if gap <= tol) >= need
+
+
+def _classify_block_alignment(
+    lines: list[dict],
+    *,
+    floor_lines: list[dict] | None = None,
+) -> str | None:
+    """Classify alignment from collective line geometry of one paragraph.
+
+    Primary geometric rules (majority + coordinate tolerance):
+    - LEFT: majority left edges aligned; right edges clearly ragged
+    - RIGHT: majority right edges aligned (including the final line); lefts
+      clearly ragged (soft center signatures must not lock as RIGHT)
+    - CENTER: neither edge consistently flush; horizontal centers / symmetric insets
+    - JUSTIFIED: majority of non-final lines have both left and right aligned
+
+    First-line indentation is excluded from left-boundary comparisons only; the
+    opener's right edge and midpoint remain available. Short final lines are
+    excluded from JUSTIFIED right/left majority checks, but not from RIGHT.
+
+    Word-gap stretch is a tie-breaker for near-flush cases only — dual-edge under
+    the tight justify flush band wins even when gaps look constant (equal-space
+    justify). Near-flush rights without dual-edge never invent LEFT. Weak → None.
+    """
+    boxed = [unit for unit in lines if _has_box(unit)]
+    if len(boxed) < 2:
+        return None
+    floor_boxed = [unit for unit in (floor_lines or []) if _has_box(unit)] or boxed
+    # Prefer the full paragraph floor when callers still pass a filtered subset.
+    if len(floor_boxed) > len(boxed):
+        boxed = floor_boxed
+
+    indent_pattern = _block_first_line_indent_signal(boxed)
+    geom = _paragraph_line_alignment_geometry(boxed, floor_lines=floor_boxed)
+    if len(geom) < 2:
+        return None
+
+    # Every line was measured above. Role-weighted sets for majority decisions:
+    # - left edges: drop indented opener x0 only (keep its right/mid elsewhere)
+    # - JUSTIFIED edges: drop short final so a ragged last line cannot veto
+    # - RIGHT edges: include every line, including the final line
+    # - midpoints: every line
+    left_rows = [row for row in geom if not (indent_pattern and row["is_first"])]
+    if not left_rows:
+        left_rows = geom[1:] or geom
+    justify_rows = [row for row in geom if not row["is_final"]] or geom
+    justify_left_rows = [
+        row for row in justify_rows if not (indent_pattern and row["is_first"])
+    ] or justify_rows
+    right_rows_all = geom
+    mid_rows = geom
+    measure = [row["unit"] for row in left_rows] or boxed
+
+    if indent_pattern and len(boxed) == 2 and len(left_rows) < 2:
+        # Indent + one continuation only: compare body vs opener — never invent justify.
+        body = boxed[1]
+        first = boxed[0]
+        col_left, col_right = body.get("column") or (0.0, float(body.get("page_width") or 612))
+        span = max(1.0, col_right - col_left)
+        edge_tol = _alignment_geom_tol(_dominant_size(body), span)
+        body_lg, body_rg, _ = _column_gaps(body)
+        first_lg, first_rg, _ = _column_gaps(first)
+        body_left = float(body["bbox"][0])
+        first_left = float(first["bbox"][0])
+        if body_lg <= edge_tol and body_rg > edge_tol and (first_left - body_left) > edge_tol:
+            return "left"
+        if (
+            body_rg <= edge_tol
+            and body_lg > edge_tol
+            and first_rg <= edge_tol
+            and abs(float(body["bbox"][2]) - float(first["bbox"][2])) <= edge_tol
+        ):
+            return "right"
+        body_mid = 0.5 * (float(body["bbox"][0]) + float(body["bbox"][2]))
+        first_mid = 0.5 * (float(first["bbox"][0]) + float(first["bbox"][2]))
+        col_center = 0.5 * (col_left + col_right)
+        if (
+            abs(body_mid - col_center) <= edge_tol
+            and abs(first_mid - col_center) <= edge_tol
+            and min(body_lg, body_rg, first_lg, first_rg) > max(2.0 * edge_tol, 0.08 * span)
+        ):
+            return "center"
+        return None
+
+    lefts = [row["x0"] for row in left_rows]
+    lefts_justify = [row["x0"] for row in justify_left_rows]
+    rights_all = [row["x1"] for row in right_rows_all]
+    rights_justify = [row["x1"] for row in justify_rows]
+    left_gaps_body = [row["left_gap"] for row in left_rows]
+    left_gaps_justify = [row["left_gap"] for row in justify_left_rows]
+    right_gaps_all = [row["right_gap"] for row in right_rows_all]
+    right_gaps_justify = [row["right_gap"] for row in justify_rows]
+    mids = [row["mid"] for row in mid_rows]
+    sizes = [row["size"] for row in mid_rows]
+    spans = [row["span"] for row in mid_rows]
+    col_centers: list[float] = []
+    for row in mid_rows:
+        col_left, col_right = row["unit"].get("column") or (
+            0.0,
+            float(row["unit"].get("page_width") or 612),
+        )
+        col_centers.append(0.5 * (float(col_left) + float(col_right)))
+    if len(lefts) < 2:
+        return None
+
+    med_span = sorted(spans)[len(spans) // 2]
+    med_size = sorted(sizes)[len(sizes) // 2]
+    med_word, med_space = _block_word_space_widths(measure)
+    edge_tol = _block_edge_consistency_tol(med_size, med_span, med_word, med_space)
+
+    left_consistent = _majority_coord_consistent(lefts, edge_tol)
+    left_consistent_justify = _majority_coord_consistent(lefts_justify, edge_tol)
+    # Indent: one noisy body left near the opener must not destroy the body cluster.
+    if indent_pattern and not left_consistent_justify and len(lefts_justify) >= 2:
+        med_left = sorted(lefts_justify)[len(lefts_justify) // 2]
+        trimmed = sorted(lefts_justify, key=lambda value: abs(value - med_left))[:-1]
+        if trimmed and max(trimmed) - min(trimmed) <= edge_tol:
+            left_consistent_justify = True
+        elif _majority_coord_consistent(lefts_justify, edge_tol):
+            left_consistent_justify = True
+    if indent_pattern and not left_consistent and len(lefts) >= 2:
+        med_left = sorted(lefts)[len(lefts) // 2]
+        trimmed = sorted(lefts, key=lambda value: abs(value - med_left))[:-1]
+        if trimmed and max(trimmed) - min(trimmed) <= edge_tol:
+            left_consistent = True
+    # Strict all-within-tol left spread — used so accidental majority clusters on
+    # similar-length RIGHT lines do not veto a true right-edge alignment.
+    left_strict = len(lefts) >= 2 and (max(lefts) - min(lefts) <= edge_tol)
+    right_consistent_all = _majority_coord_consistent(rights_all, edge_tol)
+    right_consistent_justify = _majority_coord_consistent(rights_justify, edge_tol)
+    mid_consistent = _majority_coord_consistent(mids, edge_tol)
+
+    # RIGHT/JUSTIFIED must meet the column edge, not merely share a mutual x1 cluster
+    # among ragged near-equal short lines. JUSTIFIED uses a tighter flush band so
+    # near-full left/center lines (several pt of residual gap) are not dual-edge.
+    justify_flush_tol = min(edge_tol, max(1.5, 0.2 * med_size))
+    left_at_column = _majority_gaps_flush(left_gaps_body, edge_tol)
+    left_at_column_justify = _majority_gaps_flush(left_gaps_justify, justify_flush_tol)
+    # Indent with one noisy inset body line: body cluster still flush if any peer is.
+    if indent_pattern and not left_at_column_justify and left_gaps_justify:
+        left_at_column_justify = min(left_gaps_justify) <= justify_flush_tol
+    if indent_pattern and not left_at_column and left_gaps_body:
+        left_at_column = min(left_gaps_body) <= edge_tol
+    right_at_column_all = _majority_gaps_flush(right_gaps_all, edge_tol)
+    right_at_column_justify = _majority_gaps_flush(right_gaps_justify, justify_flush_tol)
+
+    # Final line must participate in the RIGHT cluster (do not drop it).
+    if right_consistent_all and len(rights_all) >= 2:
+        med_right = sorted(rights_all)[len(rights_all) // 2]
+        if abs(rights_all[-1] - med_right) > edge_tol:
+            right_consistent_all = False
+
+    col_center = sorted(col_centers)[len(col_centers) // 2]
+    mid_need = (len(mids) // 2) + 1
+    mids_at_column_center = sum(1 for mid in mids if abs(mid - col_center) <= edge_tol) >= mid_need
+    page_widths = [float(row["unit"].get("page_width") or 612) for row in mid_rows]
+    page_center = sorted(page_widths)[len(page_widths) // 2] / 2.0
+    mids_at_page_center = sum(1 for mid in mids if abs(mid - page_center) <= edge_tol) >= mid_need
+
+    inset_floor = max(2.0 * edge_tol, 0.08 * med_span)
+    pair_gaps = [(row["left_gap"], row["right_gap"]) for row in mid_rows]
+    clearly_inset = bool(pair_gaps) and all(
+        min(left_gap, right_gap) > inset_floor for left_gap, right_gap in pair_gaps
+    )
+    sym_hits = sum(
+        1
+        for left_gap, right_gap in pair_gaps
+        if abs(left_gap - right_gap) <= edge_tol and min(left_gap, right_gap) > inset_floor
+    )
+    symmetric_inset_majority = sym_hits >= ((len(pair_gaps) // 2) + 1 if pair_gaps else 1)
+    soft_inset = 0.5 * edge_tol
+    sym_soft = sum(
+        1
+        for left_gap, right_gap in pair_gaps
+        if abs(left_gap - right_gap) <= edge_tol
+        and left_gap > soft_inset
+        and right_gap > soft_inset
+    )
+    soft_need = (len(pair_gaps) // 2) + 1 if pair_gaps else 1
+
+    # Stretch is supporting evidence / tie-breaker for JUSTIFIED — not a hard veto
+    # against dual-edge geometry (equal-space justify has near-constant gaps).
+    stretch_units = [row["unit"] for row in justify_rows] or measure
+    gap_stretch = _block_word_gaps_stretched(stretch_units, floor_units=floor_boxed)
+
+    indent_right_veto = _block_first_line_indent_signal(boxed, edge_tol=edge_tol)
+
+    dual_edge_justify = (
+        left_consistent_justify
+        and right_consistent_justify
+        and left_at_column_justify
+        and right_at_column_justify
+        and len(justify_rows) >= 2
+    )
+    # Dual-edge under the tight justify flush band is reliable geometry. Constant
+    # gaps must not demote it to LEFT (equal-space justify / near-full ruler lookalike).
+    left_strict_justify = (
+        len(lefts_justify) >= 2 and max(lefts_justify) - min(lefts_justify) <= edge_tol
+    )
+    right_strict_justify = (
+        len(rights_justify) >= 2 and max(rights_justify) - min(rights_justify) <= edge_tol
+    )
+    strict_dual_edge = (
+        left_strict_justify
+        and right_strict_justify
+        and left_at_column_justify
+        and right_at_column_justify
+        and len(justify_rows) >= 2
+    )
+
+    # Center signature: non-final lines with matching positive left/right insets.
+    # Near-full centered paragraphs can look dual-edge-flush within edge_tol and
+    # must not be labeled JUSTIFIED.
+    justify_pairs = [(row["left_gap"], row["right_gap"]) for row in justify_rows]
+    center_inset_floor = max(1.0, 0.25 * edge_tol)
+    center_sym_hits = sum(
+        1
+        for left_gap, right_gap in justify_pairs
+        if abs(left_gap - right_gap) <= edge_tol and min(left_gap, right_gap) > center_inset_floor
+    )
+    center_sym_need = (len(justify_pairs) // 2) + 1 if justify_pairs else 1
+    looks_centered = (
+        mid_consistent
+        and (mids_at_column_center or mids_at_page_center)
+        and center_sym_hits >= center_sym_need
+    )
+
+    # JUSTIFIED: dual-edge geometry on non-final lines (center signature vetoes).
+    # Stretch is optional here — tight flush-both already separates near-full left.
+    if not looks_centered:
+        if strict_dual_edge or dual_edge_justify:
+            return "justify"
+
+    # Tie-breaker: left at column + near-flush rights + proven stretch → JUSTIFIED.
+    if (
+        left_consistent_justify
+        and left_at_column_justify
+        and gap_stretch is True
+        and len(right_gaps_justify) >= 2
+    ):
+        near_tol = max(edge_tol, 2.0 * (med_space or edge_tol))
+        if _majority_gaps_flush(right_gaps_justify, near_tol):
+            return "justify"
+
+    # RIGHT before LEFT/CENTER: majority rights including final at column; lefts not
+    # strictly one edge. Indent never RIGHT. Require left-heavier asymmetry so soft
+    # equal insets (center lookalike still inside edge_tol) are not locked as RIGHT.
+    asymmetric_right = bool(pair_gaps) and (
+        sum(1 for left_gap, right_gap in pair_gaps if left_gap > right_gap + soft_inset)
+        >= ((len(pair_gaps) // 2) + 1)
+    )
+    soft_center_compete = (
+        mid_consistent
+        and (mids_at_column_center or mids_at_page_center)
+        and sym_soft >= soft_need
+        and gap_stretch is not True
+    )
+    if (
+        right_consistent_all
+        and right_at_column_all
+        and not left_strict
+        and not indent_pattern
+        and not indent_right_veto
+        and asymmetric_right
+        and not soft_center_compete
+    ):
+        return "right"
+
+    # CENTER before LEFT so near-full centered lines are not labeled left/justify.
+    # Near-full LEFT lines also have midpoints near the column center — require a
+    # symmetric-inset signature or clearly ragged lefts, not midpoint alone.
+    if mid_consistent:
+        if looks_centered:
+            return "center"
+        if (
+            mids_at_column_center
+            and not left_at_column
+            and not dual_edge_justify
+            and not (right_consistent_all and right_at_column_all and asymmetric_right)
+        ):
+            return "center"
+        if (
+            (mids_at_page_center or mids_at_column_center)
+            and clearly_inset
+            and symmetric_inset_majority
+            and gap_stretch is not True
+        ):
+            return "center"
+        if (
+            (mids_at_column_center or mids_at_page_center)
+            and sym_soft >= soft_need
+            and gap_stretch is not True
+            and min((left_gap for left_gap, _ in pair_gaps), default=0.0) > soft_inset
+            and min((right_gap for _, right_gap in pair_gaps), default=0.0) > soft_inset
+        ):
+            return "center"
+
+    # LEFT: majority lefts at column; rights must be clearly ragged. Near-flush
+    # rights (ruler lookalike) are JUSTIFIED when stretch is known/unknown — never
+    # invent LEFT from constant gaps alone on a near-full measure.
+    near_tol = max(edge_tol, 2.0 * (med_space or edge_tol))
+    rights_near_flush = bool(right_gaps_justify) and _majority_gaps_flush(
+        right_gaps_justify, near_tol
+    )
+    if left_consistent and left_at_column and not (
+        right_consistent_justify and right_at_column_justify
+    ):
+        if rights_near_flush:
+            # Ambiguous left vs equal-space / extraction-poor justify.
+            if gap_stretch is False:
+                return None
+            return "justify"
+        if gap_stretch is False:
+            return "left"
+        if gap_stretch is None:
+            return None
+        return "left"
+
+    # Legacy rollback path when geometry hardening is off.
+    if not _geometry_hardening_enabled():
+        tol = _alignment_geom_tol(med_size, med_span)
+        left_gaps = [row["left_gap"] for row in left_rows]
+        right_gaps_legacy = [row["right_gap"] for row in justify_rows]
+        center_hits = 0
+        for left_gap, right_gap in zip(left_gaps, right_gaps_legacy):
+            if abs(left_gap - right_gap) <= tol and min(left_gap, right_gap) > max(
+                2.0 * tol, 0.08 * med_span
+            ):
+                center_hits += 1
+        if center_hits >= max(2, int(0.75 * max(1, len(left_gaps)))) and not left_strict:
+            return "center"
+        if (
+            right_consistent_all
+            and right_at_column_all
+            and not left_strict
+            and right_gaps_all
+            and min(right_gaps_all) <= tol
+            and not indent_pattern
+            and not indent_right_veto
+        ):
+            return "right"
+
+    return None
 
 
 def _line_fonts(unit: dict) -> list[tuple[str | None, float | None]]:
@@ -955,7 +1973,17 @@ def _line_fonts(unit: dict) -> list[tuple[str | None, float | None]]:
 
 SIZE_TOLERANCE = 0.75
 MARGIN_TOLERANCE = 0.15  # inches - Word/PDF rounding and printer offsets
+# Geometry-only running-edge band (pt) for role tagging. Matches the former
+# default (0.5\") so body lines near a normal top margin are not marked
+# pagination. Never derived from expected margins_inches.
+PDF_RUNNING_EDGE_BAND_PT = 36.0
+# Wider fixed band (pt) used only when stripping chrome for margin measurement.
+# Large enough to catch typical header/footer positions; not tied to the rule
+# under test (that circular dependency biased XAI measured inches).
+PDF_MARGIN_CHROME_BAND_PT = 72.0
 PAGE_NUMBER_RE = re.compile(r"^(?:page\s+)?\d{1,4}(?:\s*[/\-]\s*\d{1,4})?$", re.I)
+# Same 19xx/20xx band as year-range heading rejection — calendar years are body dates, not folios.
+CALENDAR_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
 CHAPTER_RE = re.compile(r"^(?:chapter|ch\.?)\s+(?:\d+|[ivxlcdm]+)\b", re.I)
 TABLE_CAPTION_RE = re.compile(r"^\s*table\s+\d+\b", re.I)
 FIGURE_CAPTION_RE = re.compile(r"^\s*figure\s+\d+\b", re.I)
@@ -965,8 +1993,12 @@ PROSE_REFERENCE_RE = re.compile(
     r"^\s*(?:[Tt]able|[Ff]igure|TABLE|FIGURE)\s+\d+(?:\.\d+)*\s*(?:[:.\-\u2013]\s*)?(?=[a-z])"
 )
 # Narrative verbs after Table/Figure N (any casing) → body reference, not a caption.
+# Also covers compound refs: "Table 7 & 7.1 presents…", "Tables 7 and 8 show…".
 _CAPTION_NARRATIVE_VERB_RE = re.compile(
-    r"(?i)^\s*(?:table|figure|fig\.?)\s+\d+(?:\.\d+)*\s*[:.\-\u2013]?\s*"
+    r"(?i)^\s*(?:tables?|figures?|fig\.?)\s+"
+    r"\d+(?:\.\d+)*"
+    r"(?:\s*(?:&|and|/|,|;)\s*\d+(?:\.\d+)*)*"
+    r"\s*[:.\-\u2013]?\s*"
     r"(?:"
     r"presents?|shows?|illustrates?|depicts?|displays?|contains?|lists?|"
     r"summarizes?|provides?|describes?|indicates?|demonstrates?|reveals?|"
@@ -1114,15 +2146,20 @@ def _mark_toc_lines(units: list[dict]) -> None:
                 unit["role"] = "toc"
 
 
-def _is_running_edge(unit: dict, rules: dict) -> bool:
+def _is_running_edge(unit: dict, rules: dict | None = None) -> bool:
+    """True when a unit sits in the geometric header/footer edge band.
+
+    ``rules`` is accepted for call-site compatibility but never used — banding
+    from expected header/footer would make role tagging (and later measurements)
+    change when the user only edits format mechanics.
+    """
+    _ = rules
     bbox = unit.get("bbox")
     height = unit.get("page_height")
     if not bbox or not height or len(bbox) < 4:
         return False
-    margins = rules.get("margins_inches") or {}
-    header = float(margins.get("header") or 0.5) * PT_PER_INCH
-    footer = float(margins.get("footer") or 0.5) * PT_PER_INCH
-    return bbox[1] <= header + 10 or bbox[3] >= height - footer - 10
+    band = PDF_RUNNING_EDGE_BAND_PT
+    return bbox[1] <= band + 10 or bbox[3] >= float(height) - band - 10
 
 
 def _size_matches(actual: float | None, expected: float | None) -> bool:
@@ -1138,16 +2175,43 @@ HEADING_MAX_CHARS = 120
 HEADING_MAX_WORDS = 15
 # Outline numbers only (1 / 10 / 1.1). Cap first segment at 3 digits so year
 # ranges like "2020 - 2022 Senior High …" are never treated as Heading 1.
+# Shape alone is not enough: bare amounts ("500 for domain…") also match.
 NUMBERED_HEADING_RE = re.compile(r"^\d{1,3}(?:\.\d+){0,5}\s+\S")
 YEAR_RANGE_HEADING_RE = re.compile(r"^(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}\b")
+
+
+def _is_numbered_outline_heading(text: str) -> bool:
+    """True for outline titles ('1 Intro', '1.1 Background'), not body amounts.
+
+    Live FP: wrap lines like '500 for domain registration…' matched the numbered
+    shape, became Heading 1 (font-size cascade on every word), then broke the
+    paragraph so the next flush line ('1,500 for web hosting…') scored as a
+    0-inch first-line indent — with alignment/spacing fragments following.
+    """
+    value = (text or "").strip()
+    if not value or YEAR_RANGE_HEADING_RE.match(value):
+        return False
+    if not NUMBERED_HEADING_RE.match(value):
+        return False
+    number_token = value.split()[0]
+    # Dotted outline (1.1 / 2.3.1) is already structural — keep it.
+    if "." in number_token:
+        return True
+    rest = value[len(number_token) :].strip()
+    if not rest:
+        return False
+    # Bare integer + lowercase prose ("500 for…", "12 of…") is body, not a title.
+    first = rest.split()[0]
+    if first[:1].islower():
+        return False
+    # Remainder must still look like a short title / section label.
+    return _is_short_standalone_title(rest) or _is_section_heading_title(rest)
 
 
 def _numbered_heading_role(text: str, defined, heading_sizes) -> str | None:
     """Map '1 …' → heading1, '1.1 …' → heading2, clamped to levels that have rules."""
     value = text or ""
-    if YEAR_RANGE_HEADING_RE.match(value):
-        return None
-    if not NUMBERED_HEADING_RE.match(value):
+    if not _is_numbered_outline_heading(value):
         return None
     prefix = re.sub(r"[^\d.]+$", "", value.split()[0])
     depth = min(6, max(1, prefix.count(".") + 1))
@@ -1214,7 +2278,7 @@ def _is_structural_heading_text(text: str) -> bool:
         return len(rest) <= 48
     if YEAR_RANGE_HEADING_RE.match(value):
         return False
-    if NUMBERED_HEADING_RE.match(value) and len(value.split()) <= HEADING_MAX_WORDS:
+    if _is_numbered_outline_heading(value) and len(value.split()) <= HEADING_MAX_WORDS:
         return True
     return False
 
@@ -1328,7 +2392,7 @@ def _section_title_confidence(unit: dict, text: str, body_size: float | None) ->
         score += 0.05 if body_sized else 0.35
     elif _is_section_heading_title(value):
         score += 0.3
-    if NUMBERED_HEADING_RE.match(value):
+    if _is_numbered_outline_heading(value):
         score += 0.35
     if body_size is not None and size is not None and float(size) >= float(body_size) + 0.6:
         score += 0.2
@@ -1560,6 +2624,373 @@ def _lowest_defined_heading(defined: set[str]) -> str | None:
     return min(defined, key=lambda role: int(role[len("heading") :]))
 
 
+def _normalize_font_face(font: str | None) -> str | None:
+    """Strip style suffixes so caption label/title faces compare as the same family."""
+    if not font:
+        return None
+    face = str(font).strip()
+    if not face or face == "inherited":
+        return None
+    face = re.sub(
+        r"(?i)[,+]?\s*(bold|italic|oblique|regular|medium|light|black|heavy|roman|mt|ps)\b",
+        "",
+        face,
+    )
+    face = re.sub(r"[-\s_]+", "", face).lower()
+    return face or None
+
+
+def _line_attr_majority(unit: dict, attr: str, threshold: float = 0.55) -> bool | None:
+    """True/False when pieces expose ``attr``; None when the parser did not measure it."""
+    pieces = unit.get("spans") or unit.get("line_runs")
+    if pieces is None:
+        pieces = unit.get("runs") or []
+    if not pieces:
+        return None
+    if not any(attr in piece for piece in pieces):
+        return None
+    total = matched = 0
+    for piece in pieces:
+        length = len(re.sub(r"\s", "", str(piece.get("text") or "")))
+        if length <= 0:
+            continue
+        total += length
+        if piece.get(attr):
+            matched += length
+    if total <= 0:
+        return None
+    return matched >= threshold * total
+
+
+def _caption_style_signature(unit: dict) -> tuple | None:
+    """Document-derived style key for caption continuation (face + size; weight optional)."""
+    font, size = _dominant_font_sample(unit)
+    if size is None:
+        size = _dominant_size(unit)
+    if size is None:
+        return None
+    face = _normalize_font_face(font)
+    return (face, round(float(size), 1))
+
+
+def _caption_styles_compatible(label: dict, candidate: dict) -> bool | None:
+    """True when faces/sizes match; False on hard mismatch; None when unmeasurable (uncertain)."""
+    left = _caption_style_signature(label)
+    right = _caption_style_signature(candidate)
+    if left is None or right is None:
+        return None
+    face_l, size_l = left
+    face_r, size_r = right
+    if face_l and face_r and face_l != face_r:
+        return False
+    if abs(float(size_l) - float(size_r)) > SIZE_TOLERANCE:
+        return False
+    return True
+
+
+def _page_body_line_pitch(units: list[dict], page: int) -> float | None:
+    """Median baseline-to-baseline pitch for body-like lines on one page (Rule #1)."""
+    rows: list[dict] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        if not (unit.get("text") or "").strip():
+            continue
+        role = unit.get("role") or "body"
+        if role in {"pagination", "empty", "table", "figure", "toc"}:
+            continue
+        rows.append(unit)
+    rows.sort(
+        key=lambda item: (
+            float(item["bbox"][1]),
+            float(item["bbox"][0]),
+            int(item.get("line_index") or 0),
+        )
+    )
+    gaps: list[float] = []
+    for prev, nxt in zip(rows, rows[1:]):
+        gap = float(nxt["bbox"][1]) - float(prev["bbox"][1])
+        if gap > 0:
+            gaps.append(gap)
+    if not gaps:
+        return None
+    gaps.sort()
+    return gaps[len(gaps) // 2]
+
+
+def _same_column_overlap(a: dict, b: dict) -> bool:
+    """True when two line boxes share horizontal span (same column / object band)."""
+    if not (_has_box(a) and _has_box(b)):
+        return True
+    left = max(float(a["bbox"][0]), float(b["bbox"][0]))
+    right = min(float(a["bbox"][2]), float(b["bbox"][2]))
+    return right > left
+
+
+def _looks_like_indented_body_opener(unit: dict, label: dict) -> bool:
+    """True when candidate left edge looks like a body first-line indent vs the label column."""
+    if not (_has_box(unit) and _has_box(label)):
+        return False
+    col_left, col_right = unit.get("column") or label.get("column") or (
+        0.0,
+        float(unit.get("page_width") or 612),
+    )
+    span = max(1.0, float(col_right) - float(col_left))
+    size = _dominant_size(unit) or _dominant_size(label) or 11.0
+    tol = _alignment_geom_tol(size, span)
+    unit_left = float(unit["bbox"][0])
+    label_left = float(label["bbox"][0])
+    # Body openers sit inward of the body/column edge; caption titles usually track the label.
+    indent_from_column = unit_left - float(col_left)
+    indent_from_label = unit_left - label_left
+    max_indent = max(0.75 * PT_PER_INCH, 0.22 * span)
+    min_indent = max(0.28 * PT_PER_INCH, 2.0 * tol)
+    if indent_from_label <= tol:
+        return False
+    return min_indent < indent_from_column <= max_indent
+
+
+def _caption_layout_cap(rules: dict, kind: str) -> int | None:
+    """Max caption lines from Format Fields (1 or 2), or None when structure is unset."""
+    raw = (
+        rules.get("table_layout_requirements") or rules.get("table_layout")
+        if kind == "table"
+        else rules.get("figure_layout_requirements") or rules.get("figure_layout")
+    )
+    if rule_unset(raw):
+        return None
+    structure = _parse_caption_line_structure(raw)
+    if structure == CAPTION_LINE_ONE:
+        return 1
+    if structure in {CAPTION_LINE_LABEL_TITLE, CAPTION_LINE_TITLE_LABEL}:
+        return 2
+    return None
+
+
+def _extend_caption_roles(units: list[dict], rules: dict) -> None:
+    """Mark caption continuations from style + body pitch; never absorb body notes.
+
+    Source of truth for caption extent used by spacing, alignment, and caption checks.
+    Ambiguous neighbors become ``uncertain`` (not evaluated), not caption and not body evidence.
+    """
+    table_cap = _caption_layout_cap(rules, "table")
+    figure_cap = _caption_layout_cap(rules, "figure")
+    pitch_by_page: dict[int, float | None] = {}
+
+    for index, unit in enumerate(units):
+        if (unit.get("role") or "") != "caption":
+            continue
+        text = (unit.get("text") or "").strip()
+        if not text:
+            continue
+        if (TABLE_LABEL_RE.match(text) or TABLE_CAPTION_RE.match(text)) and not _is_caption_prose_reference(
+            text
+        ):
+            kind = "table"
+            pattern = TABLE_LABEL_RE
+            cap = table_cap
+        elif (FIGURE_LABEL_RE.match(text) or FIGURE_CAPTION_RE.match(text)) and not _is_caption_prose_reference(
+            text
+        ):
+            kind = "figure"
+            pattern = FIGURE_LABEL_RE
+            cap = figure_cap
+        else:
+            # Already a continuation from soft-wrap / prior pass.
+            continue
+        # One-line layout: label already carries the caption; do not absorb neighbors.
+        if cap == 1:
+            match = pattern.match(text)
+            if match and _caption_template_inline_title(match):
+                unit["role_evidence"] = "caption_label_one_line"
+            continue
+        page = int(unit.get("page_index") or 0)
+        if page not in pitch_by_page:
+            pitch_by_page[page] = _page_body_line_pitch(units, page)
+        pitch = pitch_by_page[page]
+        # Table-heavy pages may lack body peers — fall back to document median pitch.
+        if not pitch:
+            if None not in pitch_by_page:
+                pitches = [
+                    _page_body_line_pitch(units, p)
+                    for p in {int(u.get("page_index") or 0) for u in units}
+                ]
+                pitches = [value for value in pitches if value]
+                pitch_by_page[None] = (
+                    sorted(pitches)[len(pitches) // 2] if pitches else None
+                )
+            pitch = pitch_by_page.get(None)
+        label_h = (
+            max(8.0, float(unit["bbox"][3]) - float(unit["bbox"][1]))
+            if _has_box(unit)
+            else float(_dominant_size(unit) or 11.0)
+        )
+        size_pt = float(_dominant_size(unit) or 11.0)
+        # Continuations must sit within a band derived from this page's body pitch
+        # (and the label's own geometry when pitch is unknown). Allow up to 2×
+        # pitch so a caption-leading blank between label and title is not treated
+        # as a new body paragraph (Rule #1: multiples of document pitch / label h).
+        if pitch and pitch > 0:
+            max_gap = 2.0 * float(pitch)
+        else:
+            max_gap = max(3.0 * label_h, 2.0 * size_pt * LINE_HEIGHT_FACTOR)
+        max_extra = 1 if cap in {2, None} else 0
+        if max_extra <= 0:
+            continue
+
+        def _try_direction(direction: int) -> None:
+            nonlocal max_extra
+            if max_extra <= 0:
+                return
+            cursor = index + direction
+            stepped = 0
+            while 0 <= cursor < len(units) and stepped < 4 and max_extra > 0:
+                neighbor = units[cursor]
+                if int(neighbor.get("page_index") or 0) != page:
+                    break
+                ntext = (neighbor.get("text") or "").strip()
+                if not ntext:
+                    cursor += direction
+                    stepped += 1
+                    continue
+                # Body is preferred. Short title lines may have been marked ``table``
+                # by cell-gap heuristics — reclaim only title candidates, never grid rows.
+                nrole = neighbor.get("role") or "body"
+                if nrole not in {"body", "uncertain", "table", "heading_other"}:
+                    break
+                if not _same_column_overlap(unit, neighbor):
+                    break
+                if _has_box(unit) and _has_box(neighbor):
+                    gap = abs(float(neighbor["bbox"][1]) - float(unit["bbox"][1]))
+                    if gap > max_gap + 0.5:
+                        break
+                if _is_caption_prose_reference(ntext):
+                    break
+                if TABLE_CAPTION_RE.match(ntext) or FIGURE_CAPTION_RE.match(ntext):
+                    break
+                if _looks_like_indented_body_opener(neighbor, unit):
+                    break
+                if not _caption_title_candidate(ntext, pattern):
+                    # Long prose / narrative openers stay body.
+                    break
+                if nrole == "table":
+                    # Real multi-cell rows keep wide span gaps; titles are single phrases.
+                    try:
+                        from app.indent_check import _looks_like_table_row
+
+                        if _looks_like_table_row(neighbor) and len(ntext.split()) >= 8:
+                            break
+                    except Exception:
+                        pass
+                compatible = _caption_styles_compatible(unit, neighbor)
+                if compatible is False:
+                    break
+                if compatible is None:
+                    neighbor["role"] = "uncertain"
+                    neighbor["role_evidence"] = "caption_style_unmeasurable"
+                    break
+                neighbor["role"] = "caption"
+                neighbor["caption_continuation"] = True
+                neighbor["role_evidence"] = f"caption_continuation_{kind}"
+                neighbor.pop("table_row", None)
+                if neighbor.get("source") == "table":
+                    neighbor["source"] = "body"
+                max_extra -= 1
+                break
+
+        # Prefer title below the label; title-then-label also probes above.
+        _try_direction(1)
+        if cap == 2 or cap is None:
+            structure = _parse_caption_line_structure(
+                rules.get("table_layout_requirements") or rules.get("table_layout")
+                if kind == "table"
+                else rules.get("figure_layout_requirements") or rules.get("figure_layout")
+            )
+            if structure == CAPTION_LINE_TITLE_LABEL or (
+                structure is None and max_extra > 0 and not any(
+                    u.get("caption_continuation") and u.get("page_index") == page
+                    for u in units[max(0, index - 3) : index]
+                )
+            ):
+                _try_direction(-1)
+
+
+def _object_regions_for_role_marking(units: list[dict], page: int) -> tuple[list[list[float]], list[list[float]]]:
+    """Return (all_objects, table_objects) large enough to contain interior text.
+
+    Single false-positive ``table_row`` caption lines must not become regions that
+    swallow themselves — require multi-line / drawing-sized boxes (Rule #1: size
+    from the page's own text height).
+    """
+    heights = [
+        max(0.0, float(unit["bbox"][3]) - float(unit["bbox"][1]))
+        for unit in units
+        if int(unit.get("page_index") or 0) == page
+        and _has_box(unit)
+        and (unit.get("text") or "").strip()
+    ]
+    heights.sort()
+    text_h = heights[len(heights) // 2] if heights else 12.0
+    min_region_h = max(2.0 * text_h, 20.0)
+
+    drawings: list[list[float]] = []
+    table_boxes: list[list[float]] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        box = [float(v) for v in unit["bbox"][:4]]
+        height = max(0.0, box[3] - box[1])
+        width = max(0.0, box[2] - box[0])
+        page_w = float(unit.get("page_width") or 612) or 612.0
+        page_h = float(unit.get("page_height") or 792) or 792.0
+        area = width * height
+        if area >= 0.55 * page_w * page_h or width >= 0.92 * page_w:
+            continue
+        if unit.get("has_drawing") and not (unit.get("text") or "").strip():
+            drawings.append(box)
+            continue
+        if _is_table_unit(unit) and height >= min_region_h:
+            table_boxes.append(box)
+    table_objects = _merge_spacing_object_boxes(table_boxes)
+    # Keep table regions that are still tall enough after merge.
+    table_objects = [box for box in table_objects if (box[3] - box[1]) >= min_region_h]
+    all_objects = _merge_spacing_object_boxes(drawings + table_objects)
+    return all_objects, table_objects
+
+
+def _mark_object_interior_text_roles(units: list[dict]) -> None:
+    """Text whose box sits inside a table/figure object is not body for spacing/alignment."""
+    pages = {int(unit.get("page_index") or 0) for unit in units}
+    for page in pages:
+        objects, table_objects = _object_regions_for_role_marking(units, page)
+        if not objects:
+            continue
+        for unit in units:
+            if int(unit.get("page_index") or 0) != page:
+                continue
+            role = unit.get("role") or "body"
+            if role in {"pagination", "toc", "empty"}:
+                continue
+            if _is_heading_role(role):
+                continue
+            if not (unit.get("text") or "").strip() or not _has_box(unit):
+                continue
+            if not _text_inside_spacing_object(unit, objects):
+                continue
+            # Geometry only — do not demote captions merely because table_row was
+            # inherited from word-span heuristics outside the object.
+            if _text_inside_spacing_object(unit, table_objects):
+                unit["role"] = "table"
+                unit["source"] = "table"
+                unit["table_row"] = True
+                unit["role_evidence"] = "inside_table_object"
+                unit.pop("caption_continuation", None)
+            elif role != "figure":
+                unit["role"] = "figure"
+                unit["role_evidence"] = "inside_figure_object"
+                unit.pop("caption_continuation", None)
+
+
 def _annotate_roles(units: list[dict], rules: dict) -> None:
     from app.indent_check import _looks_like_table_row, _mark_indent_table_units
 
@@ -1587,8 +3018,17 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
         if not text:
             unit["role"] = "empty"
             continue
-        if PAGE_NUMBER_RE.match(text) or _is_running_edge(unit, rules):
+        if _is_page_number_text(text) or _is_running_edge(unit, rules):
             unit["role"] = "pagination"
+            continue
+        # Caption labels before table heuristics — word-span gaps can look like
+        # cell gaps and would otherwise swallow Figure/Table lines as table rows.
+        # Use the same label patterns as caption checks (Fig./Figure/Table N).
+        if (
+            TABLE_LABEL_RE.match(text) or FIGURE_LABEL_RE.match(text) or TABLE_CAPTION_RE.match(text) or FIGURE_CAPTION_RE.match(text)
+        ) and not _is_caption_prose_reference(text):
+            unit["role"] = "caption"
+            unit["role_evidence"] = "caption_label"
             continue
         # Table cells are never headings — including cells that mention "Chapter I".
         # Pagination chapter-first uses section detection + numbering-gap inference.
@@ -1619,11 +3059,6 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
             unit["source"] = "table"
             unit["table_row"] = True
             continue
-        if (TABLE_CAPTION_RE.match(text) or FIGURE_CAPTION_RE.match(text)) and not _is_caption_prose_reference(
-            text
-        ):
-            unit["role"] = "caption"
-            continue
         # Contents / list-of-appendices entries are navigation, not Heading 1.
         if _is_toc_entry_line(text):
             unit["role"] = "toc"
@@ -1648,7 +3083,7 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
         style_level = HEADING_STYLE_RE.search(style)
         if style_level and heading_line and (
             _is_structural_heading_text(text)
-            or NUMBERED_HEADING_RE.match(text)
+            or _is_numbered_outline_heading(text)
             or _is_short_standalone_title(text)
         ):
             level_num = int(style_level.group(1))
@@ -1662,7 +3097,8 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
                 last_heading_level = int(unit["role"][len("heading") :])
             continue
         # Numbered titles follow outline depth (1 → H1, 1.1 → H2) when those levels exist.
-        if heading_line and not YEAR_RANGE_HEADING_RE.match(text) and NUMBERED_HEADING_RE.match(text):
+        # Bare amounts ("500 for…") are rejected inside _is_numbered_outline_heading.
+        if heading_line and _is_numbered_outline_heading(text):
             unit["role"] = _numbered_heading_role(text, defined, heading_sizes) or "heading_other"
             if _is_heading_role(unit["role"]):
                 last_heading_level = int(unit["role"][len("heading") :])
@@ -1705,6 +3141,10 @@ def _annotate_roles(units: list[dict], rules: dict) -> None:
         else:
             para_role[pidx] = unit.get("role")
     _mark_toc_lines(units)
+    # Caption continuations + object-interior text: single source of truth for
+    # caption / spacing / alignment eligibility.
+    _extend_caption_roles(units, rules)
+    _mark_object_interior_text_roles(units)
 
 
 def _body_size_targets(font: dict) -> list[float]:
@@ -1792,6 +3232,7 @@ def _check_fonts(units: list[dict], rules: dict, stats: CategoryStats, collector
         return
     stats.applicable = True
     required_families = ", ".join(font_rule.get("families") or [])
+    color_roles = {"body", "caption"}
     for unit in units:
         role = unit.get("role") or "body"
         text = (unit.get("text") or "").strip()
@@ -1804,100 +3245,139 @@ def _check_fonts(units: list[dict], rules: dict, stats: CategoryStats, collector
             "heading_uncertain",
         }:
             continue
-        # Table cells still get family checks; size rules apply only to roles with sizes.
-        shown_font, sample_size = _dominant_font_sample(unit)
-        if not shown_font and sample_size is None and not _line_font_samples(unit):
+        words = _iter_font_words(unit)
+        if not words:
             continue
-        shown_size = unit.get("dominant_size")
-        if shown_size is None:
-            shown_size = sample_size
-        family_ok = True
-        if allowed_fonts and shown_font and not any(
-            allowed in _font_key(shown_font) or _font_key(shown_font) in allowed for allowed in allowed_fonts
-        ):
-            family_ok = False
         # No size rule for a role → automatically OK (nothing to follow).
         # sizes_points is a body-only fallback and must never invent heading sizes.
         expected_size = _expected_size_for_role(role, font_rule)
         # Heading N (or heading_other) with no headingN_size → pass; do not use H2/H3 bag sizes.
-        if role in {"heading_other", "heading_uncertain"} or (
+        heading_size_exempt = role in {"heading_other", "heading_uncertain"} or (
             _is_heading_role(role) and expected_size is None
-        ):
-            size_ok = True
-        elif expected_size is not None:
-            size_ok = _size_matches(shown_size, expected_size)
-        elif (
-            listed_sizes
-            and shown_size is not None
-            and not role_sizes
-            and role == "body"
-        ):
-            size_ok = any(abs(shown_size - allowed) <= SIZE_TOLERANCE for allowed in listed_sizes)
-        else:
-            size_ok = True
-        if shown_font is None and shown_size is None:
-            continue
-        # Family unknown (inherited) with a measured size: still score size only.
-        if shown_font is None:
-            family_ok = True
-        color_ok = True
-        if want_black and (role in {"body", "caption"} or _is_heading_role(role)):
-            color_ok = _mostly_black(unit) is not False
-        stats.observe(family_ok and size_ok and color_ok)
-        loc = _unit_location(unit, "Fonts")
-        if not color_ok:
-            collector.add(
-                "font_color",
-                "minor",
-                "Font color differs",
-                "Text is not in the font color required by the uploaded format mechanics.",
-                f"This line is printed in a color other than black; the format requires {font_rule.get('color')}.",
-                "Set the font color of this text to Automatic/Black.",
-                loc,
-            )
-        if not family_ok:
-            detected = _font_display_name(shown_font)
-            collector.add(
-                "font_family",
-                "critical",
-                "Font family differs",
-                "Text uses a font family not listed by the uploaded format mechanics.",
-                (
-                    f"The detected font is {detected}, but the uploaded format mechanics require "
-                    f"{required_families} for the manuscript text."
-                ),
-                "Apply the format-mechanics font family to this text.",
-                loc,
-            )
-        if not size_ok and shown_size is not None:
-            role_label = (
-                _heading_label(role)
-                if _is_heading_role(role)
-                else {"caption": "caption", "body": "body text", "title_page": "title page text"}.get(role, "text")
-            )
-            # Never print raw list brackets (e.g. "[11.0]") - only a scalar or "a or b".
-            expected_text = _format_expected_pt(
-                expected_size if expected_size is not None else sorted(listed_sizes)
-            )
-            if not expected_text:
-                # Unset / unprintable expected size → no issue (check already passed above
-                # when expected_size is None for headings).
+        )
+        check_color = want_black and (role in color_roles or _is_heading_role(role))
+        for word_index, (word, pieces, word_start, word_end) in enumerate(words):
+            fonts: list[str] = []
+            sizes: list[float] = []
+            color_ok = True
+            for piece in pieces:
+                font = piece.get("font")
+                if font and not _is_decorative_font(font):
+                    fonts.append(str(font))
+                size = piece.get("size")
+                if size is not None:
+                    sizes.append(float(size))
+                if check_color:
+                    channels = _color_channels(piece.get("color"))
+                    if channels and max(channels) > 0x50:
+                        color_ok = False
+            if not fonts and not sizes and not (check_color and pieces):
+                # Nothing measurable on this word (inherited / empty runs).
                 continue
-            # Separate issue types per role so Heading 1/2/body findings are not merged
-            # into one card that reuses the first page's explanation.
-            size_issue_type = f"font_size_{role}" if role and role != "body" else "font_size"
-            collector.add(
-                size_issue_type,
-                "critical",
-                f"{role_label} font size differs",
-                f"This {role_label} does not use the point size required by the uploaded format.",
-                (
-                    f"The measured font size is {shown_size:g} pt, but the uploaded format mechanics "
-                    f"require {expected_text} pt for the {role_label}."
-                ),
-                f"Select this line’s text and set the font size to {expected_text} pt.",
-                loc,
-            )
+
+            # Any non-compliant letter/run inside the word fails the whole word.
+            offending_font = next((font for font in fonts if not _font_family_ok(font, allowed_fonts)), None)
+            family_ok = offending_font is None
+            # Family unknown (inherited) with a measured size: still score size only.
+            if not fonts:
+                family_ok = True
+
+            size_ok = True
+            offending_size: float | None = None
+            if heading_size_exempt:
+                size_ok = True
+            elif expected_size is not None:
+                for shown_size in sizes:
+                    if not _size_matches(shown_size, expected_size):
+                        size_ok = False
+                        offending_size = shown_size
+                        break
+            elif listed_sizes and sizes and not role_sizes and role == "body":
+                for shown_size in sizes:
+                    if not any(abs(shown_size - allowed) <= SIZE_TOLERANCE for allowed in listed_sizes):
+                        size_ok = False
+                        offending_size = shown_size
+                        break
+
+            stats.observe(family_ok and size_ok and color_ok)
+            if family_ok and size_ok and color_ok:
+                continue
+
+            pin = " ".join(str(word or "").split())[:100]
+            # Single-character tokens are real visible text and must still raise issues.
+            # Whitespace-only / empty pins are already skipped by _iter_font_words.
+            if not pin:
+                continue
+
+            loc = _unit_location(unit, "Fonts")
+            # Point at the word (including a lone letter) so the trace lands exactly.
+            loc["excerpt"] = pin
+            loc["word_index"] = word_index
+            word_box = _estimate_word_bbox(unit, word_start, word_end)
+            if word_box:
+                loc["bbox"] = word_box
+                loc["highlight_from"] = "stored_bbox"
+            else:
+                # Drop full-line bbox so the preview can locate by excerpt word only.
+                loc.pop("bbox", None)
+                loc["highlight_from"] = "word_excerpt"
+            if not color_ok:
+                collector.add(
+                    "font_color",
+                    "minor",
+                    "Font color differs",
+                    "Text is not in the font color required by the uploaded format mechanics.",
+                    (
+                        f"In “{pin}”, the text is printed in a color other than black; "
+                        f"the format requires {font_rule.get('color')}."
+                    ),
+                    f"Select “{pin}” and set the font color to Automatic/Black.",
+                    loc,
+                )
+            if not family_ok:
+                detected = _font_display_name(offending_font)
+                collector.add(
+                    "font_family",
+                    "critical",
+                    "Font family differs",
+                    "Text uses a font family not listed by the uploaded format mechanics.",
+                    (
+                        f"In “{pin}”, the detected font is {detected}, but the uploaded "
+                        f"format mechanics require {required_families} for the manuscript text."
+                    ),
+                    f"Select “{pin}” and apply the format-mechanics font family.",
+                    loc,
+                )
+            if not size_ok and offending_size is not None:
+                role_label = (
+                    _heading_label(role)
+                    if _is_heading_role(role)
+                    else {"caption": "caption", "body": "body text", "title_page": "title page text"}.get(
+                        role, "text"
+                    )
+                )
+                # Never print raw list brackets (e.g. "[11.0]") - only a scalar or "a or b".
+                expected_text = _format_expected_pt(
+                    expected_size if expected_size is not None else sorted(listed_sizes)
+                )
+                if not expected_text:
+                    # Unset / unprintable expected size → no size issue.
+                    continue
+                # Separate issue types per role so Heading 1/2/body findings are not merged
+                # into one card that reuses the first page's explanation.
+                size_issue_type = f"font_size_{role}" if role and role != "body" else "font_size"
+                collector.add(
+                    size_issue_type,
+                    "critical",
+                    f"{role_label} font size differs",
+                    f"This {role_label} does not use the point size required by the uploaded format.",
+                    (
+                        f"In “{pin}”, the measured font size is {offending_size:g} pt, but "
+                        f"the uploaded format mechanics require {expected_text} pt for the {role_label}."
+                    ),
+                    f"Select “{pin}” and set the font size to {expected_text} pt.",
+                    loc,
+                )
 
 
 def _expected_paper(rules: dict) -> tuple[float, float] | None:
@@ -1981,9 +3461,9 @@ def _page_body_units(units: list[dict]) -> dict[int, list[dict]]:
 def _margin_edge_bbox(side: str, width: float, height: float) -> list[float]:
     """Normalized page-edge band (PDF points) for margin highlights - not a body line."""
     band = max(24.0, min(width, height) * 0.07)
-    if side == "bottom":
+    if side in {"bottom", "footer"}:
         return [0.0, max(0.0, height - band), width, height]
-    if side == "top":
+    if side in {"top", "header"}:
         return [0.0, 0.0, width, band]
     if side == "left":
         return [0.0, 0.0, band, height]
@@ -2020,35 +3500,58 @@ def _table_or_figure_pages(parsed: dict, units: list[dict]) -> set[int]:
     return pages
 
 
-def _pdf_body_lines(page: dict, rules: dict) -> list[dict]:
-    """Body text only - ignore page numbers and header/footer bands for margin measure."""
-    width = page.get("width_points")
-    height = page.get("height_points")
-    if not width or not height:
-        return []
-    margins = rules.get("margins_inches") or {}
-    header_band = float(margins.get("header") or 0.5) * PT_PER_INCH + 14
-    footer_band = float(margins.get("footer") or 0.5) * PT_PER_INCH + 14
-    body: list[dict] = []
-    fallback: list[dict] = []
+def _pdf_all_text_lines(page: dict) -> list[dict]:
+    """Non-empty text lines with boxes — includes header/footer chrome."""
+    lines: list[dict] = []
     for line in page.get("lines") or []:
         bbox = line.get("bbox")
         if not bbox or len(bbox) < 4:
             continue
         text = (line.get("text") or "").strip()
-        if not text or PAGE_NUMBER_RE.match(text):
+        if not text:
             continue
-        fallback.append(line)
-        if bbox[1] <= header_band or bbox[3] >= height - footer_band:
+        lines.append(line)
+    return lines
+
+
+def _pdf_chrome_exclude_band_pt() -> float:
+    """Fixed edge band (pt) for stripping running chrome from body measurements."""
+    return PDF_MARGIN_CHROME_BAND_PT
+
+
+def _pdf_body_lines(page: dict, rules: dict | None = None) -> list[dict]:
+    """Body text only — page numbers and fixed edge chrome excluded.
+
+    Expected header/footer rules are never consulted. Using the rule under test as
+    the exclusion band made XAI "measured" inches change whenever the user edited
+    format mechanics, even though the PDF geometry was unchanged.
+    """
+    _ = rules
+    width = page.get("width_points")
+    height = page.get("height_points")
+    if not width or not height:
+        return []
+    band = _pdf_chrome_exclude_band_pt()
+    body: list[dict] = []
+    for line in page.get("lines") or []:
+        bbox = line.get("bbox")
+        if not bbox or len(bbox) < 4:
+            continue
+        text = (line.get("text") or "").strip()
+        if not text or _is_page_number_text(text):
+            continue
+        # Never promote header/footer chrome into body — that hides chrome and
+        # undercounts header/footer units on sparse pages.
+        if float(bbox[1]) <= band or float(bbox[3]) >= float(height) - band:
             continue
         body.append(line)
-    return body if len(body) >= 2 else fallback
+    return body
 
 
 def _pdf_page_margins(page: dict, rules: dict | None = None) -> dict[str, float] | None:
     width = page.get("width_points")
     height = page.get("height_points")
-    lines = _pdf_body_lines(page, rules or {})
+    lines = _pdf_body_lines(page, rules)
     if not lines or not width or not height:
         return None
     left = min(line["bbox"][0] for line in lines) / PT_PER_INCH
@@ -2061,6 +3564,57 @@ def _pdf_page_margins(page: dict, rules: dict | None = None) -> dict[str, float]
         "top": round(top, 3),
         "bottom": round(bottom, 3),
     }
+
+
+def _pdf_header_footer_margins(page: dict, rules: dict | None = None) -> dict[str, float]:
+    """Measure Header-from-Top / Footer-from-Bottom from chrome above/below body text.
+
+    Word's Header/Footer margin fields are distances from the page edge to the
+    running header or footer. When a page has no chrome in that band, that side
+    is omitted (undetermined) rather than guessed.
+
+    Measurement is rule-agnostic: changing expected header/footer must not change
+    the inches reported in XAI for the same PDF geometry. Chrome can still be
+    measured when the page has little/no body text (edge-band fallback).
+    """
+    _ = rules
+    width = page.get("width_points")
+    height = page.get("height_points")
+    if not width or not height:
+        return {}
+    all_lines = _pdf_all_text_lines(page)
+    if not all_lines:
+        return {}
+    body = _pdf_body_lines(page)
+    gap = 2.0
+    if body:
+        body_top = min(float(line["bbox"][1]) for line in body)
+        body_bottom = max(float(line["bbox"][3]) for line in body)
+        header_lines = [
+            line for line in all_lines if float(line["bbox"][3]) <= body_top - gap
+        ]
+        footer_lines = [
+            line for line in all_lines if float(line["bbox"][1]) >= body_bottom + gap
+        ]
+    else:
+        # Sparse / chrome-only pages: use the fixed edge band, not a body envelope.
+        band = _pdf_chrome_exclude_band_pt()
+        header_lines = [line for line in all_lines if float(line["bbox"][3]) <= band]
+        footer_lines = [
+            line for line in all_lines if float(line["bbox"][1]) >= float(height) - band
+        ]
+    measured: dict[str, float] = {}
+    if header_lines:
+        measured["header"] = round(
+            min(float(line["bbox"][1]) for line in header_lines) / PT_PER_INCH,
+            3,
+        )
+    if footer_lines:
+        measured["footer"] = round(
+            (float(height) - max(float(line["bbox"][3]) for line in footer_lines)) / PT_PER_INCH,
+            3,
+        )
+    return measured
 
 
 def _pdf_page_setup_margins(parsed: dict, rules: dict) -> dict[str, float]:
@@ -2102,14 +3656,37 @@ def _margin_severity(delta: float) -> str:
     return "critical"
 
 
+def _expected_margin_sides(rules: dict) -> dict[str, float]:
+    """Set margin sides that produce units: top/bottom/left/right/header/footer.
+
+    Gutter is not a side unit — callers fold it into left when left is set.
+    Blank / IGNORE values are omitted so they never inflate units_checked.
+    """
+    expected: dict[str, float] = {}
+    for side, value in (rules.get("margins_inches") or {}).items():
+        if side not in {"top", "bottom", "left", "right", "header", "footer"}:
+            continue
+        if value is None or (isinstance(value, str) and rule_unset(value)):
+            continue
+        try:
+            expected[side] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return expected
+
+
 def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: CategoryStats, collector: IssueCollector) -> None:
     expected = _expected_paper(rules)
-    expected_margins = {
-        side: float(value)
-        for side, value in (rules.get("margins_inches") or {}).items()
-        if side in {"top", "bottom", "left", "right"} and value is not None
-    }
-    gutter = float((rules.get("margins_inches") or {}).get("gutter") or 0.0)
+    # Header/Footer are first-class Format Fields (Word Header from Top / Footer from Bottom).
+    # Unit cardinality (PDF): pages × |set measurable sides|; gutter is never its own unit.
+    expected_margins = _expected_margin_sides(rules)
+    raw_gutter = (rules.get("margins_inches") or {}).get("gutter")
+    gutter = 0.0
+    if raw_gutter is not None and not (isinstance(raw_gutter, str) and rule_unset(raw_gutter)):
+        try:
+            gutter = float(raw_gutter)
+        except (TypeError, ValueError):
+            gutter = 0.0
     if gutter > 0 and "left" in expected_margins:
         # A binding gutter is added to the inside (left) margin.
         expected_margins["left"] = round(expected_margins["left"] + gutter, 3)
@@ -2127,6 +3704,7 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
     body_right = 0.0 if is_pdf else _docx_body_indent(units, "right_indent_inches")
     landscape_rule = canonical_landscape_pages((rules.get("paper") or {}).get("landscape_pages"))
     figure_pages = _table_or_figure_pages(parsed, units) if landscape_rule == LANDSCAPE_TABLES_FIGURES else set()
+    edge_sides = {"top", "bottom", "left", "right"}
 
     for page, width, height, source in sources:
         page_loc = _location(page if page is not None else 0, None, "Margins")
@@ -2175,9 +3753,14 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
                 )
 
         if is_pdf:
-            actual_margins = _pdf_page_margins(source, rules)
-            if actual_margins:
+            # Per-page body clearance, then document-level top/bottom fill, then chrome.
+            # Never drop a whole page when only some sides are measurable — each set
+            # side is observed independently so units_checked stays accurate.
+            actual_margins = _pdf_page_margins(source, rules) or {}
+            if page_setup:
                 actual_margins.update(page_setup)
+            # Header/Footer distances are independent of body-edge clearance.
+            actual_margins.update(_pdf_header_footer_margins(source, rules))
         else:
             # Body text sits at the page margin plus the paragraph indent, which is what a PDF shows.
             actual_margins = {
@@ -2187,27 +3770,52 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
             actual_margins.update(
                 {side: source.get(f"{side}_margin_inches") for side in ("left", "right")}
             )
-            if actual_margins["left"] is not None:
+            # Word Page Setup → Layout: Header / Footer from edge.
+            actual_margins["header"] = source.get("header_margin_inches")
+            actual_margins["footer"] = source.get("footer_margin_inches")
+            if actual_margins.get("left") is not None:
                 actual_margins["left"] = round(float(actual_margins["left"]) + body_left, 3)
-            if actual_margins["right"] is not None:
+            if actual_margins.get("right") is not None:
                 actual_margins["right"] = round(float(actual_margins["right"]) + body_right, 3)
 
-        if not expected_margins or not actual_margins:
+        if not expected_margins:
             continue
 
         # Score each side on its own so one mismatch cannot force Margins to 0%.
         for side, expected_value in expected_margins.items():
             actual = actual_margins.get(side)
             if actual is None:
+                # No measurable chrome / page setup for this side → undetermined, no unit.
                 continue
             actual = float(actual)
-            delta = _margin_delta(actual, expected_value, pdf_clearance=True)
+            # Body edges: clearance (too small fails). Header/Footer from edge: near-exact.
+            clearance = side in edge_sides
+            delta = _margin_delta(actual, expected_value, pdf_clearance=clearance)
             side_ok = delta <= 0
             stats.observe(side_ok)
             if side_ok:
                 continue
             severity = _margin_severity(delta)
-            if is_pdf:
+            if side in {"header", "footer"}:
+                edge = "top" if side == "header" else "bottom"
+                label = "Header" if side == "header" else "Footer"
+                detail = (
+                    f"The {label.lower()} sits about {actual:g}\" from the {edge} edge; "
+                    f"the format requires {expected_value:g}\". "
+                    f"Difference after tolerance: {delta:.2f}\"."
+                )
+                advice = (
+                    f"In Page Setup → Layout, set {label} to {expected_value:g} inches "
+                    f"from the {edge} edge."
+                    if not is_pdf
+                    else (
+                        f"Move the {label.lower()} so it starts {expected_value:g}\" from the "
+                        f"{edge} edge of the page."
+                    )
+                )
+                title = f"{label} margin differs"
+                summary = f"The {label.lower()} margin does not match the uploaded format mechanics."
+            elif is_pdf:
                 detail = (
                     f"Body text on this page starts about {actual:g}\" from the {side} edge "
                     f"(clearance). The format requires at least {expected_value:g}\". "
@@ -2217,6 +3825,8 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
                     f"Increase the {side} page margin so body text stays at least "
                     f"{expected_value:g}\" from the {side} edge (headers/footers excluded)."
                 )
+                title = f"{side.title()} margin differs"
+                summary = f"The {side} margin does not match the uploaded format mechanics."
             else:
                 detail = (
                     f"Body text on this page sits {actual:g}\" from the {side} edge "
@@ -2227,11 +3837,13 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
                     f"In Page Setup → Margins, set {side} to exactly {expected_value:g} inches "
                     f"to match the format mechanics."
                 )
+                title = f"{side.title()} margin differs"
+                summary = f"The {side} margin does not match the uploaded format mechanics."
             collector.add(
                 f"{side}_margin",
                 severity,
-                f"{side.title()} margin differs",
-                f"The {side} margin does not match the uploaded format mechanics.",
+                title,
+                summary,
                 detail,
                 advice,
                 _margin_side_location(page, side, body_by_page),
@@ -2307,7 +3919,16 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
             ]
             if not anchors:
                 break
-            lefts = sorted({round(float(unit["bbox"][0]) / 4.0) * 4.0 for unit in anchors})
+            # Include interior span x0s so right-column wraps of a merged row match.
+            lefts: set[float] = set()
+            for unit in anchors:
+                lefts.add(round(float(unit["bbox"][0]) / 4.0) * 4.0)
+                for span in unit.get("spans") or []:
+                    box = span.get("bbox") or []
+                    if len(box) < 4 or not str(span.get("text") or "").strip():
+                        continue
+                    lefts.add(round(float(box[0]) / 4.0) * 4.0)
+            lefts_sorted = sorted(lefts)
             band_top = min(float(unit["bbox"][1]) for unit in anchors) - 8.0
             band_bottom = max(float(unit["bbox"][3]) for unit in anchors) + 8.0
             changed = False
@@ -2316,6 +3937,10 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
                     continue
                 if (unit.get("role") or "body") != "body" or not _has_box(unit):
                     continue
+                # Under-table body / "Table N presents…" must stay body so spacing,
+                # indent, and alignment still evaluate the paragraph below the object.
+                if _refuse_table_growth_for_prose(unit):
+                    continue
                 bbox = unit["bbox"]
                 page_w_unit = float(unit.get("page_width") or 612.0)
                 width = float(bbox[2]) - float(bbox[0])
@@ -2323,16 +3948,14 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
                 if width >= 0.85 * page_w_unit:
                     continue
                 left = float(bbox[0])
-                if not any(abs(left - edge) <= 10.0 for edge in lefts):
+                if not any(abs(left - edge) <= 10.0 for edge in lefts_sorted):
                     continue
-                # Inside the seeded table's vertical band (covers multi-line wraps).
-                if bbox[3] < band_top or bbox[1] > band_bottom:
-                    near = any(
-                        bbox[1] <= anchor["bbox"][3] + 40.0 and bbox[3] >= anchor["bbox"][1] - 40.0
-                        for anchor in anchors
-                    )
-                    if not near:
-                        continue
+                # Stay inside the seeded vertical band (+ one-line pad for wraps).
+                # Do not absorb "near" body below the table — that cascade marked
+                # real paragraphs after tables/figures as cells (false negatives).
+                wrap_pad = 14.0
+                if bbox[3] < band_top - wrap_pad or bbox[1] > band_bottom + wrap_pad:
+                    continue
                 unit["source"] = "table"
                 unit["table_row"] = True
                 changed = True
@@ -2351,7 +3974,9 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
 def _is_prose_body(unit: dict) -> bool:
     if (unit.get("source") or "body") in NON_PROSE_SOURCES:
         return False
-    if (unit.get("role") or "body") != "body":
+    role = unit.get("role") or "body"
+    # Captions, object text, headings, and ambiguous lines are never body prose.
+    if role != "body":
         return False
     # PDF grid cells / tab matrices are not body paragraphs for spacing/indent.
     if unit.get("table_row") or unit.get("has_drawing"):
@@ -2403,11 +4028,43 @@ def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]
         return False
     if not (_has_box(unit) and _has_box(previous)):
         return len((previous.get("text") or "").strip()) < 40
-    left_gap, _right_gap, span = _column_gaps(unit)
-    _prev_left, prev_right_gap, _prev_span = _column_gaps(previous)
+    left_gap, right_gap, span = _column_gaps(unit)
+    prev_left_gap, prev_right_gap, prev_span = _column_gaps(previous)
+    size = _dominant_size(unit)
+    tol = _alignment_geom_tol(size, span)
+    prev_tol = _alignment_geom_tol(_dominant_size(previous), prev_span)
+    right_flush = right_gap <= tol
+    prev_right_flush = prev_right_gap <= prev_tol
+    centered = (
+        abs(left_gap - right_gap) <= tol
+        and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * span)
+    )
     # Real first-line indents are ~0.3"+. A 9pt nudge is normal PDF wrap jitter and
     # must not open a new paragraph (that false-flags mid-paragraph indent).
-    indented = left_gap > max(18.0, 0.28 * PT_PER_INCH)
+    deep_left = left_gap > max(18.0, 0.28 * PT_PER_INCH)
+    # Modest first-line indent band from this column (Rule #1). Farther left insets
+    # are right-packed shorts, not body first-line indents.
+    max_first_indent = max(0.75 * PT_PER_INCH, 0.22 * span)
+    prev_short = prev_right_gap > max(3.0 * prev_tol, 0.12 * prev_span)
+    prev_at_body_left = prev_left_gap <= max(prev_tol, 0.08 * prev_span)
+    # Ragged-right deep inset starts a paragraph. Right-flush modest inset alone
+    # does not — that would shred right-aligned blocks into single-line fragments.
+    indented = deep_left and not right_flush and not centered
+    # Justified/left body: previous row ended short on the body left edge, and this
+    # line opens with a modest first-line indent (right-flush when justified).
+    if (
+        prev_short
+        and prev_at_body_left
+        and deep_left
+        and left_gap <= max_first_indent
+        and not centered
+    ):
+        indented = True
+    # Continuing a right-aligned block: both lines meet the column right.
+    if deep_left and right_flush and prev_right_flush and not (
+        prev_short and prev_at_body_left and left_gap <= max_first_indent
+    ):
+        indented = False
     typical = typical_gaps.get(unit["page_index"])
     gap = unit["bbox"][1] - previous["bbox"][1] if unit["page_index"] == previous["page_index"] else None
     # Large vertical gap is a real paragraph break. A short previous line alone is not —
@@ -2491,13 +4148,16 @@ def _allowed_line_spacings(rules: dict) -> list[float]:
     return values
 
 
-def _pdf_spacing_multiple(unit: dict, below: dict) -> float | None:
+def _pdf_spacing_multiple(unit: dict, below: dict, *, allow_large: bool = False) -> float | None:
     """Estimate a Word-style line-spacing multiple from consecutive PDF line boxes.
 
     Uses font×1.15 (CSS/Word-like single) as the primary divisor. When an
     under-reported face size would inflate the multiple, also consider the ink
     box height and a plain font-size divisor, then keep the reading closest to a
     standard multiple.
+
+    When ``allow_large`` is set, oversized gaps (after tables/figures or blank
+    bands) still return a multiple so they can be flagged instead of skipped.
     """
     if not (_has_box(unit) and _has_box(below)):
         return None
@@ -2512,16 +4172,546 @@ def _pdf_spacing_multiple(unit: dict, below: dict) -> float | None:
     ]
     if box_h >= 6.0:
         candidates.append(gap / max(box_h, font * 0.85))
+    upper = 12.0 if allow_large else 3.2
     scored: list[tuple[float, float]] = []
     for ratio in candidates:
-        if not (0.6 <= ratio <= 3.2):
+        if not (0.6 <= ratio <= upper):
             continue
         nearest = min(_SPACING_STANDARDS, key=lambda standard: abs(ratio - standard))
         scored.append((abs(ratio - nearest), ratio))
     if not scored:
         return None
     scored.sort(key=lambda item: (item[0], item[1]))
-    return round(scored[0][1], 2)
+    return round(min(scored[0][1], 9.0), 2)
+
+
+def _is_title_page_unit(unit: dict) -> bool:
+    """True for cover/title-page lines (role or mark from ``_mark_title_page``)."""
+    if unit.get("title_page_text"):
+        return True
+    return (unit.get("role") or "") == "title_page"
+
+
+def _spacing_looks_like_table_text(unit: dict) -> bool:
+    """Table-marked units plus geometric row lookalikes from indent detection."""
+    if _is_table_unit(unit):
+        return True
+    try:
+        from app.indent_check import _looks_like_table_row
+
+        return bool(_looks_like_table_row(unit))
+    except Exception:
+        return False
+
+
+def _spacing_pair_skippable(unit: dict, below: dict) -> bool:
+    """True when a consecutive pair should not count as body line spacing."""
+    if (unit.get("page_index") != below.get("page_index")):
+        return True
+    # Title/cover pages use decorative leading — never body line-spacing units.
+    if _is_title_page_unit(unit) or _is_title_page_unit(below):
+        return True
+    # WHY: any table cell (not only table↔table pairs) must stay out of body spacing.
+    # Previously only both-table pairs were skipped, so unmarked/wrapped cells still
+    # produced line-spacing false positives.
+    if _spacing_looks_like_table_text(unit) or _spacing_looks_like_table_text(below):
+        return True
+    # Pure drawings / empty figure boxes have no typographic leading.
+    if unit.get("has_drawing") and not (unit.get("text") or "").strip():
+        return True
+    if below.get("has_drawing") and not (below.get("text") or "").strip():
+        return True
+    return False
+
+
+def _merge_spacing_object_boxes(boxes: list[list[float]]) -> list[list[float]]:
+    """Union overlapping or touching object boxes so cell fragments form one region."""
+    if not boxes:
+        return []
+    ordered = [list(box) for box in sorted(boxes, key=lambda item: (item[1], item[0], item[3], item[2]))]
+    merged: list[list[float]] = []
+    for box in ordered:
+        if not merged:
+            merged.append(box)
+            continue
+        prev = merged[-1]
+        # Touching / overlapping in both axes (0.5pt float slack from existing pair math).
+        horiz = not (box[2] < prev[0] - 0.5 or box[0] > prev[2] + 0.5)
+        vert = not (box[3] < prev[1] - 0.5 or box[1] > prev[3] + 0.5)
+        if horiz and vert:
+            prev[0] = min(prev[0], box[0])
+            prev[1] = min(prev[1], box[1])
+            prev[2] = max(prev[2], box[2])
+            prev[3] = max(prev[3], box[3])
+            continue
+        merged.append(box)
+    # Second pass: earlier fragments may only touch after later unions grow.
+    changed = True
+    while changed and len(merged) > 1:
+        changed = False
+        next_merged: list[list[float]] = []
+        for box in merged:
+            if not next_merged:
+                next_merged.append(box)
+                continue
+            hit = False
+            for prev in next_merged:
+                horiz = not (box[2] < prev[0] - 0.5 or box[0] > prev[2] + 0.5)
+                vert = not (box[3] < prev[1] - 0.5 or box[1] > prev[3] + 0.5)
+                if horiz and vert:
+                    prev[0] = min(prev[0], box[0])
+                    prev[1] = min(prev[1], box[1])
+                    prev[2] = max(prev[2], box[2])
+                    prev[3] = max(prev[3], box[3])
+                    hit = True
+                    changed = True
+                    break
+            if not hit:
+                next_merged.append(box)
+        merged = next_merged
+    return merged
+
+
+def _spacing_boundary_objects(units: list[dict], page: int) -> list[list[float]]:
+    """Image / drawing / table bboxes on a page that break text-line spacing pairs.
+
+    Built from the PDF's own extracted structure (``has_drawing`` images/drawings
+    and table-marked cells). Page-sized frames are ignored so they do not wipe
+    every pair on the page. RULE #1: geometry only — no sample literals.
+    """
+    objects: list[list[float]] = []
+    page_w = 612.0
+    page_h = 792.0
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        page_w = float(unit.get("page_width") or page_w) or page_w
+        page_h = float(unit.get("page_height") or page_h) or page_h
+        box = [float(v) for v in unit["bbox"][:4]]
+        width = max(0.0, box[2] - box[0])
+        height = max(0.0, box[3] - box[1])
+        area = width * height
+        page_area = max(1.0, page_w * page_h)
+        # Ignore page-engulfing frames (same guard as table promotion).
+        if area >= 0.55 * page_area or width >= 0.92 * page_w:
+            continue
+        is_object = bool(unit.get("has_drawing") and not (unit.get("text") or "").strip())
+        is_table = _is_table_unit(unit)
+        if not (is_object or is_table):
+            continue
+        objects.append(box)
+    return _merge_spacing_object_boxes(objects)
+
+
+def _spacing_object_between_lines(unit: dict, below: dict, objects: list[list[float]]) -> bool:
+    """True when an object bbox sits in the vertical gap between two text lines."""
+    if not objects or not _has_box(unit) or not _has_box(below):
+        return False
+    upper = [float(v) for v in unit["bbox"][:4]]
+    lower = [float(v) for v in below["bbox"][:4]]
+    gap_top = upper[3]
+    gap_bottom = lower[1]
+    if gap_bottom <= gap_top + 0.5:
+        return False
+    for box in objects:
+        # Vertical: object intersects the open band between the lines.
+        if box[3] <= gap_top or box[1] >= gap_bottom:
+            continue
+        # Horizontal: object shares the text column (side ornaments stay out).
+        if box[2] <= min(upper[0], lower[0]) or box[0] >= max(upper[2], lower[2]):
+            continue
+        return True
+    return False
+
+
+def _text_inside_spacing_object(unit: dict, objects: list[list[float]]) -> bool:
+    """True when this text line's box lies inside a table/figure/drawing region."""
+    if not objects or not _has_box(unit):
+        return False
+    box = [float(v) for v in unit["bbox"][:4]]
+    cx = 0.5 * (box[0] + box[2])
+    cy = 0.5 * (box[1] + box[3])
+    for obj in objects:
+        if obj[0] <= cx <= obj[2] and obj[1] <= cy <= obj[3]:
+            return True
+        # Majority-area containment (center can sit on a cell border).
+        overlap_w = max(0.0, min(box[2], obj[2]) - max(box[0], obj[0]))
+        overlap_h = max(0.0, min(box[3], obj[3]) - max(box[1], obj[1]))
+        line_area = max(1e-6, (box[2] - box[0]) * (box[3] - box[1]))
+        if (overlap_w * overlap_h) / line_area >= 0.5:
+            return True
+    return False
+
+
+def _is_spacing_caption_or_title(unit: dict) -> bool:
+    """Figure/table captions and titles are not body line-spacing units."""
+    if (unit.get("role") or "") == "caption":
+        return True
+    text = (unit.get("text") or "").strip()
+    if not text:
+        return False
+    if _is_caption_prose_reference(text):
+        return False
+    return bool(FIGURE_CAPTION_RE.match(text) or TABLE_CAPTION_RE.match(text))
+
+
+def _spacing_caption_adjacent_to_object(
+    unit: dict,
+    objects: list[list[float]],
+    page_text_units: list[dict],
+) -> bool:
+    """True when a caption/title is the nearest text above or below a page object.
+
+    Structural neighbor only: same column as the object, and no other text line
+    on the page sits between the caption and that object.
+    """
+    if not objects or not _has_box(unit) or not _is_spacing_caption_or_title(unit):
+        return False
+    box = [float(v) for v in unit["bbox"][:4]]
+    for obj in objects:
+        if box[2] <= obj[0] or box[0] >= obj[2]:
+            continue
+        # Overlapping the object vertically counts as attached.
+        if not (box[3] <= obj[1] or box[1] >= obj[3]):
+            return True
+        below = box[1] >= obj[3] - 0.5
+        above = box[3] <= obj[1] + 0.5
+        if not (below or above):
+            continue
+        blocked = False
+        for other in page_text_units:
+            if other is unit or not _has_box(other):
+                continue
+            other_box = [float(v) for v in other["bbox"][:4]]
+            if other_box[2] <= obj[0] or other_box[0] >= obj[2]:
+                continue
+            if below and obj[3] < other_box[1] < box[1]:
+                blocked = True
+                break
+            if above and box[3] < other_box[1] < obj[1]:
+                blocked = True
+                break
+        if not blocked:
+            return True
+    return False
+
+
+def _looks_like_post_object_paragraph_text(text: str) -> bool:
+    """True for body openers under a table/figure (including 'Table N presents…').
+
+    Intentionally narrow: short Title Case labels must NOT match, or table-growth
+    refusal leaves them as body and the existing section-title path marks Heading N
+    (collateral FPs). Only narrative / sentence-like under-object prose qualifies.
+    """
+    value = " ".join(str(text or "").split()).strip()
+    if not value:
+        return False
+    # "Table 11 presents…" / "Figure 3 shows…" — body, not caption/table chrome.
+    if _is_caption_prose_reference(value):
+        return True
+    words = value.split()
+    # Sentence body only — never bare Title Case section labels.
+    if len(words) >= 6 and SENTENCE_END_RE.search(value):
+        return True
+    if len(words) >= 12 and ("," in value or len(value) >= 80):
+        return True
+    return False
+
+
+def _refuse_table_growth_for_prose(unit: dict) -> bool:
+    """True when under-object narrative body must stay body (not table growth).
+
+    Does not blanket-keep mid-width Title Case lines as body — that leaked into
+    heading detection. Scope: post-object paragraph checks only.
+    """
+    text = (unit.get("text") or "").strip()
+    if not text or not _has_box(unit):
+        return False
+    return _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
+
+
+def _visible_object_content_bottom(
+    obj: list[float],
+    units: list[dict],
+    page: int,
+) -> float | None:
+    """Bottom of visible ink inside ``obj`` (text/drawings), not padded frame whitespace.
+
+    Returns None when the visible edge cannot be derived confidently.
+    Body prose and 'Table N presents…' lines are never treated as object ink —
+    padded frames that swallow the gap would otherwise zero the measurement.
+    """
+    drawing_bottoms: list[float] = []
+    cell_bottoms: list[float] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        box = [float(v) for v in unit["bbox"][:4]]
+        # Require horizontal overlap with the object column.
+        if box[2] <= obj[0] or box[0] >= obj[2]:
+            continue
+        # Vertically intersect the object band (with slight slack).
+        if box[3] < obj[1] - 0.5 or box[1] > obj[3] + 0.5:
+            continue
+        text = (unit.get("text") or "").strip()
+        is_drawing = bool(unit.get("has_drawing") and not text)
+        if is_drawing:
+            drawing_bottoms.append(box[3])
+            continue
+        if not text:
+            continue
+        # Never let under-table body (or narrative Table/Figure refs) define ink bottom.
+        if _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text):
+            continue
+        is_interior_text = (
+            _is_table_unit(unit)
+            or (unit.get("role") or "") in {"table", "figure"}
+            or _text_inside_spacing_object(unit, [obj])
+        )
+        if is_interior_text:
+            cell_bottoms.append(box[3])
+    # Prefer vector cell/drawing edges; fall back to marked cell text.
+    if drawing_bottoms:
+        return max(drawing_bottoms)
+    if cell_bottoms:
+        return max(cell_bottoms)
+    return None
+
+
+def _object_gap_anchor_bottom(
+    obj: list[float],
+    units: list[dict],
+    page: int,
+) -> tuple[float | None, dict | None, str]:
+    """Bottom edge for object→paragraph gap: caption below object, else visible ink.
+
+    Returns (bottom_y, anchor_unit_or_none, status) where status is
+    ``ok`` / ``uncertain``.
+    """
+    # Caption below the object (same column) becomes the gap start as a text edge.
+    # Narrative "Table N presents…" is body, never a caption anchor.
+    caption_below: list[dict] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        text = (unit.get("text") or "").strip()
+        if _is_caption_prose_reference(text):
+            continue
+        if (unit.get("role") or "") != "caption":
+            continue
+        box = [float(v) for v in unit["bbox"][:4]]
+        if box[2] <= obj[0] or box[0] >= obj[2]:
+            continue
+        if box[1] >= obj[3] - 0.5:
+            caption_below.append(unit)
+    if caption_below:
+        # Use the caption baseline (bbox top) so the gap matches text-pair math
+        # (below_top − caption_top), not caption-bottom padding into the next line.
+        caption_below.sort(key=lambda item: float(item["bbox"][1]))
+        last = caption_below[-1]
+        return float(last["bbox"][1]), last, "ok"
+
+    ink_bottom = _visible_object_content_bottom(obj, units, page)
+    if ink_bottom is None:
+        return None, None, "uncertain"
+    # Prefer ink over padded structural bottom (ignore empty whitespace under cells).
+    return ink_bottom, None, "ok"
+
+
+def _first_prose_line_below_object(
+    obj: list[float],
+    units: list[dict],
+    page: int,
+    *,
+    after_y: float,
+) -> dict | None:
+    """First real body paragraph line below an object (same page/column).
+
+    Accepts ordinary body and narrative Table/Figure references. Rejects true
+    captions, cell chrome, and ink still inside the object band. Used so object
+    →paragraph spacing/indent/alignment are not silently dropped when growth
+    briefly marks under-table prose as table-like.
+    """
+    candidates: list[dict] = []
+    for unit in units:
+        if int(unit.get("page_index") or 0) != page or not _has_box(unit):
+            continue
+        text = (unit.get("text") or "").strip()
+        if not text:
+            continue
+        if _is_title_page_unit(unit):
+            continue
+        role = str(unit.get("role") or "body")
+        if role in {"pagination", "figure", "empty", "toc"}:
+            continue
+        if unit.get("has_drawing") and not text:
+            continue
+        box = [float(v) for v in unit["bbox"][:4]]
+        if box[2] <= obj[0] or box[0] >= obj[2]:
+            continue
+        if box[1] <= after_y + 0.5:
+            continue
+        # Still inside the object band → cell / label, not the paragraph below.
+        if box[1] < float(obj[3]) - 1.0 and _text_inside_spacing_object(unit, [obj]):
+            if not (
+                _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
+            ):
+                continue
+            # Prose whose center sits inside a padded frame can still be the target
+            # when it starts at/after the ink bottom (after_y).
+            if box[1] < after_y + 0.5:
+                continue
+        prose_like = _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
+        # Spacing/indent under objects target body prose only — never Heading N lines.
+        if role.startswith("heading"):
+            continue
+        if role == "caption" and not prose_like:
+            continue
+        if role in {"table", "figure"} and not prose_like:
+            continue
+        if (
+            (_is_table_unit(unit) or _spacing_looks_like_table_text(unit))
+            and not prose_like
+        ):
+            continue
+        if role not in {"body", "uncertain", "caption", "table"} and not prose_like:
+            continue
+        candidates.append(unit)
+    if not candidates:
+        return None
+
+    def _rank(item: dict) -> tuple:
+        text = (item.get("text") or "").strip()
+        prose = 1 if (
+            _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
+        ) else 0
+        width = float(item["bbox"][2]) - float(item["bbox"][0])
+        return (float(item["bbox"][1]), -prose, -width, float(item["bbox"][0]))
+
+    candidates.sort(key=_rank)
+    return candidates[0]
+
+
+def _first_body_line_below_object(
+    obj: list[float],
+    units: list[dict],
+    page: int,
+    *,
+    after_y: float,
+) -> dict | None:
+    """Backward-compatible alias for ``_first_prose_line_below_object``."""
+    return _first_prose_line_below_object(obj, units, page, after_y=after_y)
+
+
+def _substantial_objects_for_paragraph_gap(
+    units: list[dict],
+    page: int,
+    objects: list[list[float]],
+) -> list[list[float]]:
+    """Keep drawings and tall table regions; drop single-cell / thin rule stubs.
+
+    A lone ``table_row`` line is not a reliable object edge for paragraph-gap
+    measurement (padding and cell chrome dominate). Rule #1: height floor from
+    the page's own text line height.
+    """
+    heights = [
+        max(0.0, float(unit["bbox"][3]) - float(unit["bbox"][1]))
+        for unit in units
+        if int(unit.get("page_index") or 0) == page
+        and _has_box(unit)
+        and (unit.get("text") or "").strip()
+    ]
+    heights.sort()
+    text_h = heights[len(heights) // 2] if heights else 12.0
+    min_h = max(2.0 * text_h, 20.0)
+    drawing_boxes = {
+        tuple(float(v) for v in unit["bbox"][:4])
+        for unit in units
+        if int(unit.get("page_index") or 0) == page
+        and _has_box(unit)
+        and unit.get("has_drawing")
+        and not (unit.get("text") or "").strip()
+    }
+    kept: list[list[float]] = []
+    for obj in objects:
+        height = max(0.0, obj[3] - obj[1])
+        if height >= min_h:
+            kept.append(obj)
+            continue
+        key = (obj[0], obj[1], obj[2], obj[3])
+        if key in drawing_boxes or any(
+            abs(key[0] - d[0]) <= 0.5
+            and abs(key[1] - d[1]) <= 0.5
+            and abs(key[2] - d[2]) <= 0.5
+            and abs(key[3] - d[3]) <= 0.5
+            for d in drawing_boxes
+        ):
+            kept.append(obj)
+    return kept
+
+
+def _check_object_to_paragraph_spacing(
+    units: list[dict],
+    page: int,
+    objects: list[list[float]],
+    allowed: list[float],
+    primary: float,
+    stats: CategoryStats,
+    collector: IssueCollector,
+) -> None:
+    """Measure object→first-body gap; flag only when clearly larger than rule + tolerance."""
+    objects = _substantial_objects_for_paragraph_gap(units, page, objects)
+    if not objects:
+        return
+    # Stable top-to-bottom so split/stacked objects each get a chance.
+    ordered = sorted(objects, key=lambda box: (box[1], box[0], box[3], box[2]))
+    for obj in ordered:
+        bottom, anchor, status = _object_gap_anchor_bottom(obj, units, page)
+        if status != "ok" or bottom is None:
+            stats.observe_undetermined(1)
+            continue
+        below = _first_prose_line_below_object(obj, units, page, after_y=bottom)
+        if below is None:
+            # No body under the object on this page/column (split table) → no unit.
+            continue
+        # Another object between the anchor and the body line → not this object's gap.
+        gap_top = bottom
+        gap_bottom = float(below["bbox"][1])
+        if gap_bottom <= gap_top + 0.5:
+            stats.observe_undetermined(1)
+            continue
+        blocked = False
+        for other in ordered:
+            if other is obj:
+                continue
+            if other[3] <= gap_top or other[1] >= gap_bottom:
+                continue
+            if other[2] <= max(obj[0], float(below["bbox"][0])) or other[0] >= min(
+                obj[2], float(below["bbox"][2])
+            ):
+                continue
+            blocked = True
+            break
+        if blocked:
+            continue
+        gap = gap_bottom - gap_top
+        font = max(6.0, _unit_font_pt(below if anchor is None else anchor))
+        single = font * LINE_HEIGHT_FACTOR
+        if single <= 0:
+            stats.observe_undetermined(1)
+            continue
+        measured = gap / single
+        # Conservative: never flag a gap smaller than / matching the rule band.
+        if any(_spacing_matches(measured, value) for value in allowed):
+            stats.observe(True)
+            continue
+        if measured < primary:
+            # Undersized object padding is unreliable — record as not evaluated.
+            stats.observe_undetermined(1)
+            continue
+        # Only oversised gaps become findings.
+        loc_unit = below
+        _observe_spacing(loc_unit, measured, primary, stats, collector)
 
 
 def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collector: IssueCollector) -> None:
@@ -2531,25 +4721,111 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
         return
     stats.applicable = True
     primary = allowed[0]
-    for paragraph in _prose_paragraphs(units):
-        # A paragraph's last line has no line below it to measure against in a PDF, so skip it in both formats.
-        for unit, below in zip(paragraph, paragraph[1:]):
-            actual = (unit.get("formatting") or {}).get("line_spacing")
-            if actual is None and _has_box(unit) and _has_box(below) and below["page_index"] == unit["page_index"]:
-                actual = _pdf_spacing_multiple(unit, below)
+    # Cover/title pages (PaperPilot page 1, school covers, …) are not body spacing.
+    cover_pages = {
+        page
+        for page in {int(unit.get("page_index") or 0) for unit in units}
+        if _is_title_or_cover_page(units, page)
+    }
+
+    # DOCX / formatted units: every visual line that carries an explicit spacing
+    # value — including blank lines that create large gaps on the page.
+    # Manuscript uploads are PDF-only — leave this path unchanged.
+    formatted_units = [
+        unit
+        for unit in units
+        if (unit.get("formatting") or {}).get("line_spacing") is not None
+        and (unit.get("source") or "body") not in {"header", "footer"}
+        and (unit.get("role") or "body") != "pagination"
+        and not _is_title_page_unit(unit)
+        and int(unit.get("page_index") or 0) not in cover_pages
+        and not (unit.get("table_row") or unit.get("source") == "table")
+    ]
+    if formatted_units:
+        for unit in formatted_units:
+            measured = float((unit.get("formatting") or {})["line_spacing"])
+            if any(_spacing_matches(measured, value) for value in allowed):
+                stats.observe(True)
+            else:
+                _observe_spacing(unit, measured, primary, stats, collector)
+        return
+
+    # PDF: consecutive text lines per page. Figures/images/tables are boundaries —
+    # never measure across an object (that counted the object's height as leading).
+    # Text inside an object and object captions/titles are excluded.
+    by_page: dict[int, list[dict]] = defaultdict(list)
+    objects_by_page: dict[int, list[list[float]]] = {}
+    page_text_candidates: dict[int, list[dict]] = defaultdict(list)
+    for unit in units:
+        page = int(unit.get("page_index") or 0)
+        if page not in objects_by_page:
+            objects_by_page[page] = _spacing_boundary_objects(units, page)
+        if (
+            (unit.get("source") or "body") not in {"header", "footer"}
+            and (unit.get("role") or "body") != "pagination"
+            and (unit.get("role") or "body") != "uncertain"
+            and not _is_title_page_unit(unit)
+            and page not in cover_pages
+            and (unit.get("text") or "").strip()
+            and _has_box(unit)
+        ):
+            page_text_candidates[page].append(unit)
+    for page, candidates in page_text_candidates.items():
+        objects = objects_by_page.get(page) or []
+        for unit in candidates:
+            # Drop table cell text from the stream so body↔body pairs form across the
+            # object and are rejected by the between-object boundary (not by cell padding).
+            if _spacing_looks_like_table_text(unit):
+                continue
+            # Cell / in-figure labels: inside the object → never a spacing unit.
+            if _text_inside_spacing_object(unit, objects):
+                continue
+            # Caption/title next to an object: never pair with neighbors as body leading.
+            if _spacing_caption_adjacent_to_object(unit, objects, candidates):
+                continue
+            by_page[page].append(unit)
+    for page, page_units in by_page.items():
+        page_units.sort(
+            key=lambda item: (
+                float((item.get("bbox") or [0, 0])[1]),
+                int(item.get("line_index") or 0),
+            )
+        )
+        objects = objects_by_page.get(page) or []
+        for unit, below in zip(page_units, page_units[1:]):
+            if _spacing_pair_skippable(unit, below):
+                continue
+            # WHY: text-only pairing dropped drawings, so last-above↔first-below
+            # spanned the figure and minted a false line-spacing multiple.
+            if _spacing_object_between_lines(unit, below, objects):
+                continue
+            actual = _pdf_spacing_multiple(unit, below, allow_large=True)
             if actual is None:
+                stats.observe_undetermined(1)
                 continue
             measured = float(actual)
             if any(_spacing_matches(measured, value) for value in allowed):
                 stats.observe(True)
                 continue
             _observe_spacing(unit, measured, primary, stats, collector)
+        # Separate unit: object → first body paragraph below (same page/column).
+        _check_object_to_paragraph_spacing(
+            units, page, objects, allowed, primary, stats, collector
+        )
 
 
 def _observe_spacing(unit: dict, actual: float, expected: float, stats: CategoryStats, collector: IssueCollector) -> None:
     ok = _spacing_matches(actual, expected)
     stats.observe(ok)
     if not ok:
+        loc = _unit_location(unit, "Spacing")
+        if unit.get("paragraph_index") is not None:
+            loc["paragraph_index"] = unit.get("paragraph_index")
+        loc["rule_id"] = "line_spacing"
+        loc["rule_source"] = "mechanics"
+        loc["measured_value"] = f"{actual:g}"
+        loc["expected_value"] = f"{expected:g}"
+        loc["paragraph_type"] = unit.get("paragraph_type") or unit.get("role") or "body"
         collector.add(
             "line_spacing",
             "moderate",
@@ -2557,7 +4833,7 @@ def _observe_spacing(unit: dict, actual: float, expected: float, stats: Category
             "Line spacing does not match the mechanics.",
             f"This line uses {actual:g} line spacing; the mechanics specifies {expected:g}.",
             "Set the paragraph line spacing to the mechanics-specified value.",
-            _unit_location(unit, "Spacing"),
+            loc,
         )
 
 
@@ -2672,6 +4948,41 @@ def _has_hanging_indent(unit: dict) -> bool:
         return False
 
 
+def _paragraph_has_hanging_indent(paragraph: list[dict]) -> bool:
+    """True for DOCX hanging formatting or PDF hanging geometry (bibliography wraps).
+
+    Geometry: first line sits left of a *shared* continuation left-edge cluster.
+    True right-align also insets shorter lines, but those left edges stay ragged
+    (length-driven) and the inset is often huge — hanging wraps share one modest
+    rail. Require ≥2 inset wraps so a single short right-aligned line is not
+    mistaken for hanging (Rule #1: column/font-derived thresholds only).
+    """
+    if not paragraph:
+        return False
+    if any(_has_hanging_indent(unit) for unit in paragraph):
+        return True
+    boxed = [unit for unit in paragraph if _has_box(unit)]
+    # Need first line + at least two wraps to establish a shared hanging rail.
+    if len(boxed) < 3:
+        return False
+    first_x0 = float(boxed[0]["bbox"][0])
+    rest_x0s = [float(unit["bbox"][0]) for unit in boxed[1:]]
+    col_left, col_right = boxed[0].get("column") or (0.0, float(boxed[0].get("page_width") or 612))
+    col_w = max(1.0, col_right - col_left)
+    tol = _alignment_geom_tol(_dominant_size(boxed[0]), col_w)
+    inset_x0s = [x0 for x0 in rest_x0s if (x0 - first_x0) > tol]
+    if len(inset_x0s) < 2:
+        return False
+    # Shared hanging rail: continuation left edges agree tightly (font-scaled).
+    rest_spread = max(inset_x0s) - min(inset_x0s)
+    if rest_spread > 2.0 * tol:
+        return False
+    # Hanging outdent is modest vs measure; right-pack short lines inset far more.
+    indent_depth = min(inset_x0s) - first_x0
+    max_hang = max(3.0 * tol, 0.18 * col_w)
+    return indent_depth <= max_hang
+
+
 def _definition_of_terms_line_keys(units: list[dict]) -> set[tuple]:
     """Body lines that fall under a Definition of Terms heading until the next heading."""
     keys: set[tuple] = set()
@@ -2691,21 +5002,50 @@ def _definition_of_terms_line_keys(units: list[dict]) -> set[tuple]:
     return keys
 
 
-def _is_alignment_eligible_line(unit: dict, paragraph: list[dict]) -> bool:
-    """Skip short labels and one-line contact/address blocks under JUSTIFIED rules."""
+def _is_alignment_eligible_line(unit: dict, paragraph: list[dict], *, is_last: bool = False) -> bool:
+    """Body lines that can evidence block alignment (exclude last row, stubs, chrome).
+
+    Ragged-right lines must stay eligible — right-edge variance is how left-aligned
+    text is distinguished from justified. Only the paragraph's last visual row,
+    short stubs, lists, captions, and non-body roles are excluded.
+    """
+    if is_last and len(paragraph) > 1:
+        return False
+    # Alignment needs multi-line blocks; single-line geometry cannot separate left vs justify.
+    if len(paragraph) < 2:
+        return False
+    if not _is_body_line(unit) or not _is_prose_body(unit):
+        return False
+    if (unit.get("role") or "body") != "body":
+        return False
+    if unit.get("role") == "pagination" or unit.get("role") == "caption":
+        return False
+    if _is_list_like_paragraph(paragraph):
+        return False
     text = (unit.get("text") or "").strip()
-    if len(text) < 40:
+    if not _has_box(unit):
         return False
-    # Single-line CV / address / contact entries are naturally left-aligned.
-    if len(paragraph) == 1 and not re.search(r'[.?!]"?$', text):
+    left, right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
+    span = max(1.0, right - left)
+    size = _dominant_size(unit)
+    tol = _alignment_geom_tol(size, span)
+    left_gap, right_gap, _ = _column_gaps(unit)
+    line_width = float(unit["bbox"][2]) - float(unit["bbox"][0])
+    right_flush_line = right_gap <= tol
+    centered_line = (
+        abs(left_gap - right_gap) <= tol and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * span)
+    )
+    # Short / narrow lines are still evidence for right (ragged left) and center
+    # (both edges ragged). Stubs that are neither are not alignment evidence.
+    text_short = len(text) < 24 or len(text.split()) < 4
+    narrow = line_width < 0.35 * span
+    if (text_short or narrow) and not right_flush_line and not centered_line:
         return False
-    # Ragged / last visual rows cannot prove justify vs left (large right gap).
-    if _has_box(unit):
-        left, right = unit.get("column") or (0.0, float(unit.get("page_width") or 612))
-        span = max(1.0, right - left)
-        right_gap = right - unit["bbox"][2]
-        if right_gap > max(36.0, 0.12 * span):
-            return False
+    # Deep left inset alone is normal for right-aligned / centered short lines.
+    # Only skip floating chrome inset from both edges without center/right cues.
+    deep = max(0.35 * span, 8.0 * tol)
+    if left_gap > deep and right_gap > deep and not centered_line and not right_flush_line:
+        return False
     return True
 
 
@@ -2720,11 +5060,18 @@ def _is_indent_eligible_paragraph(paragraph: list[dict]) -> bool:
     if _is_glossary_term_paragraph(paragraph):
         return False
     unit = paragraph[0]
+    if _is_title_page_unit(unit) or any(_is_title_page_unit(line) for line in paragraph):
+        return False
     if _has_hanging_indent(unit):
         return False
     if unit.get("soft_wrap_continuation"):
         return False
     if unit.get("table_row") or unit.get("source") == "table":
+        return False
+    # Structural Label: value field blocks (CV/form) — same gate as PDF indent_check.
+    from app.indent_check import _is_label_value_field_block
+
+    if _is_label_value_field_block(paragraph):
         return False
     text = (unit.get("text") or "").strip()
     if not text:
@@ -2743,7 +5090,12 @@ def _check_indentation(units: list[dict], rules: dict, stats: CategoryStats, col
     DOCX manuscript plumbing is left unchanged for non-PDF units. Shared helpers
     ``_starts_paragraph`` / ``_prose_paragraphs`` / ``_pdf_text_columns`` are not used.
     """
-    from app.indent_check import check_pdf_indentation, resolve_indent_rule, _is_pdf_units
+    from app.indent_check import (
+        check_pdf_indentation,
+        resolve_indent_rule,
+        _is_pdf_units,
+        _reference_section_line_ids,
+    )
 
     rule = resolve_indent_rule(rules)
     # IGNORE / missing / unclear: 0 units, 0 issues, leave applicable False.
@@ -2759,11 +5111,15 @@ def _check_indentation(units: list[dict], rules: dict, stats: CategoryStats, col
     stats.applicable = True
     body_left = _docx_body_left_indent(units)
     glossary_section = _definition_of_terms_line_keys(units)
+    reference_ids = _reference_section_line_ids(units)
     for paragraph in _prose_paragraphs(units):
         if not _is_indent_eligible_paragraph(paragraph):
             continue
         unit = paragraph[0]
         if (unit.get("page_index"), unit.get("line_index")) in glossary_section:
+            continue
+        # References / Bibliography entries are not body paragraphs.
+        if any(id(line) in reference_ids for line in paragraph):
             continue
         actual = _measured_indent(unit, body_left)
         if actual is None:
@@ -2784,6 +5140,236 @@ def _check_indentation(units: list[dict], rules: dict, stats: CategoryStats, col
             )
 
 
+def _alignment_is_non_text_object(unit: dict) -> bool:
+    """True for images/drawings/figures that must never join an alignment highlight."""
+    if not unit:
+        return False
+    role = (unit.get("role") or "").strip().lower()
+    source = (unit.get("source") or "").strip().lower()
+    if role in {"figure", "table", "caption"} or source in {"figure", "table", "image"}:
+        return True
+    if unit.get("has_drawing") and not (unit.get("text") or "").strip():
+        return True
+    return False
+
+
+def _alignment_text_units(paragraph: list[dict]) -> list[dict]:
+    """Body text lines only — never images, drawings, or empty chrome boxes."""
+    rows: list[dict] = []
+    for unit in paragraph:
+        if _alignment_is_non_text_object(unit):
+            continue
+        if not _has_box(unit):
+            continue
+        if not (unit.get("text") or "").strip():
+            continue
+        if not _is_prose_body(unit):
+            continue
+        rows.append(unit)
+    return rows
+
+
+def _alignment_split_on_objects(
+    paragraph: list[dict],
+    *,
+    units: list[dict],
+) -> list[list[dict]]:
+    """Split a reconstructed paragraph wherever a figure/table sits between lines.
+
+    Keeps each alignment decision and highlight scoped to one contiguous text block
+    so body-above + body-below an image never become one issue/bbox.
+    """
+    text_rows = _alignment_text_units(paragraph)
+    if len(text_rows) <= 1:
+        return [text_rows] if text_rows else []
+    page_indexes = {int(unit.get("page_index") or 0) for unit in text_rows}
+    objects_by_page = {
+        page: _spacing_boundary_objects(units, page) for page in page_indexes
+    }
+    chunks: list[list[dict]] = []
+    current: list[dict] = [text_rows[0]]
+    for prev, nxt in zip(text_rows, text_rows[1:]):
+        same_page = int(prev.get("page_index") or 0) == int(nxt.get("page_index") or 0)
+        objects = objects_by_page.get(int(nxt.get("page_index") or 0), [])
+        split = False
+        if same_page and _spacing_object_between_lines(prev, nxt, objects):
+            split = True
+        elif same_page and _has_box(prev) and _has_box(nxt):
+            # Large empty band between lines (image often missing as a unit).
+            gap = float(nxt["bbox"][1]) - float(prev["bbox"][3])
+            prev_h = max(1.0, float(prev["bbox"][3]) - float(prev["bbox"][1]))
+            if gap > max(2.8 * prev_h, 36.0):
+                split = True
+        if split:
+            if current:
+                chunks.append(current)
+            current = [nxt]
+        else:
+            current.append(nxt)
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _alignment_contiguous_highlight_units(
+    text_units: list[dict],
+    anchor: dict,
+) -> list[dict]:
+    """Keep the highlight on one contiguous text cluster containing ``anchor``.
+
+    Never bridge a large vertical gap (figures/pictures between wrapped text).
+    """
+    if not text_units:
+        return []
+    ordered = sorted(
+        text_units,
+        key=lambda unit: (
+            int(unit.get("page_index") or 0),
+            float(unit["bbox"][1]),
+            float(unit["bbox"][0]),
+        ),
+    )
+    clusters: list[list[dict]] = [[ordered[0]]]
+    for prev, nxt in zip(ordered, ordered[1:]):
+        same_page = int(prev.get("page_index") or 0) == int(nxt.get("page_index") or 0)
+        if not same_page:
+            clusters.append([nxt])
+            continue
+        gap = float(nxt["bbox"][1]) - float(prev["bbox"][3])
+        prev_h = max(1.0, float(prev["bbox"][3]) - float(prev["bbox"][1]))
+        if gap > max(2.8 * prev_h, 36.0):
+            clusters.append([nxt])
+        else:
+            clusters[-1].append(nxt)
+    anchor_id = id(anchor)
+    for cluster in clusters:
+        if any(id(unit) == anchor_id for unit in cluster):
+            return cluster
+    # Fallback: densest cluster on the anchor page.
+    page = int(anchor.get("page_index") or 0)
+    page_clusters = [
+        cluster
+        for cluster in clusters
+        if any(int(unit.get("page_index") or 0) == page for unit in cluster)
+    ] or clusters
+    return max(page_clusters, key=len)
+
+
+def _alignment_issue_anchor_and_location(
+    paragraph: list[dict],
+    qualifying: list[dict] | None,
+    *,
+    paragraph_id: str | None = None,
+) -> tuple[dict | None, dict | None]:
+    """Pick the PDF trace target for one paragraph alignment decision.
+
+    Classification is paragraph-level. When a first-line indent is present, do not
+    anchor the highlight on the indented opener alone — that makes a correct body
+    alignment look like a first-line violation. Prefer a body-edge continuation and
+    union **only contiguous body-text ink** so preview never paints images/figures
+    or a second paragraph in the same box.
+    """
+    text_units = _alignment_text_units(paragraph)
+    evidence = _paragraph_alignment_evidence_lines(paragraph) or [
+        unit for unit in (qualifying or paragraph) if _has_box(unit) and (unit.get("text") or "").strip()
+    ]
+    evidence = [unit for unit in evidence if not _alignment_is_non_text_object(unit)]
+    if not evidence and not text_units:
+        return None, None
+    use = evidence or text_units
+    floor = text_units or use
+    indent = _block_first_line_indent_signal(use) or (
+        _block_first_line_indent_signal(floor) if len(floor) >= 2 else False
+    )
+    if indent and len(floor) >= 2:
+        body_left = min(float(unit["bbox"][0]) for unit in floor[1:])
+        candidates = [unit for unit in use[1:] if _has_box(unit)] or list(floor[1:])
+        anchor = min(candidates, key=lambda unit: abs(float(unit["bbox"][0]) - body_left))
+    else:
+        anchor = use[0]
+    location = _unit_location(anchor, "Alignment")
+    highlight_units = _alignment_contiguous_highlight_units(floor, anchor)
+    boxes = [
+        unit["bbox"]
+        for unit in highlight_units
+        if len(unit.get("bbox") or []) >= 4 and not _alignment_is_non_text_object(unit)
+    ]
+    if len(boxes) >= 1:
+        location["bbox"] = [
+            float(min(box[0] for box in boxes)),
+            float(min(box[1] for box in boxes)),
+            float(max(box[2] for box in boxes)),
+            float(max(box[3] for box in boxes)),
+        ]
+    location["highlight_from"] = "stored_bbox"
+    # Stable per-paragraph identity so IssueCollector never merges two paragraphs.
+    opener = floor[0] if floor else anchor
+    if opener.get("paragraph_index") is not None:
+        location["paragraph_index"] = opener.get("paragraph_index")
+    pid = paragraph_id
+    if not pid:
+        page = int(opener.get("page_index") or 0)
+        line = int(opener.get("line_index") or 0)
+        pidx = opener.get("paragraph_index")
+        pid = f"align-p{page}-L{line}" + (f"-P{pidx}" if pidx is not None else "")
+    location["paragraph_id"] = pid
+    return anchor, location
+
+
+def _alignment_paragraph_exclusion_reason(
+    paragraph: list[dict],
+    *,
+    units: list[dict],
+    cover_pages: set[int],
+    reference_ids: set,
+    hardening: bool,
+    page_overrides: dict,
+) -> str | None:
+    """Return why a reconstructed paragraph is not a body alignment unit, else None."""
+    if _is_list_like_paragraph(paragraph):
+        return "list"
+    if any(_is_title_page_unit(unit) for unit in paragraph):
+        return "title_page"
+    if any(int(unit.get("page_index") or 0) in cover_pages for unit in paragraph):
+        return "cover_page"
+    if any(id(line) in reference_ids for line in paragraph):
+        return "reference_section"
+    if _paragraph_has_hanging_indent(paragraph):
+        return "hanging_indent"
+    if hardening:
+        from app.indent_check import _is_heading_unit, _is_label_value_field_block
+
+        if _is_label_value_field_block(paragraph):
+            return "label_value"
+        if any(_is_heading_unit(unit) for unit in paragraph):
+            return "heading"
+        if any((unit.get("role") or "") in {"caption", "uncertain"} for unit in paragraph):
+            return "caption_or_uncertain_role"
+    if any(
+        _is_table_unit(unit)
+        or _spacing_looks_like_table_text(unit)
+        or (unit.get("has_drawing") and not (unit.get("text") or "").strip())
+        or (unit.get("role") or "") in {"table", "figure", "caption", "uncertain"}
+        or (unit.get("source") or "") in {"table", "figure"}
+        for unit in paragraph
+    ):
+        return "table_figure_or_caption"
+    page_indexes = {int(unit.get("page_index") or 0) for unit in paragraph}
+    for page in page_indexes:
+        objects = _spacing_boundary_objects(units, page)
+        if any(
+            int(unit.get("page_index") or 0) == page and _text_inside_spacing_object(unit, objects)
+            for unit in paragraph
+        ):
+            return "inside_object"
+    if len(paragraph) == 1:
+        text = (paragraph[0].get("text") or "").strip()
+        page_one = int(paragraph[0].get("page_index") or 0) + 1
+        if not re.search(r'[.?!]"?$', text) and page_one not in page_overrides:
+            return "single_line_non_sentence"
+    return None
+
+
 def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, collector: IssueCollector) -> None:
     raw = rules.get("alignment")
     page_overrides = parse_alignment_page_overrides(rules.get("alignment_page_overrides"))
@@ -2796,38 +5382,123 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
         # Unparseable alignment with no page overrides: not scored.
         return
     stats.applicable = True
+    hardening = _geometry_hardening_enabled()
+    cover_pages = {
+        page
+        for page in {int(unit.get("page_index") or 0) for unit in units}
+        if _is_title_or_cover_page(units, page)
+    }
+    # Same References / Bibliography gate as indentation — not body alignment units.
+    from app.indent_check import _reference_section_line_ids
+
+    reference_ids = _reference_section_line_ids(units)
     for paragraph in _prose_paragraphs(units):
-        # Justified text still ends its last line short, so that line cannot show the alignment.
-        lines = paragraph[:-1] if len(paragraph) > 1 else paragraph
-        for unit in lines:
-            actual = unit.get("alignment")
-            if not actual or not _is_body_line(unit):
+        exclusion = _alignment_paragraph_exclusion_reason(
+            paragraph,
+            units=units,
+            cover_pages=cover_pages,
+            reference_ids=reference_ids,
+            hardening=hardening,
+            page_overrides=page_overrides,
+        )
+        if exclusion:
+            stats.observe_excluded(exclusion, 1)
+            continue
+
+        # Figure/table between lines → separate paragraphs (never one shared issue/bbox).
+        blocks = _alignment_split_on_objects(paragraph, units=units) or [paragraph]
+        for block in blocks:
+            if not block:
                 continue
-            if not _is_alignment_eligible_line(unit, paragraph):
+            block_exclusion = _alignment_paragraph_exclusion_reason(
+                block,
+                units=units,
+                cover_pages=cover_pages,
+                reference_ids=reference_ids,
+                hardening=hardening,
+                page_overrides=page_overrides,
+            )
+            if block_exclusion:
+                stats.observe_excluded(block_exclusion, 1)
                 continue
-            page_one_based = int(unit.get("page_index") or 0) + 1
+
+            # Prefer explicit DOCX paragraph alignment when every line carries it.
+            explicit = [_explicit_unit_alignment(unit) for unit in block]
+            explicit_set = {value for value in explicit if value}
+            docx_actual = None
+            if explicit_set and all(value is not None for value in explicit):
+                docx_actual = Counter(explicit).most_common(1)[0][0]
+
+            # Every body line with a bbox contributes geometric evidence.
+            evidence = _paragraph_alignment_evidence_lines(block)
+
+            if docx_actual is None and len(evidence) < 2:
+                if len(block) == 1 and explicit and explicit[0] in {"left", "right", "center", "justify"}:
+                    docx_actual = explicit[0]
+                    evidence = list(block)
+                else:
+                    # UNCERTAIN — recorded, never a compliance issue.
+                    stats.observe_undetermined(max(1, len(evidence) or len(block)))
+                    continue
+
+            # Two-line paragraphs classify when geometry is sufficient; otherwise
+            # _classify_paragraph_block_alignment returns None → UNCERTAIN below.
+            actual = (
+                docx_actual
+                if docx_actual is not None
+                else _classify_paragraph_block_alignment(block, qualifying=evidence)
+            )
+            if actual not in {"left", "right", "center", "justify"}:
+                # UNCERTAIN — do not invent left/justify/right.
+                stats.observe_undetermined(max(1, len(evidence) or len(block)))
+                continue
+
+            opener = block[0]
+            paragraph_id = (
+                f"align-p{int(opener.get('page_index') or 0)}"
+                f"-L{int(opener.get('line_index') or 0)}"
+                f"-P{opener.get('paragraph_index')}"
+                f"-n{len(block)}"
+            )
+            # One block decision → one location. Never merge with another paragraph.
+            anchor, location = _alignment_issue_anchor_and_location(
+                block,
+                evidence,
+                paragraph_id=paragraph_id,
+            )
+            if anchor is None or location is None:
+                stats.observe_undetermined(max(1, len(evidence) or 1))
+                continue
+            page_one_based = int(anchor.get("page_index") or 0) + 1
             wanted = page_overrides.get(page_one_based) or expected
             if wanted not in {"left", "right", "center", "justify"}:
                 stats.observe(True)
                 continue
-            allowed = {wanted}
-            # PDF gap math often reads justified lines as left; DOCX alignment is explicit.
-            pdf_guess = _has_box(unit) and not (unit.get("formatting") or {}).get("alignment")
-            ok = actual in allowed or (
-                "justify" in allowed
-                and actual == "left"
-                and (pdf_guess or len(paragraph) == 1)
-            )
+            ok = actual == wanted
             stats.observe(ok)
             if not ok:
+                label = {
+                    "left": "left-aligned",
+                    "right": "right-aligned",
+                    "center": "centered",
+                    "justify": "justified",
+                }.get(actual, actual)
+                wanted_label = {
+                    "left": "left-aligned",
+                    "right": "right-aligned",
+                    "center": "centered",
+                    "justify": "justified",
+                }.get(wanted, wanted)
+                location["measured_value"] = actual
+                location["expected_value"] = wanted
                 collector.add(
                     "alignment",
                     "moderate",
                     "Alignment differs",
                     "Paragraph alignment does not match the uploaded format mechanics.",
-                    f"This line appears {actual}; body text should be {' or '.join(sorted(allowed))}.",
+                    f"This paragraph appears {label}; body text should be {wanted_label}.",
                     "Set body paragraphs to the mechanics-specified alignment.",
-                    _unit_location(unit, "Alignment"),
+                    location,
                 )
 
 
@@ -2875,18 +5546,151 @@ def _format_page_value(value: int, style: str) -> str:
     return str(value)
 
 
-def _page_token(text: str) -> tuple[int, str] | None:
+def _arabic_folio_plausible(value: int, page_count: int | None = None) -> bool:
+    """True when an arabic token can be a printed folio for this file (not a body date/ID).
+
+    Rule #1: no sample-specific values — only calendar-year shape + length relative to
+    the manuscript page count.
+    """
+    if value <= 0:
+        return False
+    if CALENDAR_YEAR_RE.match(str(value)):
+        # Accept a year-sized folio only when the file itself is long enough to need it.
+        if page_count is None or value > page_count:
+            return False
+    if page_count is not None and page_count > 0 and value > max(page_count + 50, page_count * 2):
+        return False
+    return True
+
+
+def _is_page_number_text(text: str, page_count: int | None = None) -> bool:
+    """PAGE_NUMBER_RE plus folio plausibility (bare calendar years are body dates)."""
+    value = (text or "").strip()
+    if not value or not PAGE_NUMBER_RE.match(value):
+        return False
+    if CALENDAR_YEAR_RE.match(value):
+        return _arabic_folio_plausible(int(value), page_count)
+    if value.isdigit():
+        return _arabic_folio_plausible(int(value), page_count)
+    return True
+
+
+def _page_token(text: str, page_count: int | None = None) -> tuple[int, str] | None:
     """A printed page number ('7', 'iv', 'Page 3 of 10', '- 12 -') -> (value, style)."""
     match = PAGE_TOKEN_RE.match((text or "").strip())
     if not match:
         return None
     token = match.group(1)
     if token.isdigit():
-        return int(token), "arabic"
+        number = int(token)
+        if not _arabic_folio_plausible(number, page_count):
+            return None
+        return number, "arabic"
     if not ROMAN_RE.match(token):
         return None
     style = "roman_lower" if token.islower() else "roman_upper" if token.isupper() else "other"
     return _roman_to_int(token), style
+
+
+def _page_token_style(token: str, page_count: int | None = None) -> tuple[int, str] | None:
+    value = (token or "").strip()
+    if not value:
+        return None
+    if value.isdigit():
+        number = int(value)
+        if not _arabic_folio_plausible(number, page_count):
+            return None
+        return number, "arabic"
+    if not ROMAN_RE.match(value):
+        return None
+    style = "roman_lower" if value.islower() else "roman_upper" if value.isupper() else "other"
+    return _roman_to_int(value), style
+
+
+# Running-head / combined edge text: optional words, then a folio at the end ("Smith 1", "TITLE  iv").
+RUNNING_HEAD_FOLIO_RE = re.compile(
+    r"^(?P<head>.{1,80}?)\s+[-\u2013\u2014]?\s*(?P<folio>\d{1,4}|[ivxlcdm]{1,7})\s*[-\u2013\u2014]?\s*$",
+    re.I,
+)
+# Chapter / section / float labels whose trailing numeral is NOT a page folio.
+NOT_RUNNING_HEAD_RE = re.compile(
+    r"(?i)^(?:chapter|section|part|appendix|annexe?|unit|lesson|table|figure|fig\.?|plate|"
+    r"schedule|exhibit|box)\b"
+)
+
+
+def _page_token_from_unit(
+    unit: dict, page_count: int | None = None
+) -> tuple[tuple[int, str], dict] | None:
+    """Find a folio on an edge-band unit, including surname+number and multi-span headers.
+
+    Returns ((value, style), geometry_unit) where geometry_unit carries the bbox used for
+    placement (prefer the number span when present).
+    """
+    text = (unit.get("text") or "").strip()
+    whole = _page_token(text, page_count)
+    if whole:
+        return whole, unit
+
+    spans = list(unit.get("spans") or unit.get("line_runs") or unit.get("runs") or [])
+    # Prefer the rightmost bare folio span (MLA/APA running head: name left, number right).
+    best_span = None
+    best_token = None
+    for span in spans:
+        span_text = " ".join(str(span.get("text") or "").split()).strip()
+        bare = BARE_PAGE_TOKEN_RE.match(span_text)
+        if not bare:
+            continue
+        token = _page_token_style(bare.group(1), page_count)
+        if not token:
+            continue
+        bbox = span.get("bbox") or unit.get("bbox")
+        x1 = float(bbox[2]) if bbox and len(bbox) >= 4 else -1.0
+        if best_span is None or x1 >= float((best_span.get("bbox") or [0, 0, -1, 0])[2]):
+            best_span = span if isinstance(span, dict) else {"text": span_text, "bbox": bbox}
+            best_token = token
+    if best_token is not None:
+        # A lone "1" span on a CHAPTER / Table line is the label number, not a folio,
+        # unless another non-folio span sits clearly to its left (running head).
+        non_folio_left = False
+        folio_x0 = float((best_span.get("bbox") or [0, 0, 0, 0])[0]) if isinstance(best_span, dict) else 0.0
+        for span in spans:
+            span_text = " ".join(str(span.get("text") or "").split()).strip()
+            if not span_text or BARE_PAGE_TOKEN_RE.match(span_text):
+                continue
+            span_bbox = span.get("bbox") if isinstance(span, dict) else None
+            if span_bbox and len(span_bbox) >= 4 and float(span_bbox[2]) <= folio_x0 + 1.0:
+                non_folio_left = True
+                break
+            if not span_bbox and NOT_RUNNING_HEAD_RE.match(text):
+                non_folio_left = False
+                break
+        if len(spans) <= 1 and NOT_RUNNING_HEAD_RE.match(text):
+            best_token = None
+        elif NOT_RUNNING_HEAD_RE.match(text) and not non_folio_left:
+            best_token = None
+        if best_token is not None:
+            geo = dict(unit)
+            if isinstance(best_span, dict) and best_span.get("bbox"):
+                geo["bbox"] = best_span["bbox"]
+            return best_token, geo
+
+    # Merged running-head line with no usable spans: take a trailing folio token.
+    match = RUNNING_HEAD_FOLIO_RE.match(text)
+    if match:
+        head = (match.group("head") or "").strip()
+        # Avoid chapter/section titles, citations, and body sentences.
+        if (
+            head
+            and len(head.split()) <= 8
+            and not re.search(r"[.!?…]$", head)
+            and not NOT_RUNNING_HEAD_RE.match(head)
+            and not NOT_RUNNING_HEAD_RE.match(text)
+        ):
+            token = _page_token_style(match.group("folio"), page_count)
+            if token:
+                return token, unit
+    return None
 
 
 def _is_section_opener_text(text: str) -> bool:
@@ -3066,6 +5870,7 @@ def _docx_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[d
 
 def _pdf_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[dict]:
     """The printed number nearest the top or bottom edge of each PDF page."""
+    del parsed  # reserved for future metadata cross-checks
     by_page: dict[int, list[dict]] = defaultdict(list)
     for unit in units:
         by_page[unit["page_index"]].append(unit)
@@ -3073,18 +5878,50 @@ def _pdf_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[di
     for page in range(page_count):
         best = None
         for unit in by_page.get(page, []):
-            bbox = unit.get("bbox")
             height = float(unit.get("page_height") or 0)
             width = float(unit.get("page_width") or 0)
-            token = _page_token(unit.get("text") or "")
-            if not token or not bbox or len(bbox) < 4 or not height or not width:
+            if not height or not width:
+                continue
+            # Candidate if the line itself or any span sits in the header/footer band.
+            band_hits: list[tuple[list[float], dict]] = []
+            unit_bbox = unit.get("bbox")
+            if unit_bbox and len(unit_bbox) >= 4:
+                band_hits.append((list(unit_bbox), unit))
+            for span in unit.get("spans") or []:
+                span_bbox = span.get("bbox") if isinstance(span, dict) else None
+                if span_bbox and len(span_bbox) >= 4:
+                    band_hits.append((list(span_bbox), unit))
+            in_band = False
+            for bbox, _owner in band_hits:
+                if bbox[1] <= height * 0.15 or bbox[3] >= height * 0.85:
+                    in_band = True
+                    break
+            if not in_band:
+                continue
+            unit_text = (unit.get("text") or "").strip()
+            # Chapter / section labels (CHAPTER I, Chapter 2) are not page folios —
+            # their numerals sit in the header band on chapter-opening pages.
+            if _is_section_opener_text(unit_text) or CHAPTER_RE.match(unit_text):
+                continue
+            unit_role = str(unit.get("role") or "")
+            if unit_role.startswith("heading") and BARE_PAGE_TOKEN_RE.match(unit_text):
+                # Standalone chapter numeral line ("I", "IV") under a CHAPTER label.
+                continue
+            found = _page_token_from_unit(unit, page_count)
+            if not found:
+                continue
+            token, geo_unit = found
+            bbox = geo_unit.get("bbox") or unit.get("bbox")
+            if not bbox or len(bbox) < 4:
                 continue
             if bbox[1] <= height * 0.15:
                 vertical, distance = "top", bbox[1]
             elif bbox[3] >= height * 0.85:
                 vertical, distance = "bottom", height - bbox[3]
             else:
-                continue
+                # Folio found via trailing text while the digit span is still near the edge.
+                vertical = "top" if bbox[1] <= height * 0.5 else "bottom"
+                distance = bbox[1] if vertical == "top" else height - bbox[3]
             middle = (bbox[0] + bbox[2]) / 2 / width
             horizontal = "left" if middle < 0.4 else "right" if middle > 0.6 else "center"
             if best is None or distance < best[0]:
@@ -3218,10 +6055,27 @@ def _check_pagination(
             loc["page_align"] = align
         shown = mark["shown"]
         printed = _format_page_value(mark["value"], mark["style"] or "arabic") if shown else ""
+        chapter_want_pos: tuple[str, str] | None = None
         if page == 0 and has_title:
             want, rule_kind = ("hidden" if title_rule != "shown" else "main"), "title"
         elif page in chapter_pages and chapter_rule:
-            want, rule_kind = {"hidden": "hidden", "same": "main", "bottom_center": "bottom_center"}[chapter_rule], "chapter"
+            if chapter_rule == "hidden":
+                want, rule_kind = "hidden", "chapter"
+            elif chapter_rule == "same":
+                want, rule_kind = "main", "chapter"
+            else:
+                # Explicit chapter-first corner (top_left…bottom_right), including legacy bottom_center.
+                parts = str(chapter_rule).split("_", 1)
+                if (
+                    len(parts) == 2
+                    and parts[0] in {"top", "bottom"}
+                    and parts[1] in {"left", "center", "right"}
+                ):
+                    want, rule_kind = "chapter_position", "chapter"
+                    chapter_want_pos = (parts[0], parts[1])
+                else:
+                    # Unknown legacy token → treat as hide (prior behavior).
+                    want, rule_kind = "hidden", "chapter"
         else:
             want, rule_kind = ("main" if (vertical or horizontal) else None), "page"
         checked = want is not None
@@ -3254,8 +6108,13 @@ def _check_pagination(
                     "Hide the page number on the first page of each chapter (Word: Different First Page).",
                     loc,
                 )
-        elif want in {"main", "bottom_center"}:
-            want_v, want_h = (vertical, horizontal) if want == "main" else ("bottom", "center")
+        elif want in {"main", "bottom_center", "chapter_position"}:
+            if want == "main":
+                want_v, want_h = vertical, horizontal
+            elif want == "bottom_center":
+                want_v, want_h = "bottom", "center"
+            else:
+                want_v, want_h = chapter_want_pos or ("bottom", "center")
             if not shown:
                 ok = False
                 where = "this chapter's first page" if rule_kind == "chapter" else f"page {page + 1}"
@@ -3271,14 +6130,20 @@ def _check_pagination(
             elif (want_v and mark.get("vertical") != want_v) or (want_h and mark.get("horizontal") != want_h):
                 ok = False
                 actual = _position_label(mark.get("vertical"), mark.get("horizontal"))
-                if rule_kind == "chapter" and want == "bottom_center":
+                if rule_kind == "chapter" and want in {"bottom_center", "chapter_position"}:
                     collector.add(
                         "pagination_chapter_first",
                         "minor",
                         "Chapter first page number position differs",
-                        "The uploaded format places the page number at the bottom center on each chapter's first page.",
+                        (
+                            "The uploaded format places the page number at the "
+                            f"{_position_label(want_v, want_h)} on each chapter's first page."
+                        ),
                         f"Page {page + 1} starts a chapter; its page number is at the {actual}.",
-                        "Put the chapter's first-page number at the bottom center (Word: Different First Page footer).",
+                        (
+                            "Put the chapter's first-page number at the "
+                            f"{_position_label(want_v, want_h)} (Word: Different First Page)."
+                        ),
                         loc,
                     )
                 else:
@@ -3352,42 +6217,692 @@ def _check_pagination(
 TABLE_LABEL_RE = re.compile(r"^\s*table\s+(\d+(?:\.\d+)*)\b\s*[:.\-\u2013]?\s*(.*)$", re.I)
 FIGURE_LABEL_RE = re.compile(r"^\s*(figure|fig\.?)\s+(\d+(?:\.\d+)*)\b\s*[:.\-\u2013]?\s*(.*)$", re.I)
 
+CAPTION_LINE_ONE = "one_line"
+CAPTION_LINE_LABEL_TITLE = "label_then_title"
+CAPTION_LINE_TITLE_LABEL = "title_then_label"
 
-def _layout_expectations(rule_text: str) -> dict:
-    """What a table or figure rule actually requires, read from the saved wording."""
+_CAPTION_STRUCTURE_LABELS = {
+    CAPTION_LINE_ONE: "label+number and title on one line",
+    CAPTION_LINE_LABEL_TITLE: "label+number on line 1, title on line 2",
+    CAPTION_LINE_TITLE_LABEL: "title on line 1, label+number on line 2",
+}
+
+# Template forms like: Table <name[1..n]>  /  Figure <n>  /  Table [1..n]
+# Also schema forms that leave the number tag open before a colon/title:
+#   Figure <number[1..n] : Figure Title <bold, underlined>
+# Nested style tags must not swallow the number placeholder (otherwise structure
+# stays unset and figures look weaker than tables). Tables and figures share this.
+_TEMPLATE_CAPTION_LABEL_RE = re.compile(
+    r"(?i)^\s*(table|figure|fig\.?)\s+"
+    r"(?:"
+    r"<(?:number|name|n|label)\[[^\]]+\]>"  # <number[1..n]>
+    r"|<(?:number|name|n|label)\[[^\]]+\]"  # unclosed <number[1..n]
+    r"|<(?:number|name|n|label)(?=[\s:>]|$)"  # bare <number before :/space
+    r"|<[^<>\n]+>"  # other closed placeholders (no nested <)
+    r"|\[[^\]]+\]"
+    r"|\{\{[^}]+\}\}"
+    r"|\(\s*n\s*\)"
+    r"|\bn\b"
+    r"|#"
+    r"|\d+(?:\.\d+)*"
+    r")"
+    r"\s*[:.\-\u2013]?\s*(.*)$"
+)
+
+
+def _caption_template_label_match(line: str) -> re.Match | None:
+    text = (line or "").strip()
+    if not text:
+        return None
+    return (
+        _TEMPLATE_CAPTION_LABEL_RE.match(text)
+        or TABLE_LABEL_RE.match(text)
+        or FIGURE_LABEL_RE.match(text)
+    )
+
+
+_STYLE_ONLY_TAG_RE = re.compile(
+    r"(?i)^\s*<\s*(?:bold|italic|underlin(?:e|ed))"
+    r"(?:\s*,\s*(?:bold|italic|underlin(?:e|ed)))*\s*>\s*$"
+)
+
+
+def _caption_template_inline_title(match: re.Match) -> str:
+    """Title text on the same line as the Table/Figure label, if any.
+
+    Style-only trailing tags (``<bold, underlined>``) are not a title by themselves.
+    """
+    if match.re is FIGURE_LABEL_RE:
+        raw = (match.group(3) or "").strip()
+    else:
+        raw = (match.group(2) or "").strip()
+    if not raw or _STYLE_ONLY_TAG_RE.match(raw):
+        return ""
+    return raw
+
+
+def _structure_from_template_lines(lines: list[str]) -> str | None:
+    """A/B/C from a layout template that uses separate lines (or a split Format Field list)."""
+    parts = [str(line or "").strip() for line in lines if str(line or "").strip()]
+    if len(parts) < 2:
+        return None
+    first_m = _caption_template_label_match(parts[0])
+    second_m = _caption_template_label_match(parts[1])
+    if first_m and not second_m:
+        # "Table <name[1..n]>" then "TABLE TITLE"
+        if not _caption_template_inline_title(first_m):
+            return CAPTION_LINE_LABEL_TITLE
+        return CAPTION_LINE_ONE
+    if second_m and not first_m:
+        # "TABLE TITLE" then "Table <name[1..n]>"
+        return CAPTION_LINE_TITLE_LABEL
+    return None
+
+
+def _structure_from_single_template_line(line: str) -> str | None:
+    """One-line template: 'Table <name[1..n]>TABLE TITLE' (title glued or spaced after label)."""
+    match = _caption_template_label_match(line)
+    if not match:
+        return None
+    if _caption_template_inline_title(match):
+        return CAPTION_LINE_ONE
+    return None
+
+
+def _parse_caption_line_structure(rule_value) -> str | None:
+    """Return A/B/C line-structure mode from the user's layout wording, or None if unset.
+
+    Accepts a string (possibly with newlines) or a list of strings (Format Fields that
+    were split on newlines). Template forms like ``Table <name[1..n]>`` are supported.
+    """
+    if isinstance(rule_value, list):
+        parts = [str(item).strip() for item in rule_value if str(item).strip()]
+        templ = _structure_from_template_lines(parts)
+        if templ:
+            return templ
+        rule_text = "\n".join(parts)
+    else:
+        rule_text = str(rule_value or "")
+
+    raw = rule_text.replace("\r\n", "\n").replace("\r", "\n")
+    raw_lines = [line.strip() for line in raw.split("\n") if line.strip()]
+    templ = _structure_from_template_lines(raw_lines)
+    if templ:
+        return templ
+    if len(raw_lines) == 1:
+        single = _structure_from_single_template_line(raw_lines[0])
+        if single:
+            return single
+
+    text = " ".join(raw.split()).lower()
+    if not text:
+        return None
+    has_next_line = bool(
+        re.search(
+            r"\b(?:on\s+(?:the\s+)?(?:next|following|second|2nd)\s+line|two[\s-]lines?|separate\s+lines?)\b",
+            text,
+        )
+    )
+    has_one_line = bool(
+        re.search(
+            r"\b(?:on\s+(?:the\s+)?(?:same|one|a\s+single)\s+line|single[\s-]line|one[\s-]line)\b",
+            text,
+        )
+    )
+    # C: title first, then label+number (do not treat "above the table" as title-first).
+    title_first = bool(
+        re.search(r"\btitle\b.{0,40}\bon\s+(?:the\s+)?(?:first|1st|top)\s+line\b", text)
+        or re.search(r"\btitle\s+first\b", text)
+        or re.search(
+            r"\btitle\b.{0,40}\b(?:first|before)\b.{0,40}\b(?:label|number|table|figure|fig\.?)\b",
+            text,
+        )
+    )
+    title_on_next = bool(
+        re.search(r"\btitle\b.{0,20}\bon\s+(?:the\s+)?(?:next|following|second|2nd)\s+line\b", text)
+    )
+    if title_first and not title_on_next:
+        return CAPTION_LINE_TITLE_LABEL
+    # B wins when a next/second-line cue is present (even if "one line" names the label alone).
+    if has_next_line:
+        return CAPTION_LINE_LABEL_TITLE
+    # A: one/same line with no two-line cue
+    if has_one_line:
+        return CAPTION_LINE_ONE
+    return None
+
+
+def _layout_style_scopes(rule_text: str) -> dict[str, set[str]]:
+    """Map each style word to scopes drawn from nearby anchors in the rule text.
+
+    Publisher/school wording varies a lot (“title in bold”, “Title <bold, underlined>”,
+    “number in bold with the title underlined”, “captions in bold”). Scope follows the
+    closest of title / number / caption within a window; otherwise whole-caption.
+    Tables and figures share this parser — kind is not special-cased.
+    """
     text = " ".join(str(rule_text or "").split()).lower()
-    upper = bool(re.search(r"\b(all[\s-]?caps|uppercase|capital letters|in caps)\b", text))
-    title_case = "title case" in text and not upper
+    # “Title case” is casing, not a style anchor for bold/underline.
+    masked = re.sub(r"title\s+case", "_____ ____", text)
+
+    def _positions(pattern: str) -> list[int]:
+        return [match.start() for match in re.finditer(pattern, masked)]
+
+    anchors = {
+        "title": _positions(r"\btitle\b"),
+        "number": _positions(r"\bnumbers?\b"),
+        "caption": _positions(r"\bcaptions?\b"),
+    }
+    window = 48
+
+    def _scopes_for(style_pattern: str) -> set[str]:
+        found: set[str] = set()
+        for match in re.finditer(style_pattern, masked):
+            pos = match.start()
+            # Prefer the noun before the style word (“number in bold”, “Title <bold>”).
+            # Only look ahead when nothing precedes (“bold title”).
+            preceding: tuple[int, str] | None = None
+            following: tuple[int, str] | None = None
+            for name, positions in anchors.items():
+                for anchor_pos in positions:
+                    if anchor_pos <= pos and pos - anchor_pos <= window:
+                        distance = pos - anchor_pos
+                        if preceding is None or distance < preceding[0]:
+                            preceding = (distance, name)
+                    elif anchor_pos > pos and anchor_pos - pos <= window:
+                        distance = anchor_pos - pos
+                        if following is None or distance < following[0]:
+                            following = (distance, name)
+            nearest = preceding or following
+            found.add(nearest[1] if nearest else "whole")
+        return found
+
+    return {
+        "bold": _scopes_for(r"\bbold\b"),
+        "italic": _scopes_for(r"\bitalic\b"),
+        "underline": _scopes_for(r"\bunderlin(?:e|ed)\b"),
+    }
+
+
+def _layout_rule_parts(rule_raw) -> list[str]:
+    """Keep list entries separate so cross-section wording cannot bleed into captions."""
+    if isinstance(rule_raw, list):
+        return [str(item).strip() for item in rule_raw if str(item).strip()]
+    text = _layout_rule_text(rule_raw)
+    return [text] if text else []
+
+
+def _layout_part_clauses(part: str) -> list[str]:
+    """Split a layout bullet into sentence-like clauses so title-page wording cannot bleed."""
+    text = " ".join(str(part or "").split()).strip()
+    if not text:
+        return []
+    bits = re.split(r"(?<=[.!?])\s+|\s*;\s*|\s+\|\s+", text)
+    return [bit.strip(" \t-:|") for bit in bits if bit and bit.strip(" \t-:|")]
+
+
+def _is_caption_scoped_layout_part(part: str) -> bool:
+    """True when a layout bullet/sentence is about table/figure captions, not headings/cover."""
+    low = " ".join(str(part or "").lower().split())
+    if not low:
+        return False
+    # "tables/figures included in one document" is manuscript packaging, not a caption rule.
+    if re.search(
+        r"\b(?:tables?|figures?|captions?)\b.{0,50}\b(?:included|contain(?:ed|s)?|one\s+document|same\s+document|single\s+document)\b"
+        r"|\b(?:one|single|same)\s+document\b.{0,50}\b(?:tables?|figures?|sections?|captions?)\b",
+        low,
+    ) and not re.search(
+        r"\b(?:caption\s+title|table\s+title|figure\s+title|fig\.?\s+title|"
+        r"above|below|under|beneath|bold|italic|underline|title\s+case|all[\s-]?caps)\b",
+        low,
+    ):
+        return False
+    has_caption_object = bool(
+        re.search(r"\b(captions?|tables?|figures?|fig\.?)\b", low)
+    )
+    heading_or_cover = bool(
+        re.search(
+            r"\b(heading\s*[1-6]?|chapter\s+(?:title|number|heading)|title\s+page|cover\s+page|"
+            r"manuscript\s+title|running\s+head)\b",
+            low,
+        )
+    )
+    if heading_or_cover and not has_caption_object:
+        return False
+    if has_caption_object:
+        return True
+    # Placement-only bullets without an object stay eligible (legacy single-field rules).
+    if re.search(r"\b(above|below|under|beneath|centered?|left|right|bold|italic|underline)\b", low):
+        return not heading_or_cover
+    return False
+
+
+def _clause_states_caption_casing(clause: str) -> tuple[bool, bool]:
+    """Return (upper, title_case) only when the clause itself is about caption/table/figure titles."""
+    low = " ".join(str(clause or "").lower().split())
+    if not low:
+        return False, False
+    # Title-page / heading casing must never arm caption checks (Rule #1: only explicit rules).
+    if re.search(
+        r"\b(heading\s*[1-6]?|chapter\s+(?:title|number|heading)|title\s+page|cover\s+page|"
+        r"manuscript\s+title|running\s+head|paper\s+title|document\s+title)\b",
+        low,
+    ) and not re.search(r"\b(captions?|table\s+title|figure\s+title|fig\.?\s+title)\b", low):
+        return False, False
+    about_caption_title = bool(
+        re.search(
+            r"\b(?:captions?|table\s+titles?|figure\s+titles?|fig\.?\s+titles?)\b"
+            r"|\b(?:tables?|figures?|fig\.?)\b.{0,40}\b(?:titles?|captions?)\b"
+            r"|\b(?:titles?|captions?)\b.{0,40}\b(?:tables?|figures?|fig\.?)\b",
+            low,
+        )
+    )
+    # Short caption-field templates: "… title in italic title case …"
+    if not about_caption_title and re.search(
+        r"\b(?:the\s+)?titles?\b.{0,30}\b(?:title\s+case|all[\s-]?caps|uppercase|capital letters)\b",
+        low,
+    ):
+        about_caption_title = _is_caption_scoped_layout_part(low)
+    if not about_caption_title:
+        return False, False
+    upper = bool(re.search(r"\b(all[\s-]?caps|uppercase|capital letters|in caps)\b", low))
+    title_case = "title case" in low
+    return upper, title_case
+
+
+def _caption_casing_from_parts(parts: list[str]) -> tuple[bool, bool]:
+    """Derive ALL CAPS / Title Case only from explicit caption-title casing clauses."""
+    upper = False
+    title_case = False
+    for part in parts:
+        for clause in _layout_part_clauses(part) or [part]:
+            clause_upper, clause_title = _clause_states_caption_casing(clause)
+            upper = upper or clause_upper
+            title_case = title_case or clause_title
+    if upper:
+        title_case = False
+    return upper, title_case
+
+
+def _rule_wants_caption_title(text: str, line_structure: str | None) -> bool:
+    """True when the saved rule actually asks for a caption title (not 'title case' / title page)."""
+    if line_structure:
+        return True
+    low = " ".join(str(text or "").lower().split())
+    if not low:
+        return False
+    scrubbed = re.sub(r"\btitle\s+case\b", " ", low)
+    scrubbed = re.sub(r"\btitle\s+page\b", " ", scrubbed)
+    scrubbed = re.sub(r"\bmanuscript\s+title\b", " ", scrubbed)
+    scrubbed = re.sub(r"\b(?:paper|document|chapter)\s+title\b", " ", scrubbed)
+    scrubbed = re.sub(r"\s+", " ", scrubbed).strip()
+    if re.search(r"\bcaptions?\b", scrubbed):
+        return True
+    if re.search(r"\b(?:table|figure|fig\.?)\s+titles?\b", scrubbed):
+        return True
+    if re.search(r"\btitles?\b", scrubbed) and re.search(
+        r"\b(?:tables?|figures?|fig\.?|captions?)\b", scrubbed
+    ):
+        return True
+    # Template tokens such as ``Table Title`` / ``<... Title ...>``.
+    if re.search(r"<\s*[^>]*\btitle\b", low) or re.search(
+        r"\b(?:table|figure)\s+title\b", low
+    ):
+        return True
+    return False
+
+
+def _layout_expectations(rule_raw) -> dict:
+    """What a table or figure rule actually requires, read from the saved wording."""
+    parts = _layout_rule_parts(rule_raw)
+    caption_parts = [part for part in parts if _is_caption_scoped_layout_part(part)]
+    # Styles/placement use caption-scoped text when available; fall back to all parts
+    # only when nothing looked caption-specific (single legacy string with no keywords).
+    scoped_for_styles = caption_parts if caption_parts else parts
+    rule_text = " ".join(scoped_for_styles)
+    text = " ".join(str(rule_text or "").split()).lower()
+    upper, title_case = _caption_casing_from_parts(parts if parts else [rule_text])
     above = bool(re.search(r"\b(above|over)\b", text)) and not bool(
         re.search(r"\b(below|under|beneath)\b", text) and not re.search(r"\b(above|over)\b", text)
     )
     below = bool(re.search(r"\b(below|under|beneath)\b", text)) and not above
     if re.search(r"\b(above|over)\b", text) and re.search(r"\b(below|under|beneath)\b", text):
-        above = bool(re.search(r"\b(placed|put|set|positioned|sit(?:s|ting)?)\s+above\b|\babove\s+(?:the|it|each)", text))
-        below = bool(re.search(r"\b(placed|put|set|positioned|sit(?:s|ting)?)\s+below\b|\bbelow\s+(?:the|it|each)", text))
+        above = bool(
+            re.search(
+                r"\b(placed|put|set|positioned|sit(?:s|ting)?)\s+above\b|\babove\s+(?:the|it|each)",
+                text,
+            )
+        )
+        below = bool(
+            re.search(
+                r"\b(placed|put|set|positioned|sit(?:s|ting)?)\s+below\b|\bbelow\s+(?:the|it|each)",
+                text,
+            )
+        )
         if above and below:
             above, below = False, False
-    number_bold = bool(re.search(r"number.{0,40}\bbold\b|\bbold\b.{0,40}number", text))
-    title_italic = bool(re.search(r"title.{0,40}\bitalic\b|\bitalic\b.{0,30}title", text))
-    title_bold = bool(re.search(r"title.{0,30}\bbold\b|\bbold\b.{0,20}title", text)) and not title_italic
+
+    scopes = _layout_style_scopes(text)
+    bold_scopes = scopes["bold"]
+    italic_scopes = scopes["italic"]
+    underline_scopes = scopes["underline"]
+
+    title_bold = "title" in bold_scopes
+    number_bold = "number" in bold_scopes
+    title_italic = "title" in italic_scopes
+    title_underline = "title" in underline_scopes
+    number_underline = "number" in underline_scopes
+    # Whole-caption styles only when the wording is not already title/number scoped.
+    bold = bool(bold_scopes & {"whole", "caption"}) and not title_bold and not number_bold
+    italic = bool(italic_scopes & {"whole", "caption"}) and not title_italic
+    underline = (
+        bool(underline_scopes & {"whole", "caption"})
+        and not title_underline
+        and not number_underline
+    )
+    line_structure = _parse_caption_line_structure(rule_raw)
+
     return {
         "upper": upper,
         "title_case": title_case,
         "above": above and not below,
         "below": below and not above,
-        "bold": ("bold" in text) and not number_bold and not title_bold,
-        "italic": ("italic" in text) and not title_italic,
+        "bold": bold,
+        "italic": italic,
+        "underline": underline,
         "number_bold": number_bold,
+        "title_bold": title_bold,
         "title_italic": title_italic,
-        "wants_title": "title" in text or "caption" in text,
+        "title_underline": title_underline,
+        "number_underline": number_underline,
+        "wants_title": _rule_wants_caption_title(text, line_structure),
+        "line_structure": line_structure,
     }
-
 
 def _caption_pieces(unit: dict) -> list[dict]:
     return list(unit.get("line_runs") or unit.get("spans") or unit.get("runs") or [])
 
 
-def _flag_caption(collector: IssueCollector, issue_type: str, unit: dict, title: str, detail: str, fix: str) -> None:
+def _bbox_union(pieces: list[dict]) -> list[float] | None:
+    xs0: list[float] = []
+    ys0: list[float] = []
+    xs1: list[float] = []
+    ys1: list[float] = []
+    for piece in pieces:
+        bbox = piece.get("bbox")
+        if not bbox or len(bbox) < 4:
+            continue
+        try:
+            xs0.append(float(bbox[0]))
+            ys0.append(float(bbox[1]))
+            xs1.append(float(bbox[2]))
+            ys1.append(float(bbox[3]))
+        except (TypeError, ValueError):
+            continue
+    if not xs0:
+        return None
+    return [min(xs0), min(ys0), max(xs1), max(ys1)]
+
+
+def _caption_issue_loc_unit(
+    unit: dict,
+    *,
+    title_unit: dict | None = None,
+    title: str | None = None,
+    title_pieces: list[dict] | None = None,
+    prefer_title: bool = False,
+) -> dict:
+    """Point findings at the caption title when that is what failed — not the Table/Figure label."""
+    if not prefer_title:
+        return unit
+    if title_unit is not None:
+        return title_unit
+    needle = " ".join(str(title or "").split()).strip()
+    pieces = list(title_pieces or [])
+    bbox = _bbox_union(pieces)
+    if not needle and bbox is None:
+        return unit
+    loc_unit = dict(unit)
+    if needle:
+        loc_unit["text"] = needle
+    if bbox is not None:
+        loc_unit["bbox"] = bbox
+    return loc_unit
+
+
+def _caption_pieces_search_text(pieces: list[dict]) -> tuple[str, list[tuple[int, int, dict]]]:
+    """Join caption spans for title/number matching, restoring spaces word-splits drop.
+
+    Alignment may replace a line with per-word spans that omit inter-word spaces.
+    Insert a single space between adjacent tokens when neither side already has
+    boundary whitespace, then return (joined_text, piece_ranges).
+    """
+    parts: list[str] = []
+    ranges: list[tuple[int, int, dict]] = []
+    pos = 0
+    prev_text = ""
+    for piece in pieces:
+        text = str(piece.get("text") or "")
+        if not text:
+            continue
+        if prev_text and not prev_text[-1].isspace() and not text[0].isspace():
+            # Keep "Fig." + "1" / "1." + ")" tight; space normal word boundaries.
+            if not (prev_text[-1] in "([{/" or text[0] in ".,;:)]}%"):
+                parts.append(" ")
+                pos += 1
+        start = pos
+        parts.append(text)
+        pos += len(text)
+        ranges.append((start, pos, piece))
+        prev_text = text
+    return "".join(parts), ranges
+
+
+def _caption_title_style_pieces(pieces: list[dict], title: str) -> list[dict]:
+    """Runs/spans that cover the caption title only — not the Figure/Table number label.
+
+    Rules often require the title underlined/bold while the label stays plain. Matching
+    is driven by the extracted title text from whatever wording the user's format uses.
+    """
+    needle = " ".join(str(title or "").split()).strip()
+    if not needle or not pieces:
+        return []
+    full, ranges = _caption_pieces_search_text(pieces)
+    # Prefer the title after the label (usual “Figure N Title…” layout).
+    idx = full.lower().rfind(needle.lower())
+    if idx < 0:
+        return []
+    end = idx + len(needle)
+    out: list[dict] = []
+    for start, stop, piece in ranges:
+        if stop <= idx or start >= end:
+            continue
+        out.append(piece)
+    return out
+
+
+def _caption_number_style_pieces(pieces: list[dict], title: str) -> list[dict]:
+    """Runs/spans covering the Table/Figure label + number, excluding the title text."""
+    if not pieces:
+        return []
+    needle = " ".join(str(title or "").split()).strip()
+    if not needle:
+        return list(pieces)
+    full, ranges = _caption_pieces_search_text(pieces)
+    idx = full.lower().rfind(needle.lower())
+    if idx <= 0:
+        return []
+    out: list[dict] = []
+    for start, stop, piece in ranges:
+        if start >= idx:
+            continue
+        out.append(piece)
+    return out
+
+
+def _looks_like_caption_body_prose(text: str) -> bool:
+    """True when text after a Table/Figure label is a body note, not a caption title.
+
+    Structural shape only (Rule #1): sentence punctuation, or a long word run that
+    titles do not use. Short titles (a few words, optional ALL CAPS) stay eligible.
+    """
+    value = " ".join(str(text or "").split()).strip()
+    if not value:
+        return False
+    words = value.split()
+    # A terminal sentence mark with real wording → explanatory paragraph.
+    if len(words) >= 6 and re.search(r'[.?!]"?$', value):
+        return True
+    # Long runs are body notes even without a final period (wrapped first lines).
+    if len(words) >= 15:
+        return True
+    if re.match(
+        r"(?i)^(this|these|the\s+following|as\s+shown|as\s+illustrated|note\s+that|source)\b",
+        value,
+    ) and len(words) >= 6:
+        return True
+    return False
+
+
+def _caption_title_candidate(text: str, pattern: re.Pattern) -> bool:
+    """True when a nearby line can be a caption title (not another label / prose)."""
+    value = " ".join(str(text or "").split()).strip()
+    if not value or len(value) > 180:
+        return False
+    if pattern.match(value) or TABLE_LABEL_RE.match(value) or FIGURE_LABEL_RE.match(value):
+        return False
+    if _is_caption_prose_reference(value):
+        return False
+    if _looks_like_caption_body_prose(value):
+        return False
+    return True
+
+
+def _caption_unit_top(unit: dict | None) -> float | None:
+    """Top of unit bbox when known (PDF Y grows downward)."""
+    if not unit:
+        return None
+    bbox = unit.get("bbox")
+    if not bbox or len(bbox) < 2:
+        return None
+    try:
+        return float(bbox[1])
+    except (TypeError, ValueError):
+        return None
+
+
+def _caption_nearby_title(
+    units: list[dict], index: int, direction: int, pattern: re.Pattern, *, limit: int = 4
+) -> dict | None:
+    """Nearest same-page title candidate in ``direction`` (+1 below / -1 above).
+
+    Prefers role=caption continuations. Short body/heading_other title lines still
+    count when they pass ``_caption_title_candidate`` (so unit tests and unscored
+    soft titles work). Body prose / uncertain lines never become titles.
+    """
+    if direction not in (-1, 1) or limit < 1:
+        return None
+    unit = units[index]
+    page = unit.get("page_index")
+    label_y = _caption_unit_top(unit)
+    label_bbox = unit.get("bbox") if _has_box(unit) else None
+    label_h = (
+        max(8.0, float(label_bbox[3]) - float(label_bbox[1]))
+        if label_bbox and len(label_bbox) >= 4
+        else float(_dominant_size(unit) or 11.0)
+    )
+    # Title sits within a few line-heights; body notes farther away stay out.
+    max_gap = max(3.5 * label_h, 2.0 * float(_dominant_size(unit) or 11.0))
+    stepped = 0
+    cursor = index + direction
+    while 0 <= cursor < len(units) and stepped < limit:
+        neighbor = units[cursor]
+        if neighbor.get("page_index") != page:
+            break
+        text = (neighbor.get("text") or "").strip()
+        if not text:
+            cursor += direction
+            stepped += 1
+            continue
+        role = neighbor.get("role") or "body"
+        if role == "uncertain":
+            break
+        neighbor_y = _caption_unit_top(neighbor)
+        if label_y is not None and neighbor_y is not None:
+            if abs(neighbor_y - label_y) > max_gap:
+                break
+        if role in {"table", "figure", "pagination", "toc"}:
+            break
+        if _looks_like_caption_body_prose(text) or _is_caption_prose_reference(text):
+            break
+        if _caption_title_candidate(text, pattern):
+            return neighbor
+        # Another label / long prose ends the caption neighborhood.
+        break
+    return None
+
+
+def _detect_caption_line_structure(
+    units: list[dict], index: int, kind: str, pattern: re.Pattern, match: re.Match
+) -> tuple[str, str, dict | None]:
+    """Return (structure, title_text, title_unit) for the caption at units[index].
+
+    Prefer a title below the label (label-then-title) over a short line above.
+    When PDF reading order flips neighbors, bbox Y decides which side the title
+    is on.
+    """
+    unit = units[index]
+    if kind == "table":
+        inline_title = (match.group(2) or "").strip()
+    else:
+        inline_title = (match.group(3) or "").strip()
+    if inline_title:
+        return CAPTION_LINE_ONE, inline_title, None
+
+    below = _caption_nearby_title(units, index, 1, pattern)
+    above = _caption_nearby_title(units, index, -1, pattern)
+    label_y = _caption_unit_top(unit)
+    below_y = _caption_unit_top(below)
+    above_y = _caption_unit_top(above)
+
+    # A real title under the label always wins over a short heading above
+    # (do not use Y-proximity — blanks between Table N and title make the
+    # heading look "closer" and recreate the false title-then-label flag).
+    if below is not None:
+        # Neighbor listed after the label but drawn above it → title-then-label.
+        if label_y is not None and below_y is not None and below_y < label_y - 1.0:
+            return CAPTION_LINE_TITLE_LABEL, (below.get("text") or "").strip(), below
+        return CAPTION_LINE_LABEL_TITLE, (below.get("text") or "").strip(), below
+
+    if above is not None:
+        # Neighbor listed before the label but drawn below it → label-then-title.
+        if label_y is not None and above_y is not None and above_y > label_y + 1.0:
+            return CAPTION_LINE_LABEL_TITLE, (above.get("text") or "").strip(), above
+        return CAPTION_LINE_TITLE_LABEL, (above.get("text") or "").strip(), above
+
+    return CAPTION_LINE_ONE, "", None
+
+def _flag_caption(
+    collector: IssueCollector,
+    issue_type: str,
+    unit: dict,
+    title: str,
+    detail: str,
+    fix: str,
+    *,
+    measured=None,
+    expected=None,
+    excerpt: str | None = None,
+) -> None:
+    loc = _unit_location(
+        unit,
+        "Captions",
+        measured=measured,
+        expected=expected,
+        element=unit.get("role") or "caption",
+    )
+    hint = " ".join(str(excerpt or "").split()).strip()
+    if hint:
+        loc["excerpt"] = hint[:140]
     collector.add(
         issue_type,
         "minor",
@@ -3395,26 +6910,67 @@ def _flag_caption(collector: IssueCollector, issue_type: str, unit: dict, title:
         "This table or figure does not follow the layout saved in format mechanics.",
         detail,
         fix,
-        _unit_location(unit, "Captions"),
+        loc,
     )
 
 
-def _check_one_caption(unit: dict, kind: str, match: re.Match, expect: dict, collector: IssueCollector) -> bool:
-    """Check one caption line. Returns True when the caption unit passed."""
+def _check_one_caption(
+    unit,
+    kind: str,
+    match: re.Match,
+    expect: dict,
+    collector: IssueCollector,
+    *,
+    units: list[dict] | None = None,
+    index: int | None = None,
+) -> bool:
+    """Check one caption (with optional adjacent title line). Returns True when it passed.
+
+    Callers may pass a single ``unit`` (style tests) or ``units`` + ``index`` (full scan)
+    so two-line captions can resolve the title from a neighbor.
+    """
+    if units is None:
+        units = [unit]
+        index = 0
+    elif index is None:
+        index = 0
+    unit = units[index]
     text = (unit.get("text") or "").strip()
     failed = False
+    pattern = TABLE_LABEL_RE if kind == "table" else FIGURE_LABEL_RE
+    structure, title, title_unit = _detect_caption_line_structure(units, index, kind, pattern, match)
+    excerpt_hint = " ".join(part for part in (text, title) if part).strip()
 
-    def flag(issue_type: str, title: str, detail: str, fix: str) -> None:
+    def flag(
+        issue_type: str,
+        title_text: str,
+        detail: str,
+        fix: str,
+        *,
+        measured=None,
+        expected=None,
+        loc_unit: dict | None = None,
+        excerpt: str | None = None,
+    ) -> None:
         nonlocal failed
         failed = True
-        _flag_caption(collector, issue_type, unit, title, detail, fix)
+        target = loc_unit or unit
+        _flag_caption(
+            collector,
+            issue_type,
+            target,
+            title_text,
+            detail,
+            fix,
+            measured=measured,
+            expected=expected,
+            excerpt=excerpt if excerpt is not None else (excerpt_hint or text),
+        )
 
     if kind == "table":
-        title = (match.group(2) or "").strip()
         label = "Table"
     else:
         prefix = match.group(1) or ""
-        title = (match.group(3) or "").strip()
         label = "Figure"
         if prefix.lower().startswith("fig") and not prefix.lower().startswith("figure"):
             flag(
@@ -3422,57 +6978,194 @@ def _check_one_caption(unit: dict, kind: str, match: re.Match, expect: dict, col
                 "Figure caption prefix differs",
                 f"Found “{text}”; the format expects the caption to start with Figure and a number.",
                 "Rewrite the caption so it starts with Figure and the figure number.",
+                measured=text,
+                expected="Figure N …",
             )
-    if expect["wants_title"] and not title:
+
+    pieces = _caption_pieces(unit)
+    title_pieces = (
+        _caption_pieces(title_unit)
+        if title_unit is not None
+        else (_caption_title_style_pieces(pieces, title) or (pieces if len(pieces) == 1 else []))
+    )
+    number_pieces = _caption_number_style_pieces(pieces, title) or (
+        pieces if len(pieces) == 1 else []
+    )
+    title_loc = _caption_issue_loc_unit(
+        unit,
+        title_unit=title_unit,
+        title=title,
+        title_pieces=title_pieces,
+        prefer_title=True,
+    )
+
+    wanted_structure = expect.get("line_structure")
+    if wanted_structure and structure != wanted_structure:
+        flag(
+            f"{kind}_caption_line_structure",
+            f"{label} caption line structure differs",
+            (
+                f"Detected {_CAPTION_STRUCTURE_LABELS.get(structure, structure)}; "
+                f"the format requires {_CAPTION_STRUCTURE_LABELS.get(wanted_structure, wanted_structure)}."
+            ),
+            f"Rewrite this {label.lower()} caption so its line layout matches the format rule.",
+            measured=_CAPTION_STRUCTURE_LABELS.get(structure, structure),
+            expected=_CAPTION_STRUCTURE_LABELS.get(wanted_structure, wanted_structure),
+            # Prefer the title line when present; excerpt keeps label+title for locate.
+            loc_unit=title_loc if title else unit,
+            excerpt=excerpt_hint or text,
+        )
+
+    if expect.get("wants_title") and not title:
         flag(
             f"{kind}_caption",
             f"{label} caption is missing its title",
             f"Found “{text}”; the format expects a {label.lower()} number and a title.",
             f"Add the {label.lower()} title on the caption line required by the format.",
+            measured=text,
+            expected=f"{label} N + title",
         )
-    if title and expect["upper"]:
+    if title and expect.get("upper"):
         letters = [ch for ch in title if ch.isalpha()]
         if letters and not all(ch.isupper() for ch in letters):
             flag(
                 f"{kind}_caption",
                 f"{label} title is not in the required caption form",
-                f"Found “{text}”; the format expects the {label.lower()} title in capital letters.",
+                f"Found “{title}”; the format expects the {label.lower()} title in capital letters.",
                 f"Retype the {label.lower()} title in capital letters.",
+                measured=title,
+                expected="ALL CAPS title",
+                loc_unit=title_loc,
+                excerpt=title,
             )
-    elif title and expect["title_case"] and not _is_title_case(title):
+    elif title and expect.get("title_case") and not _is_title_case(title):
         flag(
             f"{kind}_caption",
             f"{label} title is not in the required caption form",
-            f"Found “{text}”; the format expects the {label.lower()} title in Title Case.",
+            f"Found “{title}”; the format expects the {label.lower()} title in Title Case.",
             f"Retype the {label.lower()} title in Title Case.",
+            measured=title,
+            expected="Title Case",
+            loc_unit=title_loc,
+            excerpt=title,
         )
-    pieces = _caption_pieces(unit)
-    if pieces and expect["bold"] and _share(pieces, "bold") < 0.6:
-        flag(
-            f"{kind}_caption_style",
-            f"{label} caption is not bold",
-            f"Found “{text}”; the format expects this {label.lower()} caption in bold.",
-            f"Select the {label.lower()} caption and turn on bold.",
+
+    style_checks: list[tuple] = []
+    if expect.get("bold"):
+        style_checks.append(
+            (
+                "bold",
+                pieces,
+                f"{kind}_caption_style",
+                0.6,
+                f"{label} caption is not bold",
+                f"Found “{text}”; the format expects this {label.lower()} caption in bold.",
+                f"Select the {label.lower()} caption and turn on bold.",
+            )
         )
-    if pieces and (expect["italic"] or expect["title_italic"]) and _share(pieces, "italic") < 0.4:
-        flag(
-            f"{kind}_caption_style",
-            f"{label} caption is not italic",
-            f"Found “{text}”; the format expects italic text in this {label.lower()} caption.",
-            f"Select the {label.lower()} title and turn on italic.",
+    if expect.get("title_bold") and title_pieces:
+        style_checks.append(
+            (
+                "bold",
+                title_pieces,
+                f"{kind}_caption_style",
+                0.55,
+                f"{label} title is not bold",
+                f"Found “{title}”; the format expects the {label.lower()} title in bold.",
+                f"Select the {label.lower()} title and turn on bold.",
+            )
         )
-    if pieces and expect["number_bold"] and _share(pieces, "bold") < 0.2:
-        flag(
-            f"{kind}_caption_style",
-            f"{label} number is not bold",
-            f"Found “{text}”; the format expects the {label.lower()} number in bold.",
-            f"Select the {label.lower()} number and turn on bold.",
+    if (expect.get("italic") or expect.get("title_italic")) and title_pieces:
+        style_checks.append(
+            (
+                "italic",
+                title_pieces,
+                f"{kind}_caption_style",
+                0.4,
+                f"{label} caption is not italic",
+                f"Found “{title or text}”; the format expects italic text in this {label.lower()} caption.",
+                f"Select the {label.lower()} title and turn on italic.",
+            )
         )
+    if expect.get("underline"):
+        style_checks.append(
+            (
+                "underline",
+                pieces,
+                f"{kind}_caption_style",
+                0.4,
+                f"{label} caption is not underlined",
+                f"Found “{text}”; the format expects this {label.lower()} caption underlined.",
+                f"Select the {label.lower()} caption and turn on underline.",
+            )
+        )
+    if expect.get("title_underline") and title_pieces:
+        style_checks.append(
+            (
+                "underline",
+                title_pieces,
+                f"{kind}_caption_style",
+                0.4,
+                f"{label} title is not underlined",
+                f"Found “{title}”; the format expects the {label.lower()} title underlined.",
+                f"Select the {label.lower()} title and turn on underline.",
+            )
+        )
+    if expect.get("number_bold") and number_pieces:
+        style_checks.append(
+            (
+                "bold",
+                number_pieces,
+                f"{kind}_caption_style",
+                0.55,
+                f"{label} number is not bold",
+                f"Found “{text}”; the format expects the {label.lower()} number in bold.",
+                f"Select the {label.lower()} number and turn on bold.",
+            )
+        )
+    if expect.get("number_underline") and number_pieces:
+        style_checks.append(
+            (
+                "underline",
+                number_pieces,
+                f"{kind}_caption_style",
+                0.55,
+                f"{label} number is not underlined",
+                f"Found “{text}”; the format expects the {label.lower()} number underlined.",
+                f"Select the {label.lower()} number and turn on underline.",
+            )
+        )
+
+    for attr, target_pieces, issue_type, threshold, issue_title, detail, fix in style_checks:
+        if not target_pieces:
+            continue
+        # Skip attributes the parser could not measure (e.g. PDF without underline
+        # strokes) so we never invent false negatives from missing data.
+        if not any(attr in piece for piece in target_pieces):
+            continue
+        if _share(target_pieces, attr) < threshold:
+            title_focused = "title" in issue_title.lower()
+            flag(
+                issue_type,
+                issue_title,
+                detail,
+                fix,
+                measured=f"not {attr}",
+                expected=attr,
+                loc_unit=title_loc if title_focused else unit,
+                excerpt=(title if title_focused and title else None),
+            )
     return not failed
 
-
 def _is_table_unit(unit: dict) -> bool:
-    return unit.get("source") == "table" or unit.get("role") == "table"
+    # WHY: a single definition must win. An earlier duplicate that also checked
+    # table_row was overwritten here, so unmarked PDF cells (table_row only)
+    # leaked into body spacing/indent. Keep table_row in this canonical helper.
+    return bool(
+        unit.get("table_row")
+        or unit.get("source") == "table"
+        or unit.get("role") == "table"
+    )
 
 
 def _is_decorative_drawing(unit: dict) -> bool:
@@ -3530,9 +7223,22 @@ def _nearest_caption(units: list[dict], cluster: list[int], pattern: re.Pattern,
         if unit.get("page_index") != page and abs((unit.get("page_index") or 0) - (page or 0)) > 1:
             break
         text = (unit.get("text") or "").strip()
-        if text and not _is_table_unit(unit):
+        role = unit.get("role") or "body"
+        # Interior table/figure text is never a caption neighbor (role classifier).
+        if role in {"table", "figure", "uncertain", "pagination", "toc"}:
+            index += step
+            continue
+        # Real Figure/Table labels still count even if table_row was set by gap heuristics,
+        # but only when the role classifier kept them as caption/body (outside the grid).
+        caption_hit = bool(
+            text
+            and pattern.match(text)
+            and not _is_caption_prose_reference(text)
+            and role in {"caption", "body"}
+        )
+        if text and (caption_hit or not _is_table_unit(unit)):
             seen += 1
-            if pattern.match(text) and not _is_caption_prose_reference(text):
+            if caption_hit:
                 return index
             if seen >= 4 and len(text) > 80:
                 break
@@ -3541,12 +7247,22 @@ def _nearest_caption(units: list[dict], cluster: list[int], pattern: re.Pattern,
 
 
 def _is_title_or_cover_page(units: list[dict], page: int | None) -> bool:
-    """School seals / logos on cover pages are not manuscript figures needing captions."""
+    """True for a multi-page manuscript's cover/title page (no body structure).
+
+    Used to skip line spacing, alignment, and figure-caption checks on decorative
+    first pages (PaperPilot title page, school covers) without requiring a
+    pagination ``title_page`` mechanics field.
+    """
     if page is None:
         return False
-    if page == 0 and not _page_has_body_structure([u for u in units if u.get("page_index") == 0]):
-        return True
-    return False
+    page = int(page)
+    if page != 0:
+        return False
+    # Single-page files are scored as body — do not treat the only page as a cover.
+    if max((int(unit.get("page_index") or 0) for unit in units), default=0) < 1:
+        return False
+    page_units = [unit for unit in units if int(unit.get("page_index") or 0) == 0]
+    return not _page_has_body_structure(page_units)
 
 
 def _check_object_placement(
@@ -3606,35 +7322,49 @@ def _check_captions(
 ) -> None:
     table_raw = rules.get("table_layout_requirements") or rules.get("table_layout")
     figure_raw = rules.get("figure_layout_requirements") or rules.get("figure_layout")
-    table_rules = "" if rule_unset(table_raw) else _layout_rule_text(table_raw)
-    figure_rules = "" if rule_unset(figure_raw) else _layout_rule_text(figure_raw)
+    table_rules = "" if rule_unset(table_raw) else table_raw
+    figure_rules = "" if rule_unset(figure_raw) else figure_raw
     if not table_rules and not figure_rules:
         return
     if stats is not None:
         stats.applicable = True
     kinds = []
     if table_rules:
-        kinds.append(("table", TABLE_LABEL_RE, _layout_expectations(table_rules)))
+        # Pass raw list/newlines so template line-structure survives.
+        kinds.append(("table", TABLE_LABEL_RE, _layout_expectations(table_raw)))
     if figure_rules:
-        kinds.append(("figure", FIGURE_LABEL_RE, _layout_expectations(figure_rules)))
+        kinds.append(("figure", FIGURE_LABEL_RE, _layout_expectations(figure_raw)))
     for kind, pattern, expect in kinds:
-        for unit in units:
+        for index, unit in enumerate(units):
             if (unit.get("source") or "body") in CHROME_SOURCES:
                 continue
             text = (unit.get("text") or "").strip()
             if not text or _is_caption_prose_reference(text):
                 continue
-            # Caption labels sit outside the grid — never score table-cell text as captions.
-            # (In-cell "Table N …" is body/grid content, not a caption line.)
-            if _is_table_unit(unit):
+            # Role classifier is source of truth: table/figure interior text and
+            # non-caption roles are never scored as caption lines. Unit tests may
+            # set source=table without running annotate — honor that too.
+            role = unit.get("role") or "body"
+            if role in {"table", "figure", "uncertain", "pagination", "toc", "empty"}:
+                continue
+            if _is_table_unit(unit) and role != "caption":
                 continue
             match = pattern.match(text)
             if match:
-                ok = _check_one_caption(unit, kind, match, expect, collector)
+                ok = _check_one_caption(
+                    unit,
+                    kind,
+                    match,
+                    expect,
+                    collector,
+                    units=units,
+                    index=index,
+                )
                 if stats is not None:
                     stats.observe(ok)
-        _check_object_placement(units, kind, expect, collector, stats)
-
+        # Placement findings stay in the issue list, but units are already counted
+        # on caption lines — do not double-count the same object in Captions stats.
+        _check_object_placement(units, kind, expect, collector, None)
 
 def _expected_citation_families(style: str) -> set[str]:
     """Marker families allowed for the uploaded citation_style."""
@@ -3888,9 +7618,13 @@ def _page_has_body_structure(page_units: list[dict]) -> bool:
 
 
 def _mark_title_page(units: list[dict], rules: dict) -> None:
-    """Mark only real title-page lines. Later pages keep heading, body, and table roles."""
-    if not title_page_rule((rules.get("pagination") or {}).get("title_page")):
-        return
+    """Mark only real title-page lines. Later pages keep heading, body, and table roles.
+
+    Structural cover detection runs for every multi-page manuscript (not only when
+    pagination.title_page is set). The pagination field still controls page-number
+    hide/count behavior separately via ``title_page_rule``.
+    """
+    _ = rules  # folio hide/count uses title_page_rule elsewhere; cover marking is structural
     if max((unit["page_index"] for unit in units), default=0) < 1:
         return
     first = [unit for unit in units if unit.get("page_index") == 0]
@@ -4127,7 +7861,12 @@ def run_compliance_scan(
     units = _document_units(parsed, mechanics_rules)
     _annotate_roles(units, mechanics_rules)
     _mark_title_page(units, mechanics_rules)
+    # Keys must match BREAKDOWN_ORDER exactly ("Spacing", never "Line Spacing").
     stats = {name: CategoryStats() for name in BREAKDOWN_ORDER}
+    if "Spacing" not in stats and "Line Spacing" in stats:
+        stats["Spacing"] = stats["Line Spacing"]
+    stats.setdefault("Spacing", CategoryStats())
+    stats.setdefault("Captions", CategoryStats())
     collector = IssueCollector()
     checks = (
         ("Checking fonts", lambda: _check_fonts(units, mechanics_rules, stats["Fonts"], collector)),
@@ -4147,6 +7886,9 @@ def run_compliance_scan(
             on_progress(index, total_checks, label)
         run_check()
     raw_issues = _filter_unset_heading_font_issues(collector.result(), mechanics_rules)
+    # Gemini enrichment can take a while on large issue sets — surface it as scoring.
+    if on_progress:
+        on_progress(total_checks, total_checks, "Writing issue explanations")
     issues = enrich_compliance_issues(raw_issues, mechanics_rules, tier)
     # Re-apply after enrichment so Gemini cannot reintroduce unset Heading N findings
     # or list-bracket expected values from sizes_points.

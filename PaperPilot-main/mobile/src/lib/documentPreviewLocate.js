@@ -168,20 +168,66 @@ export function normalizedIndex(raw) {
   return { text, map };
 }
 
-/** Search strings to try, longest first. Short titles (e.g. "By:") still locate. */
-export function excerptNeedles(excerpt) {
+/** First-line indent findings always belong at the paragraph start. */
+export function isIndentationIssue(target = {}) {
+  const type = String(target.issue_type || target.issueType || "").toLowerCase();
+  const section = String(target.section || "").toLowerCase();
+  return type === "first_line_indent" || section === "indentation";
+}
+
+/** Search strings to try, longest first. Short titles and single letters still locate. */
+export function excerptNeedles(excerpt, { paragraphStart = false, exactOnly = false } = {}) {
   const full = normalizeNeedle(excerpt);
-  if (full.length < 2) return [];
+  if (!full.length) return [];
+  if (exactOnly) return [full];
+  if (full.length === 1) return [full];
   const needles = [full];
   if (full.length > 48) {
     needles.push(full.slice(0, 40).trim());
-    needles.push(full.slice(-40).trim());
+    // Tail needles pull indent highlights onto the last sentence - skip for paragraph starts.
+    if (!paragraphStart) needles.push(full.slice(-40).trim());
   }
   if (full.length >= 12) {
     const words = full.split(" ").filter(Boolean);
     if (words.length >= 3) needles.push(words.slice(0, 3).join(" "));
   }
-  return needles.filter((value, index, list) => value.length >= 2 && list.indexOf(value) === index);
+  return needles.filter((value, index, list) => value.length >= 1 && list.indexOf(value) === index);
+}
+
+/** True when the scanner / XAI payload points at a single word rather than a line band. */
+export function wantsWordHighlight(target = {}) {
+  // WHY: indent anchors are first-line stored_bbox; word rematch paints the wrong place.
+  if (isIndentationIssue(target)) return false;
+  const from = String(target.highlight_from || target.highlightFrom || "").toLowerCase();
+  if (from === "word_excerpt" || from === "excerpt") return true;
+  if (from === "stored_bbox") {
+    const excerpt = String(target.excerpt || "").trim();
+    if (excerpt && excerpt.length <= 48) return true;
+  }
+  if (from === "line") return false;
+  const section = String(target.section || "").toLowerCase();
+  const excerpt = String(target.excerpt || "").trim();
+  const issueType = String(target.issue_type || target.issueType || "").toLowerCase();
+  if (section === "fonts" && excerpt && excerpt.length <= 48 && !/\s/.test(excerpt)) return true;
+  if (issueType.startsWith("font_") && excerpt && excerpt.length <= 48 && !/\s/.test(excerpt)) return true;
+  return target.word_index != null || target.wordIndex != null;
+}
+
+/**
+ * Single paint plan for Issue Tracing. Prefer scanner bbox for indent;
+ * word rematch only for true word-level findings.
+ */
+export function resolveIssuePaintPlan(target = {}) {
+  const indent = isIndentationIssue(target);
+  const from = String(target.highlight_from || target.highlightFrom || "").toLowerCase();
+  const wordHighlight = wantsWordHighlight(target);
+  return {
+    indent,
+    wordHighlight,
+    preferBbox: indent || from === "stored_bbox" || (Boolean(target.bbox) && !wordHighlight),
+    paragraphStart: indent,
+    exactOnly: wordHighlight,
+  };
 }
 
 /**
@@ -236,13 +282,21 @@ export function resolveDocxHighlight({
  * When the preview measured fewer rows than the scanner line (pdf.js vs PyMuPDF
  * cluster mismatch), prefer bbox instead of clamping onto the last row.
  */
-export function resolvePdfMarkY({ line, ys = [], bboxY = null, pageHeight = 0 } = {}) {
+export function resolvePdfMarkY({
+  line,
+  ys = [],
+  bboxY = null,
+  pageHeight = 0,
+  /** Indent scanner bbox is the first-line ink box - keep it over a drifted line row. */
+  preferBbox = false,
+} = {}) {
   const rows = Array.isArray(ys) ? ys : [];
   const lineNum = Number(line);
   const hasLine = Number.isFinite(lineNum) && lineNum >= 1;
   const rounded = hasLine ? Math.round(lineNum) : null;
   // Number(null) === 0, so treat null/"" as missing - not a real bbox.
   const hasBbox = bboxY != null && bboxY !== "" && Number.isFinite(Number(bboxY));
+  if (preferBbox && hasBbox) return Number(bboxY);
   if (hasLine && rows.length && rounded > rows.length && hasBbox) {
     return Number(bboxY);
   }
@@ -271,34 +325,54 @@ export function isApproximateTracing(pagination) {
  * Prefer exact index, then excerpt search. Never invent a sheet via proportional
  * remap when counts disagree - that painted wrong-page highlights.
  */
+function sectionPlainText(section) {
+  if (!section) return "";
+  if (typeof section.innerText === "string") return section.innerText;
+  if (typeof section.text === "string") return section.text;
+  return String(section || "");
+}
+
+function findDocxPageByExcerpt(list, needles) {
+  if (!needles?.length || !list?.length) return null;
+  let best = null;
+  for (let i = 0; i < list.length; i += 1) {
+    const text = normalizeNeedle(sectionPlainText(list[i]));
+    for (const needle of needles) {
+      if (!text.includes(needle)) continue;
+      const score = needle.length;
+      if (!best || score > best.score) best = { index: i, pageNumber: i + 1, score };
+    }
+  }
+  return best;
+}
+
 export function resolveDocxPageIndex(sections, target = {}, pageCountHint = 0) {
   const list = Array.isArray(sections) ? sections : [];
   const wanted = Math.round(Number(target.page));
   if (!Number.isFinite(wanted) || wanted < 1 || !list.length) return null;
+
+  const exactOnly = wantsWordHighlight(target);
+  const needles = excerptNeedles(target.excerpt || target.finding || "", { exactOnly });
+
   if (wanted <= list.length) {
+    if (needles.length) {
+      const onReported = needles.some((needle) =>
+        normalizeNeedle(sectionPlainText(list[wanted - 1])).includes(needle)
+      );
+      if (onReported) {
+        return { index: wanted - 1, pageNumber: wanted, approximate: false };
+      }
+      const rematch = findDocxPageByExcerpt(list, needles);
+      if (rematch) {
+        return { index: rematch.index, pageNumber: rematch.pageNumber, approximate: true };
+      }
+    }
     return { index: wanted - 1, pageNumber: wanted, approximate: false };
   }
 
-  const needles = excerptNeedles(target.excerpt || target.finding || "");
-  if (needles.length) {
-    let best = null;
-    for (let i = 0; i < list.length; i += 1) {
-      const text = normalizeNeedle(
-        typeof list[i]?.innerText === "string"
-          ? list[i].innerText
-          : typeof list[i]?.text === "string"
-            ? list[i].text
-            : String(list[i] || "")
-      );
-      for (const needle of needles) {
-        if (!text.includes(needle)) continue;
-        const score = needle.length;
-        if (!best || score > best.score) best = { index: i, pageNumber: i + 1, score };
-      }
-    }
-    if (best) {
-      return { index: best.index, pageNumber: best.pageNumber, approximate: true };
-    }
+  const rematch = findDocxPageByExcerpt(list, needles);
+  if (rematch) {
+    return { index: rematch.index, pageNumber: rematch.pageNumber, approximate: true };
   }
 
   // No safe mapping - caller should leave the preview unmoved rather than jump wrongly.

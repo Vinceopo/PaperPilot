@@ -62,6 +62,12 @@ const SCRIPT = String.raw`
   function isPaginationTarget(t) {
     return String(t.section || "").toLowerCase() === "pagination";
   }
+  // WHY: indent must stick to the scanner first-line bbox; lineY rematch paints continuation lines.
+  function isIndentationIssue(t) {
+    var type = String((t && (t.issue_type || t.issueType)) || "").toLowerCase();
+    var section = String((t && t.section) || "").toLowerCase();
+    return type === "first_line_indent" || section === "indentation";
+  }
   function marginRegion(side) {
     if (side === "bottom") return { start: 0.93, size: 0.07 };
     if (side === "top") return { start: 0, size: 0.07 };
@@ -268,12 +274,13 @@ const SCRIPT = String.raw`
       var line = Number(t.line) || 0;
       var rounded = line ? Math.round(line) : 0;
       var bboxY = bbox && isFinite(Number(bbox.y)) ? Number(bbox.y) * pageHeight : null;
+      var indentIssue = isIndentationIssue(t);
       // When pdf.js clustered fewer rows than the scanner line, prefer bbox over clamp-to-last.
       var pastEnd = rounded > 0 && ys.length && rounded > ys.length && bboxY != null;
       var lineY = !pastEnd && line && ys.length
         ? ys[Math.min(ys.length, Math.max(1, rounded)) - 1]
         : null;
-      var useLine = lineY != null && isFinite(Number(lineY));
+      var useLine = !indentIssue && lineY != null && isFinite(Number(lineY));
       if (useLine && bboxY != null) {
         var tolerance = Math.max(12, pageHeight * 0.02);
         if (Math.abs(bboxY - lineY) <= tolerance) useLine = false;
@@ -284,6 +291,18 @@ const SCRIPT = String.raw`
         isFinite(Number(bbox.x)) &&
         isFinite(Number(bbox.w)) &&
         Number(bbox.w) > 0.015;
+      // Indent: always paint the scanner first-line/first-word box (never lineY hybrid).
+      if (indentIssue && hasInk && bboxY != null) {
+        var indentH = Math.max(0.012, Number(bbox.h) || 0.022);
+        paintBox(pageEl, {
+          top: Number(bbox.y) * 100 + "%",
+          left: Number(bbox.x) * 100 + "%",
+          width: Math.max(0.02, Number(bbox.w)) * 100 + "%",
+          height: indentH * 100 + "%"
+        }, t.severity);
+        scrollMarkIntoView(elementTopIn(pageEl, bboxY), indentH * pageHeight);
+        return;
+      }
       // Prefer scanner bbox ink. Line pin only moves the vertical anchor - never
       // stretch to the next row or flood 84% of the page (blank space).
       if (useLine && hasInk) {

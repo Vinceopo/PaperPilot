@@ -4,7 +4,7 @@ export function hasValue(value) {
   return value != null && Number.isFinite(Number(value));
 }
 
-/** Score Breakdown categories (matches backend BREAKDOWN_ORDER). */
+/** Score Breakdown categories (display names; backend uses "Spacing" for Line Spacing). */
 export const SCORE_BREAKDOWN_ORDER = [
   "Fonts",
   "Margins",
@@ -15,6 +15,59 @@ export const SCORE_BREAKDOWN_ORDER = [
   "Captions",
   "Citations",
 ];
+
+/** Map API category keys onto the labels shown in Score Breakdown / issue filters. */
+export function displayScoreCategory(name) {
+  const raw = String(name || "").trim();
+  if (!raw) return "";
+  if (raw.toLowerCase() === "spacing") return "Line Spacing";
+  const known = SCORE_BREAKDOWN_ORDER.find((item) => item.toLowerCase() === raw.toLowerCase());
+  return known || raw;
+}
+
+/** Infer a Score Breakdown category from an issue type when section is missing/generic. */
+export function categoryFromIssueType(issue = {}) {
+  const type = String(issue?.issue_type || issue?.id || "").toLowerCase();
+  if (!type) return "";
+  if (type.startsWith("font") || type.includes("heading")) return "Fonts";
+  if (type.includes("margin") || type.includes("paper") || type.includes("orientation")) {
+    return "Margins";
+  }
+  if (type.includes("indent")) return "Indentation";
+  if (type.includes("spacing") || type.includes("line_spacing") || type.includes("word_spacing")) {
+    return "Line Spacing";
+  }
+  if (type.includes("align")) return "Alignment";
+  if (type.includes("pagination") || type.includes("page_number") || type.includes("page_token")) {
+    return "Pagination";
+  }
+  if (type.includes("caption") || type.startsWith("table_") || type.startsWith("figure_")) {
+    return "Captions";
+  }
+  if (type.includes("citation")) return "Citations";
+  return "";
+}
+
+/**
+ * Normalize an issue/row onto a Score Breakdown display category.
+ * Prefers a real category over generic "General" / "Other" section labels.
+ */
+export function resolveScoreCategory(issueOrRow = {}) {
+  const section = String(issueOrRow?.section || "").trim();
+  const category = String(issueOrRow?.category || issueOrRow?.metric || "").trim();
+  const candidates = [category, section].filter(Boolean);
+  for (const candidate of candidates) {
+    const lower = candidate.toLowerCase();
+    if (lower === "general" || lower === "other") continue;
+    const display = displayScoreCategory(candidate);
+    if (display) return display;
+  }
+  const inferred = categoryFromIssueType(issueOrRow);
+  if (inferred) return inferred;
+  if (category) return displayScoreCategory(category) || category;
+  if (section) return displayScoreCategory(section) || section;
+  return "";
+}
 
 /**
  * True when a mechanics field is blank / IGNORE / NA (no rule to enforce).
@@ -87,14 +140,21 @@ export function activeScoreCategoriesFromRules(rules) {
 
   const margins =
     rules.margins_inches && typeof rules.margins_inches === "object" ? rules.margins_inches : {};
-  const hasMargins = ["top", "bottom", "left", "right"].some(
+  // Gutter is not a Margins unit by itself (it folds into left). Only the six
+  // scorable sides activate the category for unit totals.
+  const hasMargins = ["top", "bottom", "left", "right", "header", "footer"].some(
     (side) => margins[side] != null && !isMechanicsRuleUnset(margins[side]),
   );
   const paper = rules.paper && typeof rules.paper === "object" ? rules.paper : {};
   const hasPaperSize =
     !isMechanicsRuleUnset(paper.size) ||
     (rules.paper_size && !isMechanicsRuleUnset(rules.paper_size));
-  if (hasMargins || hasPaperSize || !isMechanicsRuleUnset(paper.orientation)) {
+  if (
+    hasMargins ||
+    hasPaperSize ||
+    !isMechanicsRuleUnset(paper.orientation) ||
+    !isMechanicsRuleUnset(paper.landscape_pages)
+  ) {
     active.add("Margins");
   }
 
@@ -116,7 +176,14 @@ export function activeScoreCategoriesFromRules(rules) {
     active.add("Line Spacing");
   }
 
-  if (!isMechanicsRuleUnset(rules.alignment)) {
+  const alignmentOverrides =
+    rules.alignment_page_overrides && typeof rules.alignment_page_overrides === "object"
+      ? rules.alignment_page_overrides
+      : {};
+  const hasAlignmentOverrides = Object.values(alignmentOverrides).some(
+    (value) => !isMechanicsRuleUnset(value),
+  );
+  if (!isMechanicsRuleUnset(rules.alignment) || hasAlignmentOverrides) {
     active.add("Alignment");
   }
 
@@ -145,26 +212,38 @@ export function activeScoreCategoriesFromRules(rules) {
   return active;
 }
 
+function withDisplayCategory(row = {}) {
+  const metric = displayScoreCategory(row?.metric || row?.section || row?.category) || row?.metric;
+  return metric && metric !== row?.metric ? { ...row, metric } : row;
+}
+
 /**
- * Keep only Score Breakdown rows whose category has configured/enabled rules.
- * Always hide IGNORE / not_applicable rows. When `rules` is null/undefined
- * (legacy scans), keep API rows except not_applicable.
+ * Normalize Score Breakdown rows for display.
+ * IGNORE / blank categories (status not_applicable) are hidden — they are not
+ * scored and must not appear as Score Breakdown cards. When Format Mechanics
+ * rules are present, also drop categories with no configured (non-IGNORE) rule.
+ * Empty `{}` / missing rules must not wipe API rows (legacy / partial hydrate).
  */
 export function filterScoreBreakdownByRules(scoreBreakdown = [], rules) {
   const list = Array.isArray(scoreBreakdown) ? scoreBreakdown : [];
-  const withoutIgnored = list.filter((row) => {
+  const normalized = list.map(withDisplayCategory);
+  const withoutIgnored = normalized.filter((row) => {
     const status = String(row?.status || "").toLowerCase();
-    // Hide IGNORE / not_applicable only. Unreliable stays visible (notice, no ring).
+    // Hide IGNORE / blank only. not_evaluated / unreliable stay visible.
     return status !== "not_applicable";
   });
-  if (rules == null) return withoutIgnored;
+  if (rules == null || typeof rules !== "object") return withoutIgnored;
   const active = activeScoreCategoriesFromRules(rules);
-  if (!active.size) return [];
+  // Empty rules → keep API rows (except not_applicable); never return [] from {}.
+  if (!active.size) return withoutIgnored;
   return withoutIgnored.filter((row) => {
-    const name = String(row?.metric || row?.section || "").trim();
+    const name = displayScoreCategory(row?.metric || row?.section || "");
     if (active.has(name)) return true;
     // Legacy scans used "Spacing" before the Line Spacing rename.
-    if (name === "Spacing" && active.has("Line Spacing")) return true;
+    if (name === "Line Spacing" && active.has("Line Spacing")) return true;
+    if (String(row?.metric || "").trim() === "Spacing" && active.has("Line Spacing")) {
+      return true;
+    }
     return false;
   });
 }
@@ -172,15 +251,14 @@ export function filterScoreBreakdownByRules(scoreBreakdown = [], rules) {
 /** Drop issue cards for categories that have no configured/enabled rule. */
 export function filterIssuesByActiveRules(issues = [], rules) {
   const list = Array.isArray(issues) ? issues : [];
-  if (rules == null) return list;
+  if (rules == null || typeof rules !== "object") return list;
   const active = activeScoreCategoriesFromRules(rules);
-  if (!active.size) return [];
+  // Empty rules → keep issues (legacy / partial hydrate); never return [].
+  if (!active.size) return list;
   return list.filter((issue) => {
-    const section = String(issue?.section || issue?.category || "").trim();
-    if (!section) return true;
-    if (section.toLowerCase() === "spacing" && active.has("Line Spacing")) return true;
-    const known = [...active].find((name) => name.toLowerCase() === section.toLowerCase());
-    return Boolean(known);
+    const name = resolveScoreCategory(issue);
+    if (!name || name === "Other" || name === "General") return true;
+    return active.has(name);
   });
 }
 
@@ -209,6 +287,23 @@ export function formatScore(value, digits = 1) {
   if (!hasValue(value)) return "-";
   const factor = 10 ** digits;
   return String(Math.round(Number(value) * factor) / factor);
+}
+
+/**
+ * Overall compliance integer for display.
+ * Never round up to 100 when findings remain or the raw mean is imperfect —
+ * floor instead so 99.6 with issues shows 99, not 100.
+ * Shows 100 only when there are zero issues and the score is truly 100.
+ */
+export function formatOverallScore(value, { issueCount = 0 } = {}) {
+  if (!hasValue(value)) return "-";
+  const n = Math.max(0, Math.min(100, Number(value)));
+  const issues = Math.max(0, Math.round(Number(issueCount) || 0));
+  if (issues > 0) {
+    return String(Math.min(99, Math.floor(n)));
+  }
+  if (n >= 100 - 1e-9) return "100";
+  return String(Math.floor(n));
 }
 
 /**
@@ -271,6 +366,7 @@ function rowUnitFields(row = {}) {
     unitsChecked: row.unitsChecked ?? row.units_checked,
     unitsPassed: row.unitsPassed ?? row.units_passed,
     unitsFailed: row.unitsFailed ?? row.units_failed,
+    unitsUndetermined: row.unitsUndetermined ?? row.units_undetermined,
   };
 }
 
@@ -323,11 +419,17 @@ export function resolveCategoryUnitDisplays(rows = []) {
       : null;
     const displayIssueCount = occurrenceIssues != null ? occurrenceIssues : nonCompliant;
     const displayScore = compliancePercentFromUnits(total, nonCompliant);
+    const rawUndetermined = row.unitsUndetermined ?? row.units_undetermined;
+    const undetermined = hasValue(rawUndetermined)
+      ? Math.max(0, Math.round(Number(rawUndetermined)))
+      : 0;
+
     return {
       ...row,
       displayTotal: total,
       displayCompliant: compliant,
       displayNonCompliant: nonCompliant,
+      displayUndetermined: undetermined,
       displayIssueCount,
       displayScore: displayScore != null ? displayScore : hasValue(row.score) ? Number(row.score) : null,
     };
@@ -353,6 +455,8 @@ export function sumCategoryNonCompliant(rows = []) {
 /**
  * Header Total / Compliant / Non-Compliant must equal the sum of category cards.
  * Prefer category sums whenever any category reports units; otherwise use overall.
+ * These are formatting-unit counts (same basis as category rings). Issue Tracing
+ * card totals stay separate so leftover issue-card gaps never look "compliant".
  */
 export function reconcileDisplayedUnits(overall = {}, categoryDisplays = []) {
   const fromOverall = resolveUnitCounts(overall);
@@ -383,14 +487,39 @@ export function reconcileDisplayedUnits(overall = {}, categoryDisplays = []) {
 }
 
 /**
- * Category card subtitle for findings vs units checked.
- * Prefer passing non-compliant units as issueCount so totals stay consistent.
+ * @deprecated Public results use reconcileDisplayedUnits (failed units) so
+ * Compliant/Non-Compliant match category rings. Kept for older callers/tests.
  */
-export function formatCategoryIssuesDetail(issueCount, total) {
+export function alignHeaderTilesToTracedIssues(unitTiles = {}, issueTotal = 0) {
+  const checked = hasValue(unitTiles?.total)
+    ? Math.max(0, Math.round(Number(unitTiles.total)))
+    : 0;
+  const failed = hasValue(unitTiles?.nonCompliant)
+    ? Math.min(checked, Math.max(0, Math.round(Number(unitTiles.nonCompliant))))
+    : 0;
+  // Ignore issueTotal for display math — issue cards are listed in Issue Tracing.
+  void issueTotal;
+  return {
+    total: checked,
+    compliant: Math.max(0, checked - failed),
+    nonCompliant: failed,
+  };
+}
+
+/**
+ * Category card subtitle for findings vs units checked.
+ * `issueCount` must be the same traced Issue Tracing cards for that category
+ * (Score Breakdown and Issue tracing & XAI stay in sync). Ring % still uses
+ * failed units separately.
+ */
+export function formatCategoryIssuesDetail(issueCount, total, undetermined) {
   if (!hasValue(total)) return null;
   const issues = hasValue(issueCount) ? Math.max(0, Math.round(Number(issueCount))) : 0;
   const units = Math.max(0, Math.round(Number(total)));
-  return `${formatCount(issues)} ${plural(issues, "issue")} found on ${formatCount(units)} total ${plural(units, "unit")} checked`;
+  const base = `${formatCount(issues)} ${plural(issues, "issue")} found on ${formatCount(units)} total ${plural(units, "unit")} checked`;
+  const skipped = hasValue(undetermined) ? Math.max(0, Math.round(Number(undetermined))) : 0;
+  if (skipped <= 0) return base;
+  return `${base} · ${formatCount(skipped)} ${plural(skipped, "line")} not evaluated`;
 }
 
 export function plural(count, word, pluralWord = `${word}s`) {

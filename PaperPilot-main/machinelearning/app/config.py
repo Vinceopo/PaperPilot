@@ -6,7 +6,7 @@ class Settings(BaseSettings):
 
     ml_service_key: str = ""
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     # Absolute ceiling (must be ≥ Pro). Plan limits below enforce Free/Premium/Pro.
     max_document_bytes: int = 120 * 1024 * 1024
     # PDF pages processed per analysis chunk (progress + memory-friendly batches).
@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     job_store_dir: str = "/tmp/paperpilot-jobs"
     host: str = "0.0.0.0"
     port: int = 8000
+
+    # Geometry hardening for Indentation / Alignment. Set PAPERPILOT_GEOMETRY_HARDENING=0 to disable.
+    paperpilot_geometry_hardening: bool = True
 
 
 settings = Settings()

@@ -8,6 +8,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.config import settings
+from app.plan_allowance import (
+    PLAN_LIMITS as _PLAN_CATALOGUE,
+    allowance_from_counts,
+    is_paid_tier as _catalogue_is_paid,
+    normalize_tier as _catalogue_normalize_tier,
+    plan_limit as _catalogue_plan_limit,
+)
 from app.s3_artifacts import (
     artifacts_enabled,
     download_json_artifact,
@@ -122,7 +129,7 @@ PAID_TIERS = ("premium", "pro")
 
 
 def is_paid_tier(tier) -> bool:
-    return str(tier or "").lower() in PAID_TIERS
+    return _catalogue_is_paid(tier)
 
 
 def _reset_period(tier) -> str:
@@ -220,11 +227,16 @@ def _mechanics_public(item: dict) -> dict:
         "source_filename": item["source_filename"],
         "file_type": item["file_type"],
         "rules": item.get("rules") or {},
+        # Always return a list so clients can clear stale IGNORE flags after edits.
+        "ignored_fields": [
+            str(value).strip()
+            for value in (item.get("ignored_fields") or [])
+            if str(value or "").strip()
+        ]
+        if isinstance(item.get("ignored_fields"), list)
+        else [],
         "created_at": item["created_at"],
     }
-    ignored = item.get("ignored_fields")
-    if isinstance(ignored, list) and ignored:
-        out["ignored_fields"] = [str(value) for value in ignored if str(value or "").strip()]
     assist = _sanitize_assist_items(item.get("assist_items"))
     if assist:
         out["assist_items"] = assist
@@ -278,12 +290,12 @@ def create_mechanics(
         "source_filename": filename,
         "file_type": file_type,
         "rules": rules,
+        # Persist whatever the user set in Format Fields (including an empty IGNORE list).
+        "ignored_fields": [
+            str(value).strip() for value in (ignored_fields or []) if str(value or "").strip()
+        ],
         "created_at": created,
     }
-    if ignored_fields:
-        item["ignored_fields"] = [
-            str(value).strip() for value in ignored_fields if str(value or "").strip()
-        ]
     cleaned_assist = _sanitize_assist_items(assist_items)
     if cleaned_assist:
         item["assist_items"] = cleaned_assist
@@ -1114,6 +1126,16 @@ def _subscription_row(owner_uid: str) -> dict:
     if tier == "pro" and not (coverage and coverage >= now):
         return row
 
+    # Expiry block: Free scans stay exhausted until period_end (downgrade + 1 month).
+    # Do not rewrite that window onto the UTC calendar month mid-block.
+    if (
+        tier == "free"
+        and str(row.get("status") or "").lower() == "expired"
+        and row.get("premium_ended")
+        and now_text < str(row.get("period_end") or "")
+    ):
+        return row
+
     anchor = _parse_iso(row.get("billing_period_start")) or _parse_iso(row.get("period_start"))
     start, end = _usage_bounds(
         tier,
@@ -1122,12 +1144,14 @@ def _subscription_row(owner_uid: str) -> dict:
         coverage_end=coverage if tier == "pro" else None,
     )
     if now_text >= str(row.get("period_end") or ""):
+        # After an expiry block ends, clear expired status so the user is plain Free.
         row = {
             **row,
             "scans_used": 0,
             "period_start": start,
             "period_end": end,
             "reset_period": _reset_period(tier),
+            "status": "free" if str(row.get("status") or "").lower() == "expired" else row.get("status"),
             "updated_at": now_text,
         }
         ref.set(row)
@@ -1172,25 +1196,28 @@ def _history_list(row: dict) -> list[dict]:
     return []
 
 
-FREE_SCAN_LIMIT = 3
-PREMIUM_SCAN_LIMIT = 50
-PRO_SCAN_LIMIT = 75
+# Catalogue caps — always from plan_allowance (never scatter hard-coded 3/50/75).
+FREE_SCAN_LIMIT = _catalogue_plan_limit("free")
+PREMIUM_SCAN_LIMIT = _catalogue_plan_limit("premium")
+PRO_SCAN_LIMIT = _catalogue_plan_limit("pro")
 
 
 def _plan_limit(tier: str) -> int:
-    """Free is 3 scans/month, Premium 50/month, Pro 75/week. Env overrides cannot raise those caps."""
-    tier = str(tier or "").lower()
+    """Resolve scan cap from plan_allowance. Env may lower Premium/Pro, never raise above catalogue."""
+    tier = _catalogue_normalize_tier(tier)
+    catalogue = _catalogue_plan_limit(tier)
     if tier == "pro":
-        configured = int(settings.pro_scan_limit or PRO_SCAN_LIMIT)
-        if configured < 1 or configured > PRO_SCAN_LIMIT:
-            return PRO_SCAN_LIMIT
+        configured = int(settings.pro_scan_limit or catalogue)
+        if configured < 1 or configured > catalogue:
+            return catalogue
         return configured
     if tier == "premium":
-        configured = int(settings.premium_scan_limit or PREMIUM_SCAN_LIMIT)
-        if configured < 1 or configured > PREMIUM_SCAN_LIMIT:
-            return PREMIUM_SCAN_LIMIT
+        configured = int(settings.premium_scan_limit or catalogue)
+        if configured < 1 or configured > catalogue:
+            return catalogue
         return configured
-    return FREE_SCAN_LIMIT
+    # Free: catalogue only (settings.free_scan_limit is not an alternate truth).
+    return catalogue
 
 
 def _parse_iso(value) -> datetime | None:
@@ -1279,25 +1306,81 @@ def _last_paid_tier(row: dict) -> str:
 
 
 def _drop_paid_access(owner_uid: str, *, status: str, end_premium: bool = False) -> dict:
-    """Leave Premium/Pro and start a fresh Free allowance of 3 scans."""
+    """Leave Premium/Pro.
+
+    Cancel / unpaid / refund: keep today's behavior — fresh Free allowance (used=0).
+    Expiry: block Free scans until one calendar month after downgrade
+    (used = Free catalogue limit). Idempotent for expiry — a second call must not
+    extend period_end or reset used.
+    """
     now = _now()
     now_text = _iso(now)
-    start, end = _month_bounds(now)
-    patch = {
-        "tier": "free",
-        "status": status,
-        "scans_used": 0,
-        "renews_at": "",
-        "period_start": start,
-        "period_end": end,
-        "reset_period": "monthly",
-        "billing_period_start": "",
-        "billing_period_end": "",
-        "pending_checkout_session_id": None,
-        "premium_ended": True if end_premium else False,
-        "updated_at": now_text,
-    }
-    _reference(f"{ROOT}/subscriptions/{owner_uid}").update(patch)
+    status_l = str(status or "").lower()
+    ref = _reference(f"{ROOT}/subscriptions/{owner_uid}")
+    existing = ref.get() if ref else None
+    if not isinstance(existing, dict):
+        existing = {}
+
+    # Idempotent expiry downgrade: keep the original block window and used count.
+    if (
+        status_l == "expired"
+        and str(existing.get("tier") or "").lower() == "free"
+        and existing.get("premium_ended")
+        and str(existing.get("status") or "").lower() == "expired"
+        and _parse_iso(existing.get("period_end"))
+    ):
+        return {
+            "tier": "free",
+            "status": "expired",
+            "scans_used": int(existing.get("scans_used") or _plan_limit("free")),
+            "renews_at": existing.get("renews_at") or "",
+            "period_start": existing.get("period_start"),
+            "period_end": existing.get("period_end"),
+            "reset_period": existing.get("reset_period") or "monthly",
+            "billing_period_start": existing.get("billing_period_start") or "",
+            "billing_period_end": existing.get("billing_period_end") or "",
+            "pending_checkout_session_id": existing.get("pending_checkout_session_id"),
+            "premium_ended": True,
+            "updated_at": existing.get("updated_at") or now_text,
+        }
+
+    if status_l == "expired":
+        # Block until one month after this downgrade (catalogue Free limit, not a literal).
+        free_cap = _plan_limit("free")
+        local = now.astimezone(BILLING_TZ)
+        end_local = _add_months(local, 1)
+        patch = {
+            "tier": "free",
+            "status": "expired",
+            "scans_used": free_cap,
+            "renews_at": "",
+            "period_start": now_text,
+            "period_end": _iso(end_local.astimezone(timezone.utc)),
+            "reset_period": "monthly",
+            "billing_period_start": "",
+            "billing_period_end": "",
+            "pending_checkout_session_id": None,
+            "premium_ended": True if end_premium else False,
+            "updated_at": now_text,
+        }
+    else:
+        # Cancel and payment-loss paths: unchanged — fresh Free month window, used=0.
+        start, end = _month_bounds(now)
+        patch = {
+            "tier": "free",
+            "status": status,
+            "scans_used": 0,
+            "renews_at": "",
+            "period_start": start,
+            "period_end": end,
+            "reset_period": "monthly",
+            "billing_period_start": "",
+            "billing_period_end": "",
+            "pending_checkout_session_id": None,
+            "premium_ended": True if end_premium else False,
+            "updated_at": now_text,
+        }
+    ref.update(patch)
     return patch
 
 
@@ -1336,15 +1419,18 @@ def subscription_snapshot(owner_uid: str) -> dict:
         dropped = _drop_paid_access(owner_uid, status="expired", end_premium=True)
         row = {**row, **dropped}
         tier = "free"
-        used = 0
+        used = int(dropped.get("scans_used") or _plan_limit("free"))
     elif used > FREE_SCAN_LIMIT:
         # Overshoot (e.g. parallel scans) must not hand out a fresh allowance.
         tier = "free"
         used = FREE_SCAN_LIMIT
     else:
         tier = "free"
-    limit = _plan_limit(tier)
-    remaining = max(limit - used, 0)
+    counts = allowance_from_counts(tier=tier, limit=_plan_limit(tier), used=used)
+    tier = counts["tier"]
+    limit = counts["limit"]
+    used = counts["used"]
+    remaining = counts["remaining"]
     paid = tier in PAID_TIERS
     history = []
     seen_payments: set[str] = set()
@@ -1944,7 +2030,8 @@ def _assert_scan_inputs(
     old_version = not is_paid_tier(snap["tier"]) and not scanning_current
     if old_version:
         raise UpgradeRequired(snap["tier"] or "free", limit, int(snap["used"] or 0), feature=True)
-    if int(snap["used"] or 0) >= limit:
+    # Match check_scan_eligibility: in-flight scans are already reserved against the cap.
+    if int(snap["used"] or 0) + _in_flight_scan_count(owner_uid) >= limit:
         raise UpgradeRequired(
             snap["tier"] or "free", limit, int(snap["used"] or 0), reset_at=snap.get("reset_at")
         )

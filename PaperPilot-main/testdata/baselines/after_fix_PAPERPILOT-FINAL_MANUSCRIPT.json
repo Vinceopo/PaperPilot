@@ -1,0 +1,501 @@
+{
+  "tag": "after_fix",
+  "pdf": "C:\\Users\\vince\\Downloads\\PAPERPILOT-FINAL_MANUSCRIPT.pdf",
+  "page_count": 136,
+  "overall": 60.64912495655695,
+  "units": {
+    "checked": 20269,
+    "passed": 4733,
+    "failed": 15536,
+    "undetermined": 28
+  },
+  "breakdown": {
+    "Fonts": {
+      "checked": 18650,
+      "passed": 3507,
+      "failed": 15143,
+      "undetermined": 0,
+      "percent": 18.804289544235925,
+      "status": "fail"
+    },
+    "Margins": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    },
+    "Indentation": {
+      "checked": 26,
+      "passed": 26,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": 100.0,
+      "status": "pass"
+    },
+    "Spacing": {
+      "checked": 1520,
+      "passed": 1162,
+      "failed": 358,
+      "undetermined": 6,
+      "percent": 76.44736842105263,
+      "status": "fail"
+    },
+    "Alignment": {
+      "checked": 34,
+      "passed": 28,
+      "failed": 6,
+      "undetermined": 22,
+      "percent": 82.3529411764706,
+      "status": "fail"
+    },
+    "Pagination": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    },
+    "Captions": {
+      "checked": 39,
+      "passed": 10,
+      "failed": 29,
+      "undetermined": 0,
+      "percent": 25.641025641025642,
+      "status": "fail"
+    },
+    "Citations": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    }
+  },
+  "issue_type_count": 8,
+  "issue_location_counts": {
+    "font_size": 14899,
+    "font_size_caption": 244,
+    "alignment": 6,
+    "line_spacing": 354,
+    "figure_caption_line_structure": 29,
+    "figure_caption_missing": 28,
+    "table_caption_missing": 28,
+    "table_caption_placement": 2
+  },
+  "issues_by_type": {
+    "font_size": 1,
+    "font_size_caption": 1,
+    "alignment": 1,
+    "line_spacing": 1,
+    "figure_caption_line_structure": 1,
+    "figure_caption_missing": 1,
+    "table_caption_missing": 1,
+    "table_caption_placement": 1
+  },
+  "issues": [
+    {
+      "issue_type": "font_size",
+      "title": "body text font size differs",
+      "detail": "",
+      "location_count": 14899,
+      "locations": [
+        {
+          "page": 3,
+          "excerpt": "The",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "completion",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "of",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "this",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "research",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "study",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "would",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 3,
+          "excerpt": "not",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "font_size_caption",
+      "title": "caption font size differs",
+      "detail": "",
+      "location_count": 244,
+      "locations": [
+        {
+          "page": 17,
+          "excerpt": "Figure",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 17,
+          "excerpt": "1",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 17,
+          "excerpt": "Flow",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 17,
+          "excerpt": "of",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 17,
+          "excerpt": "the",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 17,
+          "excerpt": "Study",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 30,
+          "excerpt": "Table",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 30,
+          "excerpt": "1",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "alignment",
+      "title": "Alignment differs",
+      "detail": "",
+      "location_count": 6,
+      "locations": [
+        {
+          "page": 3,
+          "excerpt": "Lastly, we extend our gratitude to our classmates, friends, and everyone",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 15,
+          "excerpt": "The study brings multiple benefits to various stakeholders involved in or",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 131,
+          "excerpt": "2022 - Present College Education",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 132,
+          "excerpt": "2022 - Present College Education",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 134,
+          "excerpt": "2022 - Present College Education",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 136,
+          "excerpt": "2022 - Present College Education",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "line_spacing",
+      "title": "Line spacing differs",
+      "detail": "",
+      "location_count": 354,
+      "locations": [
+        {
+          "page": 3,
+          "excerpt": "ACKNOWLEDGEMENT",
+          "measured": "1.98",
+          "expected": "1.5"
+        },
+        {
+          "page": 3,
+          "excerpt": "research.",
+          "measured": "2.45",
+          "expected": "1.5"
+        },
+        {
+          "page": 3,
+          "excerpt": "completing this academic endeavor.",
+          "measured": "2.45",
+          "expected": "1.5"
+        },
+        {
+          "page": 3,
+          "excerpt": "greatly helped us improve our work and successfully accomplish this research.",
+          "measured": "2.43",
+          "expected": "1.5"
+        },
+        {
+          "page": 3,
+          "excerpt": "quality of this study.",
+          "measured": "2.45",
+          "expected": "1.5"
+        },
+        {
+          "page": 3,
+          "excerpt": "harder and complete this study according to the required standards.",
+          "measured": "2.45",
+          "expected": "1.5"
+        },
+        {
+          "page": 4,
+          "excerpt": "producing quality academic work with greater efficiency and confidence.",
+          "measured": "2.46",
+          "expected": "1.5"
+        },
+        {
+          "page": 4,
+          "excerpt": "we faced.",
+          "measured": "2.45",
+          "expected": "1.5"
+        }
+      ]
+    },
+    {
+      "issue_type": "figure_caption_line_structure",
+      "title": "Figure caption line structure differs",
+      "detail": "",
+      "location_count": 29,
+      "locations": [
+        {
+          "page": 17,
+          "excerpt": "Figure 1: Flow of the Study Flow of the Study",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        },
+        {
+          "page": 33,
+          "excerpt": "Figure 2: Agile Methodology Agile Methodology",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        },
+        {
+          "page": 47,
+          "excerpt": "Figure 3: Program Workflow (Researcher) Program Workflow (Researcher)",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        },
+        {
+          "page": 48,
+          "excerpt": "Figure 3.1: Program Workflow (Researcher) Program Workflow (Researcher)",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        },
+        {
+          "page": 50,
+          "excerpt": "Figure 3.2: Program Workflow (Researcher) Program Workflow (Researcher)",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        },
+        {
+          "page": 51,
+          "excerpt": "Figure 3.3: Program Workflow (Researcher) CONT\u2019D Program Workflow (Researcher) CONT\u2019D",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        },
+        {
+          "page": 57,
+          "excerpt": "Figure 4:Functional Decomposition Diagram Functional Decomposition Diagram",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        },
+        {
+          "page": 59,
+          "excerpt": "Figure 5: Use Case Diagram Use Case Diagram",
+          "measured": "label+number and title on one line",
+          "expected": "label+number on line 1, title on line 2"
+        }
+      ]
+    },
+    {
+      "issue_type": "figure_caption_missing",
+      "title": "Figure is missing its caption",
+      "detail": "",
+      "location_count": 28,
+      "locations": [
+        {
+          "page": 28,
+          "excerpt": "COMPARATIVE MATRIX CONT\u2019D",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 55,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 56,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 97,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 98,
+          "excerpt": "SOFTWARE SPECIFICATION CONT\u2019D",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 106,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 107,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 108,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "table_caption_missing",
+      "title": "Table is missing its caption",
+      "detail": "",
+      "location_count": 28,
+      "locations": [
+        {
+          "page": 5,
+          "excerpt": "ACKNOWLEDGEMENT \u2171",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 8,
+          "excerpt": "Table No. Table Name Page No.",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 10,
+          "excerpt": "Figure No. Figure Name Page No.",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 16,
+          "excerpt": "INPUT PROCESS OUTPUT",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 27,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 28,
+          "excerpt": "Related Studies Features Limita Platform Support Monetiza",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 40,
+          "excerpt": "implementation.",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 44,
+          "excerpt": "Key Partners Key Activities Value Customer Customer",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "table_caption_placement",
+      "title": "Table caption is on the wrong side",
+      "detail": "",
+      "location_count": 2,
+      "locations": [
+        {
+          "page": 38,
+          "excerpt": "Table 2.2",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 102,
+          "excerpt": "Table 22.1",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    }
+  ]
+}

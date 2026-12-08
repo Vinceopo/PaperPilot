@@ -10,11 +10,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=str(_ENV_FILE), env_file_encoding="utf-8", extra="ignore")
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     cors_origins: str = (
         "http://localhost:5173,http://127.0.0.1:5173,"
         "http://localhost:5174,http://127.0.0.1:5174,"
-        "https://paperpilotph.vercel.app"
+        "https://paperpilotphh.vercel.app"
     )
 
     smtp_host: str = ""
@@ -24,9 +24,14 @@ class Settings(BaseSettings):
     smtp_from: str = ""
     smtp_starttls: bool = True
 
-    # Prefer Resend when set (dev: onboarding@resend.dev). SMTP remains a fallback.
+    # Mailjet Send API (works on Vercel). FROM must be a verified Mailjet sender.
+    mailjet_api_key: str = ""
+    mailjet_secret_key: str = ""
+    mailjet_from: str = ""
+
+    # Prefer Resend when set with a verified custom-domain FROM. SMTP remains a fallback.
     resend_api_key: str = ""
-    resend_from: str = "onboarding@resend.dev"
+    resend_from: str = "PaperPilot <paperpilot.25@gmail.com>"
 
     # When false, register / reset skip email codes (local/dev). Never disable in production.
     otp_enabled: bool = True
@@ -67,11 +72,15 @@ class Settings(BaseSettings):
     paymongo_webhook_secret: str = ""
     paymongo_payment_methods: str = "card,gcash,paymaya,grab_pay,qrph"
     # Public web app URL used for Checkout success/cancel redirects.
-    app_public_url: str = "https://paperpilotph.vercel.app"
+    app_public_url: str = "https://paperpilotphh.vercel.app"
 
     # Render ML analyze service (gateway-only; never expose key to clients).
     ml_service_url: str = ""
     ml_service_key: str = ""
+
+    # Geometry hardening for Indentation / Alignment (center-title skip, label-block
+    # majority gate, alignment vote confidence). Set PAPERPILOT_GEOMETRY_HARDENING=0 to disable.
+    paperpilot_geometry_hardening: bool = True
 
 
 settings = Settings()

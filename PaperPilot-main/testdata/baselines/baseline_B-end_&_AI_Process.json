@@ -1,0 +1,239 @@
+{
+  "tag": "baseline",
+  "pdf": "C:\\Users\\vince\\Downloads\\B-end & AI Process.pdf",
+  "page_count": 4,
+  "overall": 59.0296165538884,
+  "units": {
+    "checked": 986,
+    "passed": 409,
+    "failed": 577,
+    "undetermined": 12
+  },
+  "breakdown": {
+    "Fonts": {
+      "checked": 927,
+      "passed": 391,
+      "failed": 536,
+      "undetermined": 0,
+      "percent": 42.17907227615965,
+      "status": "fail"
+    },
+    "Margins": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    },
+    "Indentation": {
+      "checked": 3,
+      "passed": 2,
+      "failed": 1,
+      "undetermined": 0,
+      "percent": 66.66666666666667,
+      "status": "fail"
+    },
+    "Spacing": {
+      "checked": 55,
+      "passed": 15,
+      "failed": 40,
+      "undetermined": 0,
+      "percent": 27.272727272727273,
+      "status": "fail"
+    },
+    "Alignment": {
+      "checked": 1,
+      "passed": 1,
+      "failed": 0,
+      "undetermined": 12,
+      "percent": 100.0,
+      "status": "pass"
+    },
+    "Pagination": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    },
+    "Captions": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_evaluated"
+    },
+    "Citations": {
+      "checked": 0,
+      "passed": 0,
+      "failed": 0,
+      "undetermined": 0,
+      "percent": null,
+      "status": "not_applicable"
+    }
+  },
+  "issue_type_count": 4,
+  "issue_location_counts": {
+    "font_size": 536,
+    "line_spacing": 40,
+    "first_line_indent": 1,
+    "table_caption_missing": 2
+  },
+  "issues_by_type": {
+    "font_size": 1,
+    "line_spacing": 1,
+    "first_line_indent": 1,
+    "table_caption_missing": 1
+  },
+  "issues": [
+    {
+      "issue_type": "font_size",
+      "title": "body text font size differs",
+      "detail": "",
+      "location_count": 536,
+      "locations": [
+        {
+          "page": 1,
+          "excerpt": "How",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "PaperPilot",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "turns",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "a",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "manuscript",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "into",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "Scan",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 1,
+          "excerpt": "Results",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "line_spacing",
+      "title": "Line spacing differs",
+      "detail": "",
+      "location_count": 40,
+      "locations": [
+        {
+          "page": 1,
+          "excerpt": "3. Queue or run in-process",
+          "measured": "1.18",
+          "expected": "1.5"
+        },
+        {
+          "page": 1,
+          "excerpt": "If the ML service is configured, a pending scan is created and the job runs in a background thread. ",
+          "measured": "1.13",
+          "expected": "1.5"
+        },
+        {
+          "page": 1,
+          "excerpt": "down or returns a server error, the API runs the same compliance checklist in-process so analysis st",
+          "measured": "1.13",
+          "expected": "1.5"
+        },
+        {
+          "page": 1,
+          "excerpt": "completes.",
+          "measured": "1.91",
+          "expected": "1.5"
+        },
+        {
+          "page": 1,
+          "excerpt": "4. Parse the document",
+          "measured": "1.18",
+          "expected": "1.5"
+        },
+        {
+          "page": 2,
+          "excerpt": "PaperPilot | B-end & AI Process",
+          "measured": "2.43",
+          "expected": "1.5"
+        },
+        {
+          "page": 2,
+          "excerpt": "parse_document turns PDF/DOCX into structured pages, lines, paragraphs, fonts, margins, and other",
+          "measured": "1.14",
+          "expected": "1.5"
+        },
+        {
+          "page": 2,
+          "excerpt": "measurements - often in page chunks for large files.",
+          "measured": "1.91",
+          "expected": "1.5"
+        }
+      ]
+    },
+    {
+      "issue_type": "first_line_indent",
+      "title": "First-line indentation differs",
+      "detail": "",
+      "location_count": 1,
+      "locations": [
+        {
+          "page": 3,
+          "excerpt": "Severity counts (Errors / Warnings / Checks) are",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    },
+    {
+      "issue_type": "table_caption_missing",
+      "title": "Table is missing its caption",
+      "detail": "",
+      "location_count": 2,
+      "locations": [
+        {
+          "page": 1,
+          "excerpt": "",
+          "measured": null,
+          "expected": null
+        },
+        {
+          "page": 4,
+          "excerpt": "PaperPilot | B-end & AI Process",
+          "measured": null,
+          "expected": null
+        }
+      ]
+    }
+  ]
+}

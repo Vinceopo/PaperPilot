@@ -20,6 +20,7 @@ import {
   planName,
   planPrice,
   resetWindow,
+  scanAllowance,
 } from "../lib/plans";
 
 WebBrowser.maybeCompleteAuthSession();
@@ -344,8 +345,10 @@ export default function SubscriptionScreen({ navigation }) {
     }
   }
 
-  const planScanLimit = Number(subscription?.limit) || planLimit(tier);
-  const scansRemaining = Math.max(planScanLimit - Number(subscription?.used || 0), 0);
+  const {
+    limit: planScanLimit,
+    remaining: scansRemaining,
+  } = scanAllowance(subscription, tier);
 
   return (
     <AppShell
@@ -386,6 +389,18 @@ export default function SubscriptionScreen({ navigation }) {
           onConfirm={() => setError("")}
           onCancel={() => setError("")}
         />
+        {!isPremium && String(subscription?.status || "").toLowerCase() === "expired" ? (
+          <View style={styles.warnBox}>
+            <Text style={styles.warnText}>
+              Your plan has expired. Please upgrade again. Free scans unlock after your Free monthly cycle
+              resets
+              {subscription?.reset_at || subscription?.period_end
+                ? ` (on ${formatDate(subscription.reset_at || subscription.period_end)})`
+                : ""}
+              .
+            </Text>
+          </View>
+        ) : null}
         {subscription?.payment_issue ? (
           <View style={styles.warnBox}>
             <Text style={styles.warnText}>

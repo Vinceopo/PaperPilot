@@ -26,7 +26,7 @@ def health() -> dict:
         "service": "paperpilot-machinelearning",
         # Bumped when pagination policy changes so deploys are easy to verify.
         "pagination_policy": "mechanics_fields",
-        "build": "2026-11-20-v5-schema-fill-conflicts",
+        "build": "2026-12-08-align-dual-edge-disambiguation-v2",
     }
 
 

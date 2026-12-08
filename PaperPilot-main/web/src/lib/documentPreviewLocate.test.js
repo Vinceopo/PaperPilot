@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   excerptNeedles,
+  findPdfWordItem,
   isApproximateTracing,
   isIndentationIssue,
   pageAlign,
@@ -10,7 +11,11 @@ import {
   resolveDocxPageIndex,
   resolvePdfMarkY,
   shouldUsePaginationEdge,
+  slicePdfItemBox,
   visualLineTarget,
+  resolveIssuePaintPlan,
+  wantsWordHighlight,
+  wordMatchIndexes,
 } from "./documentPreviewLocate.js";
 
 describe("visualLineTarget", () => {
@@ -65,6 +70,12 @@ describe("excerptNeedles", () => {
     expect(normal).toContain(tail);
     expect(startOnly).not.toContain(tail);
     expect(startOnly[0]).toBe(text);
+  });
+
+  it("keeps exact-only needles for word pins", () => {
+    expect(excerptNeedles("their registered email", { exactOnly: true })).toEqual([
+      "their registered email",
+    ]);
   });
 });
 
@@ -176,6 +187,16 @@ describe("resolveDocxPageIndex", () => {
   it("does not invent a page via proportional remap when nothing matches", () => {
     expect(resolveDocxPageIndex(sections, { page: 9, excerpt: "" }, 9)).toBeNull();
   });
+
+  it("rematches by excerpt when the reported page drifted on a large DOCX", () => {
+    expect(
+      resolveDocxPageIndex(sections, {
+        page: 1,
+        excerpt: "CHAPTER I INTRODUCTION",
+        highlight_from: "word_excerpt",
+      })
+    ).toEqual({ index: 1, pageNumber: 2, approximate: true });
+  });
 });
 
 describe("isApproximateTracing", () => {
@@ -201,5 +222,131 @@ describe("pagination edge highlight", () => {
   it("reads top-right placement from recommendation wording", () => {
     expect(pageRegion({ recommendation: "Add a page number at the top right of the page." })).toBe("top");
     expect(pageAlign({ recommendation: "Add a page number at the top right of the page." })).toBe("right");
+  });
+});
+
+describe("findPdfWordItem", () => {
+  const lineA = {
+    str: "Research papers and thesis manuscripts are fundamental tools",
+    left: 72,
+    top: 120,
+    width: 420,
+    height: 14,
+  };
+  const lineB = {
+    str: "students' knowledge, critical thinking, and research com",
+    left: 72,
+    top: 138,
+    width: 400,
+    height: 14,
+  };
+
+  it("slices the exact word instead of painting a longer run that contains it", () => {
+    const hit = findPdfWordItem([lineA, lineB], "Research", 120);
+    expect(hit).toBeTruthy();
+    expect(hit.top).toBe(120);
+    // "Research" is the first 8 chars of the 61-char run.
+    expect(hit.left).toBeCloseTo(72, 1);
+    expect(hit.width).toBeLessThan(90);
+    expect(hit.width).toBeGreaterThan(40);
+  });
+
+  it("does not jump to a later soft-wrapped line that also contains the word", () => {
+    const hit = findPdfWordItem([lineA, lineB], "Research", 120);
+    expect(hit.top).toBe(120);
+    expect(String(hit.str || "").toLowerCase()).toContain("research");
+    expect(hit.width).toBeLessThan(lineB.width);
+  });
+
+  it("uses word boundaries so partial letters inside another word do not match", () => {
+    expect(wordMatchIndexes("researching methods", "research")).toEqual([]);
+    expect(wordMatchIndexes("research papers", "research")).toEqual([0]);
+  });
+
+  it("joins adjacent split glyph items into one word box", () => {
+    const hit = findPdfWordItem(
+      [
+        { str: "Res", left: 72, top: 200, width: 24, height: 14 },
+        { str: "earch", left: 96, top: 200, width: 40, height: 14 },
+      ],
+      "Research",
+      200
+    );
+    expect(hit).toBeTruthy();
+    expect(hit.left).toBe(72);
+    expect(hit.width).toBeCloseTo(64, 0);
+  });
+
+  it("picks the occurrence nearest the scanner Y when the word repeats", () => {
+    const hit = findPdfWordItem([lineA, lineB], "research", 138);
+    expect(hit.top).toBe(138);
+    expect(hit.left).toBeGreaterThan(200);
+  });
+
+  it("flags single-word font excerpts for word highlighting", () => {
+    expect(
+      wantsWordHighlight({
+        section: "Fonts",
+        excerpt: "Research",
+        highlight_from: "word_excerpt",
+      })
+    ).toBe(true);
+    expect(
+      wantsWordHighlight({
+        section: "Fonts",
+        excerpt: "their",
+        highlight_from: "stored_bbox",
+      })
+    ).toBe(true);
+    expect(wantsWordHighlight({ section: "Fonts", excerpt: "a whole line of text here" })).toBe(false);
+    expect(
+      wantsWordHighlight({
+        section: "Fonts",
+        excerpt: "a whole line of text here",
+        highlight_from: "line",
+      })
+    ).toBe(false);
+  });
+
+  it("does not word-rematch indentation stored_bbox anchors", () => {
+    // Regression: stored_bbox + short excerpt used to force word rematch and paint
+    // the opening phrase on a continuation line instead of the first-line indent.
+    expect(
+      wantsWordHighlight({
+        issue_type: "first_line_indent",
+        section: "Indentation",
+        highlight_from: "stored_bbox",
+        excerpt: "This opening sentence",
+      })
+    ).toBe(false);
+    const plan = resolveIssuePaintPlan({
+      issue_type: "first_line_indent",
+      section: "Indentation",
+      highlight_from: "stored_bbox",
+      excerpt: "This opening sentence",
+      bbox: { x: 0.15, y: 0.22, w: 0.4, h: 0.02 },
+    });
+    expect(plan.indent).toBe(true);
+    expect(plan.wordHighlight).toBe(false);
+    expect(plan.preferBbox).toBe(true);
+    expect(plan.paragraphStart).toBe(true);
+  });
+
+  it("proportionally slices pdf item boxes", () => {
+    const slice = slicePdfItemBox({ text: "abcd", left: 100, top: 10, width: 40, height: 12 }, 1, 2);
+    expect(slice.left).toBe(110);
+    expect(slice.width).toBe(20);
+  });
+
+  it("keeps the full ink box when the slice is the whole token", () => {
+    // Regression: proportional fraction of "  Research  " under-covered the word.
+    const full = slicePdfItemBox(
+      { text: "  Research  ", left: 50, top: 10, width: 130, height: 14 },
+      2,
+      8
+    );
+    expect(full.left).toBe(50);
+    expect(full.width).toBe(130);
+    expect(full.str).toBe("Research");
   });
 });

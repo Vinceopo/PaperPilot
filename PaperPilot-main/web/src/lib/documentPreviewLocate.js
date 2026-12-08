@@ -175,10 +175,15 @@ export function isIndentationIssue(target = {}) {
   return type === "first_line_indent" || section === "indentation";
 }
 
-/** Search strings to try, longest first. Short titles (e.g. "By:") still locate. */
-export function excerptNeedles(excerpt, { paragraphStart = false } = {}) {
+/** Search strings to try, longest first. Short titles (e.g. "By:") and single letters still locate. */
+export function excerptNeedles(excerpt, { paragraphStart = false, exactOnly = false } = {}) {
   const full = normalizeNeedle(excerpt);
-  if (full.length < 2) return [];
+  if (!full.length) return [];
+  // Word-level pins must not broaden into first-3-words / head-tail slices —
+  // those rematches land on the wrong token in large, repeated-prose files.
+  if (exactOnly) return [full];
+  // Single-character pins stay exact — broadening would paint the wrong token.
+  if (full.length === 1) return [full];
   const needles = [full];
   if (full.length > 48) {
     needles.push(full.slice(0, 40).trim());
@@ -189,7 +194,7 @@ export function excerptNeedles(excerpt, { paragraphStart = false } = {}) {
     const words = full.split(" ").filter(Boolean);
     if (words.length >= 3) needles.push(words.slice(0, 3).join(" "));
   }
-  return needles.filter((value, index, list) => value.length >= 2 && list.indexOf(value) === index);
+  return needles.filter((value, index, list) => value.length >= 1 && list.indexOf(value) === index);
 }
 
 /**
@@ -287,34 +292,56 @@ export function isApproximateTracing(pagination) {
  * Prefer exact index, then excerpt search. Never invent a sheet via proportional
  * remap when counts disagree - that painted wrong-page highlights.
  */
+function sectionPlainText(section) {
+  if (!section) return "";
+  if (typeof section.innerText === "string") return section.innerText;
+  if (typeof section.text === "string") return section.text;
+  return String(section || "");
+}
+
+function findDocxPageByExcerpt(list, needles) {
+  if (!needles?.length || !list?.length) return null;
+  let best = null;
+  for (let i = 0; i < list.length; i += 1) {
+    const text = normalizeNeedle(sectionPlainText(list[i]));
+    for (const needle of needles) {
+      if (!text.includes(needle)) continue;
+      const score = needle.length;
+      if (!best || score > best.score) best = { index: i, pageNumber: i + 1, score };
+    }
+  }
+  return best;
+}
+
 export function resolveDocxPageIndex(sections, target = {}, pageCountHint = 0) {
   const list = Array.isArray(sections) ? sections : [];
   const wanted = Math.round(Number(target.page));
   if (!Number.isFinite(wanted) || wanted < 1 || !list.length) return null;
+
+  const exactOnly = wantsWordHighlight(target);
+  const needles = excerptNeedles(target.excerpt || target.finding || "", { exactOnly });
+
   if (wanted <= list.length) {
+    // Trust the scanner page only when the excerpt is actually on that sheet.
+    // Large DOCX files with estimated pagination often drift by many pages.
+    if (needles.length) {
+      const onReported = needles.some((needle) =>
+        normalizeNeedle(sectionPlainText(list[wanted - 1])).includes(needle)
+      );
+      if (onReported) {
+        return { index: wanted - 1, pageNumber: wanted, approximate: false };
+      }
+      const rematch = findDocxPageByExcerpt(list, needles);
+      if (rematch) {
+        return { index: rematch.index, pageNumber: rematch.pageNumber, approximate: true };
+      }
+    }
     return { index: wanted - 1, pageNumber: wanted, approximate: false };
   }
 
-  const needles = excerptNeedles(target.excerpt || target.finding || "");
-  if (needles.length) {
-    let best = null;
-    for (let i = 0; i < list.length; i += 1) {
-      const text = normalizeNeedle(
-        typeof list[i]?.innerText === "string"
-          ? list[i].innerText
-          : typeof list[i]?.text === "string"
-            ? list[i].text
-            : String(list[i] || "")
-      );
-      for (const needle of needles) {
-        if (!text.includes(needle)) continue;
-        const score = needle.length;
-        if (!best || score > best.score) best = { index: i, pageNumber: i + 1, score };
-      }
-    }
-    if (best) {
-      return { index: best.index, pageNumber: best.pageNumber, approximate: true };
-    }
+  const rematch = findDocxPageByExcerpt(list, needles);
+  if (rematch) {
+    return { index: rematch.index, pageNumber: rematch.pageNumber, approximate: true };
   }
 
   // No safe mapping - caller should leave the preview unmoved rather than jump wrongly.
@@ -371,4 +398,206 @@ export function clusterLineYs(ys, tolerance = 4) {
     lines.push(y);
   });
   return lines;
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Start indexes of whole-word `needle` hits inside normalized haystack text. */
+export function wordMatchIndexes(haystack, needle) {
+  const text = String(haystack || "");
+  const token = String(needle || "");
+  if (!text || !token) return [];
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(token)}(?![\\p{L}\\p{N}])`, "giu");
+  const indexes = [];
+  let match = re.exec(text);
+  while (match) {
+    indexes.push(match.index);
+    if (match.index === re.lastIndex) re.lastIndex += 1;
+    match = re.exec(text);
+  }
+  return indexes;
+}
+
+/**
+ * Slice a pdf.js text-item box down to the characters [start, start+length).
+ * Prefer the full item box when the slice is (essentially) the whole token —
+ * proportional slices under-cover variable-width glyphs.
+ */
+export function slicePdfItemBox(item, start, length) {
+  const text = String(item?.text ?? item?.str ?? "");
+  const n = Math.max(1, text.length);
+  const from = Math.max(0, Math.min(n, Number(start) || 0));
+  const to = Math.max(from + 1, Math.min(n, from + Math.max(1, Number(length) || 1)));
+  const left = Number(item?.left) || 0;
+  const width = Number(item?.width) || 0;
+  const top = Number(item?.top) || 0;
+  const height = Number(item?.height) || 16;
+  const sliced = text.slice(from, to);
+  const core = (value) =>
+    String(value || "")
+      .trim()
+      .replace(/^[\s.,;:!?\"'()[\]]+|[\s.,;:!?\"'()[\]]+$/g, "");
+  // WHY: full-token items must keep their real ink width (not a char-fraction slice).
+  if (core(sliced) && core(sliced) === core(text)) {
+    return {
+      str: sliced,
+      left,
+      top,
+      width: Math.max(6, width),
+      height: Math.max(8, height),
+    };
+  }
+  return {
+    str: sliced,
+    left: left + (width * from) / n,
+    top,
+    width: Math.max(6, (width * (to - from)) / n),
+    height: Math.max(8, height),
+  };
+}
+
+/**
+ * Match a whole-word excerpt to a tight pdf.js box near the scanner Y.
+ * Never paint a longer soft-wrapped run just because it contains the word
+ * (e.g. "Research" must not become "students' … and research com").
+ */
+export function findPdfWordItem(items, excerpt, estimateY = null, wordIndex = null) {
+  const needle = String(excerpt || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!needle || !Array.isArray(items) || !items.length) return null;
+
+  const normalized = (items || [])
+    .map((item) => ({
+      ...item,
+      text: String(item?.str || "").replace(/\s+/g, " ").trim().toLowerCase(),
+    }))
+    .filter((item) => item.text);
+
+  const hits = [];
+
+  // 1) Exact whole-item token ("Research" === "Research").
+  normalized.forEach((item) => {
+    if (item.text === needle) {
+      hits.push({
+        ...item,
+        left: Number(item.left) || 0,
+        top: Number(item.top) || 0,
+        width: Math.max(6, Number(item.width) || 8),
+        height: Math.max(8, Number(item.height) || 16),
+      });
+    }
+  });
+
+  // 2) Word inside a longer pdf.js run — slice only that token's ink.
+  if (!hits.length) {
+    normalized.forEach((item) => {
+      wordMatchIndexes(item.text, needle).forEach((index) => {
+        hits.push(slicePdfItemBox(item, index, needle.length));
+      });
+    });
+  }
+
+  // 3) Adjacent same-row items that together equal the word (pdf.js may split tokens).
+  if (!hits.length) {
+    for (let i = 0; i < normalized.length; i += 1) {
+      let joined = "";
+      let left = Number(normalized[i].left) || 0;
+      let top = Number(normalized[i].top) || 0;
+      let right = left + (Number(normalized[i].width) || 0);
+      let bottom = top + (Number(normalized[i].height) || 0);
+      for (let j = i; j < Math.min(normalized.length, i + 8); j += 1) {
+        const part = normalized[j];
+        if (j > i && Math.abs((Number(part.top) || 0) - top) > Math.max(4, Number(normalized[i].height) || 12)) {
+          break;
+        }
+        joined += part.text;
+        right = Math.max(right, (Number(part.left) || 0) + (Number(part.width) || 0));
+        top = Math.min(top, Number(part.top) || 0);
+        bottom = Math.max(bottom, (Number(part.top) || 0) + (Number(part.height) || 0));
+        if (joined === needle) {
+          hits.push({
+            str: needle,
+            left,
+            top,
+            width: Math.max(6, right - left),
+            height: Math.max(8, bottom - top),
+          });
+          break;
+        }
+        if (!needle.startsWith(joined) || joined.length >= needle.length) break;
+      }
+    }
+  }
+
+  if (!hits.length) return null;
+
+  const ranked = [...hits].sort((a, b) => {
+    const topA = Number(a.top) || 0;
+    const topB = Number(b.top) || 0;
+    if (Math.abs(topA - topB) > 2) return topA - topB;
+    return (Number(a.left) || 0) - (Number(b.left) || 0);
+  });
+
+  const wantedIndex =
+    wordIndex != null && wordIndex !== "" && Number.isFinite(Number(wordIndex))
+      ? Math.max(0, Math.round(Number(wordIndex)))
+      : null;
+
+  if (Number.isFinite(Number(estimateY))) {
+    const target = Number(estimateY);
+    const rowSlack = Math.max(14, Math.max(...ranked.map((item) => Number(item.height) || 16)) * 1.5);
+    const near = ranked.filter((item) => Math.abs((Number(item.top) || 0) - target) <= rowSlack);
+    const pool = near.length ? near : ranked;
+    if (wantedIndex != null && wantedIndex < pool.length) return pool[wantedIndex];
+    return pool.reduce((best, item) => {
+      const dBest = Math.abs((Number(best.top) || 0) - target);
+      const dItem = Math.abs((Number(item.top) || 0) - target);
+      if (dItem < dBest) return item;
+      if (dItem > dBest) return best;
+      return (Number(item.left) || 0) < (Number(best.left) || 0) ? item : best;
+    });
+  }
+
+  if (wantedIndex != null && wantedIndex < ranked.length) return ranked[wantedIndex];
+  return ranked[0];
+}
+
+/** True when the scanner / XAI payload points at a single word rather than a line band. */
+export function wantsWordHighlight(target = {}) {
+  // WHY: indent anchors are first-line stored_bbox (or first-word). Treating them as
+  // word_excerpt rematches the opening phrase mid-paragraph and paints the wrong place.
+  if (isIndentationIssue(target)) return false;
+  const from = String(target.highlight_from || target.highlightFrom || "").toLowerCase();
+  if (from === "word_excerpt" || from === "excerpt") return true;
+  // stored_bbox with a short token still wants a tight mark when rematch is needed.
+  if (from === "stored_bbox") {
+    const excerpt = String(target.excerpt || "").trim();
+    if (excerpt && excerpt.length <= 48) return true;
+  }
+  if (from === "line") return false;
+  const section = String(target.section || "").toLowerCase();
+  const excerpt = String(target.excerpt || "").trim();
+  const issueType = String(target.issue_type || target.issueType || "").toLowerCase();
+  if (section === "fonts" && excerpt && excerpt.length <= 48 && !/\s/.test(excerpt)) return true;
+  if (issueType.startsWith("font_") && excerpt && excerpt.length <= 48 && !/\s/.test(excerpt)) return true;
+  return target.word_index != null || target.wordIndex != null;
+}
+
+/**
+ * Single paint plan for Issue Tracing (web + mobile). Prefer scanner bbox for indent;
+ * word rematch only for true word-level findings.
+ */
+export function resolveIssuePaintPlan(target = {}) {
+  const indent = isIndentationIssue(target);
+  const from = String(target.highlight_from || target.highlightFrom || "").toLowerCase();
+  const wordHighlight = wantsWordHighlight(target);
+  return {
+    indent,
+    wordHighlight,
+    // Indent always sticks to the scanner first-line / first-word box.
+    preferBbox: indent || from === "stored_bbox" || (Boolean(target.bbox) && !wordHighlight),
+    paragraphStart: indent,
+    exactOnly: wordHighlight,
+  };
 }

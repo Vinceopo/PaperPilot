@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import FormatMechanicsFields from "./FormatMechanicsFields.jsx";
 import DocumentPagePreview from "./DocumentPagePreview.jsx";
 import ConfirmDialog from "../ConfirmDialog.jsx";
 import Spinner from "../Spinner.jsx";
 import DocumentLoader from "../DocumentLoader.jsx";
 import {
+  FORMAT_TITLE_MAX_LENGTH,
   emptyMechanicsForm,
   formHasAnyRule,
   formToRulesForPlan,
@@ -12,7 +13,6 @@ import {
   sampleMechanicsForm,
 } from "../../lib/formatMechanicsForm.js";
 import {
-  applyIgnoredFieldsToForm,
   fillEmptyFieldsWithIgnore,
   ignoredFieldsFromForm,
 } from "../../lib/mechanicsValidation.js";
@@ -23,11 +23,9 @@ import {
   mechanicsPickerLimitHint,
   oversizeFileMessage,
 } from "../../lib/formatFileSize.js";
-import { ShowStepsRow } from "./UploadJourneyModal.jsx";
 
 const ACCEPTED = [".pdf", ".docx"];
 const MODES = [
-  { id: "saved", label: "Use a Saved Format" },
   { id: "upload", label: "Upload a New Format" },
   { id: "customize", label: "Customize a New Format" },
 ];
@@ -38,22 +36,6 @@ function validateFile(file, maxBytes) {
   if (!ACCEPTED.includes(ext)) return "Mechanics must be a PDF or DOCX file.";
   if (file.size > maxBytes) return "oversize";
   return "";
-}
-
-function formFromSaved(item) {
-  if (!item) return emptyMechanicsForm();
-  const ignored = Array.isArray(item.ignored_fields) ? item.ignored_fields : [];
-  const mapped = applyIgnoredFieldsToForm(
-    rulesToForm(item.rules || {}, item.name || item.source_filename || ""),
-    ignored
-  );
-  // If the profile has almost no stored rules, seed editable sample values
-  // so the side panel is never a blank placeholder wall - but never overwrite
-  // intentional IGNORE choices from ignored_fields.
-  if (!formHasAnyRule(mapped) && !ignored.length) {
-    return sampleMechanicsForm(item.name || "Saved Format");
-  }
-  return mapped;
 }
 
 /** Friendly notice when the guide said two different things for the same field. */
@@ -74,15 +56,8 @@ function conflictNoticeFromExtract(conflicts) {
 
 export default function MechanicsPanel({
   items,
-  selectedId,
-  onSelect,
   onExtract,
   onSaveProfile,
-  onUpdateProfile,
-  onRename,
-  onDelete,
-  onContinue,
-  onShowSteps,
   busy,
   tier = "free",
 }) {
@@ -90,19 +65,14 @@ export default function MechanicsPanel({
   const inputRef = useRef(null);
   const dropRef = useRef(null);
   const pulseTimer = useRef(0);
-  const [mode, setMode] = useState(items.length ? "saved" : "upload");
+  const [mode, setMode] = useState("upload");
   const [file, setFile] = useState(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [editing, setEditing] = useState(false);
-  const [editName, setEditName] = useState("");
+  /** Persistent note under the Browse filename (survives dismissing the error dialog). */
+  const [fileStatus, setFileStatus] = useState("");
   const [uploadForm, setUploadForm] = useState(() => emptyMechanicsForm());
   const [customizeForm, setCustomizeForm] = useState(() => sampleMechanicsForm("My Custom Format"));
-  const [savedForm, setSavedForm] = useState(() =>
-    items.length
-      ? formFromSaved(items.find((item) => item.id === selectedId) || items[0])
-      : emptyMechanicsForm()
-  );
   const [extractMeta, setExtractMeta] = useState(null);
   const [extracting, setExtracting] = useState(false);
   const [conflictNotice, setConflictNotice] = useState(null);
@@ -112,31 +82,13 @@ export default function MechanicsPanel({
   const [dragOver, setDragOver] = useState(false);
   const [oversizeBytes, setOversizeBytes] = useState(null);
   const [dropPulse, setDropPulse] = useState(false);
-  const selected = items.find((item) => item.id === selectedId);
 
-  const form =
-    mode === "upload" ? uploadForm : mode === "customize" ? customizeForm : savedForm;
-  const setForm =
-    mode === "upload" ? setUploadForm : mode === "customize" ? setCustomizeForm : setSavedForm;
-
-  const selectedRulesKey = JSON.stringify({
-    rules: selected?.rules || {},
-    ignored_fields: selected?.ignored_fields || [],
-  });
-
-  // Keep Format Fields in sync with the selected saved mechanics.
-  useEffect(() => {
-    if (mode !== "saved") return;
-    if (!selected) {
-      setSavedForm(emptyMechanicsForm());
-      return;
-    }
-    setSavedForm(formFromSaved(selected));
-    setEditing(false);
-  }, [mode, selectedId, selectedRulesKey]);
+  const form = mode === "upload" ? uploadForm : customizeForm;
+  const setForm = mode === "upload" ? setUploadForm : setCustomizeForm;
 
   function clearUploadDraft() {
     setFile(null);
+    setFileStatus("");
     setExtractMeta(null);
     setConflictNotice(null);
     setUploadForm(emptyMechanicsForm());
@@ -149,8 +101,8 @@ export default function MechanicsPanel({
     setError("");
     setSuccess("");
     setConflictNotice(null);
-    setEditing(false);
-    // Keep upload/customize drafts when switching tabs - only clear on save or refresh.
+    // Keep upload/customize drafts when switching tabs or leaving the page —
+    // only Cancel (or a successful Save) clears them.
   }
 
   async function onDownloadSample() {
@@ -168,6 +120,7 @@ export default function MechanicsPanel({
 
   function rejectOversize(nextFile) {
     setFile(null);
+    setFileStatus("");
     setExtractMeta(null);
     setConflictNotice(null);
     setError("");
@@ -192,6 +145,7 @@ export default function MechanicsPanel({
     setConflictNotice(null);
     const fileChanged = file !== nextFile;
     setFile(nextFile);
+    setFileStatus(issue && issue !== "oversize" ? issue : "");
     // Keep the previous preview mounted while a new extract runs so the PDF/DOCX
     // does not unmount and reload from scratch. Clear meta only when switching files.
     if (fileChanged) {
@@ -202,7 +156,11 @@ export default function MechanicsPanel({
     try {
       const data = await onExtract(nextFile);
       if (!data) {
-        setError("Could not extract format mechanics from this file.");
+        const message = "Could not extract format mechanics from this file.";
+        setFile(nextFile);
+        setExtractMeta(null);
+        setFileStatus(message);
+        setError(message);
         return;
       }
       setExtractMeta({
@@ -216,7 +174,9 @@ export default function MechanicsPanel({
         gemini_available: data.gemini_available !== false,
         gemini_used: Boolean(data.gemini_used),
       });
-      // Fill found rules; any field the guide omits becomes IGNORE (auto-pass).
+      setFileStatus("");
+      // Fill found rules; any field the guide omits becomes IGNORE (excluded from
+      // checking, scoring, and Score Breakdown categories — not a pass).
       // Chosen conflict values are already in data.rules, so they stay filled (not ignored).
       setUploadForm(
         fillEmptyFieldsWithIgnore(
@@ -224,11 +184,17 @@ export default function MechanicsPanel({
         )
       );
       setSuccess(
-        "Format fields filled from your guide. Editing is optional — save to keep this format, then upload another or continue from Saved."
+        "Format fields filled from your guide. Editing is optional — save to keep this format in List of Uploaded Formats."
       );
       setConflictNotice(conflictNoticeFromExtract(data.conflicts));
     } catch (err) {
-      setError(err.message || "Extraction failed.");
+      // Keep `file` so Browse / drop zone still shows the filename after rejection
+      // (e.g. multi-column layouts). Clear extract meta so Format Fields stay hidden.
+      const message = err.message || "Extraction failed.";
+      setExtractMeta(null);
+      setFile(nextFile);
+      setFileStatus(message);
+      setError(message);
     } finally {
       setExtracting(false);
     }
@@ -241,11 +207,17 @@ export default function MechanicsPanel({
       rejectOversize(nextFile);
       return;
     }
+    // Show the picked file name on Browse / drop zone immediately (kept even if extract fails).
+    setFile(nextFile);
+    setExtractMeta(null);
+    setSuccess("");
+    setFileStatus("");
     if (issue) {
+      setFileStatus(issue);
       setError(issue);
-      setFile(nextFile);
       return;
     }
+    setError("");
     setConfirmAction({
       id: "extract",
       title: "Extract format fields?",
@@ -259,11 +231,15 @@ export default function MechanicsPanel({
   function buildCreatePayload() {
     const name = String(form.name || "").trim();
     if (!name) {
-      setError("Enter a profile name before saving.");
+      setError("Enter a Format Title before saving.");
+      return null;
+    }
+    if (name.length > FORMAT_TITLE_MAX_LENGTH) {
+      setError(`Format Title must be ${FORMAT_TITLE_MAX_LENGTH} characters or fewer.`);
       return null;
     }
     if (items.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
-      setError("A mechanics document with this name already exists.");
+      setError("A format with this Format Title already exists.");
       return null;
     }
     if (!formHasAnyRule(form)) {
@@ -288,113 +264,19 @@ export default function MechanicsPanel({
     };
   }
 
-  function buildUpdatePayload() {
-    if (!selectedId || !selected) {
-      setError("Select a saved format first.");
-      return null;
-    }
-    const name = String(form.name || "").trim();
-    if (!name) {
-      setError("Enter a profile name before saving.");
-      return null;
-    }
-    if (
-      items.some(
-        (item) => item.id !== selectedId && item.name.toLowerCase() === name.toLowerCase()
-      )
-    ) {
-      setError("A mechanics document with this name already exists.");
-      return null;
-    }
-    if (!formHasAnyRule(form)) {
-      setError("Add at least one format rule before saving.");
-      return null;
-    }
-    return {
-      name,
-      rules: formToRulesForPlan(form, tier),
-      ignored_fields: ignoredFieldsFromForm(form),
-    };
-  }
-
   function requestSaveProfile(e) {
     e?.preventDefault?.();
     setError("");
     setSuccess("");
     const payload = buildCreatePayload();
     if (!payload) return;
-    if (mode === "upload") {
-      setConfirmAction({
-        id: "save-upload-stay",
-        title: "Save this format?",
-        message: `Save “${payload.name}” and keep uploading guides? To analyze a manuscript, choose a saved format and continue from there.`,
-        confirmLabel: "Save & upload another",
-        tone: "primary",
-        payload,
-      });
-      return;
-    }
     setConfirmAction({
-      id: "save-customize-stay",
+      id: mode === "upload" ? "save-upload-stay" : "save-customize-stay",
       title: "Save this format?",
-      message: `Save “${payload.name}”? Choose it under Use a Saved Format when you are ready to continue.`,
-      confirmLabel: "Save format",
+      message: `“${payload.name}” will be saved to List of Uploaded Formats under Choose a Format & Analyze. You can select it there when you are ready to upload a manuscript and run analysis.`,
+      confirmLabel: "Confirm",
       tone: "primary",
       payload,
-    });
-  }
-
-  function requestUpdateSaved(e) {
-    e?.preventDefault?.();
-    setError("");
-    setSuccess("");
-    const payload = buildUpdatePayload();
-    if (!payload) return;
-    setConfirmAction({
-      id: "update-saved",
-      title: "Continue with this format?",
-      message: `Use “${payload.name}” and continue to Upload Manuscript? Any edits to Format Fields will be saved.`,
-      confirmLabel: "Select & Continue to Analyze",
-      tone: "primary",
-      payload,
-    });
-  }
-
-  function requestDelete() {
-    if (!selected) return;
-    setConfirmAction({
-      id: "delete",
-      title: "Delete format mechanics?",
-      message: `“${selected.name}” will be removed permanently. Manuscripts that used it will keep their files, but this format profile will be gone.`,
-      confirmLabel: "Delete",
-      tone: "danger",
-    });
-  }
-
-  function requestRename(e) {
-    e.preventDefault();
-    if (!editName.trim()) {
-      setError("Enter a mechanics name.");
-      return;
-    }
-    if (
-      items.some(
-        (item) =>
-          item.id !== selectedId &&
-          item.name.toLowerCase() === editName.trim().toLowerCase()
-      )
-    ) {
-      setError("A mechanics document with this name already exists.");
-      return;
-    }
-    setError("");
-    setConfirmAction({
-      id: "rename",
-      title: "Rename format mechanics?",
-      message: `Rename “${selected?.name}” to “${editName.trim()}”?`,
-      confirmLabel: "Save name",
-      tone: "primary",
-      name: editName.trim(),
     });
   }
 
@@ -415,62 +297,18 @@ export default function MechanicsPanel({
           await onSaveProfile(confirmAction.payload);
           if (confirmAction.id === "save-upload-stay") {
             clearUploadDraft();
-            setSuccess(
-              "Format mechanics saved. Upload another guide, or open Use a Saved Format and select one to continue."
-            );
           } else {
             setCustomizeForm(sampleMechanicsForm("My Custom Format"));
-            setSuccess(
-              "Format mechanics saved. Open Use a Saved Format, select it, then Select & Continue to Analyze."
-            );
           }
+          setSuccess(
+            "Saved to List of Uploaded Formats. Open Choose a Format & Analyze to select it and continue."
+          );
           setConfirmAction(null);
         } catch (err) {
           setConfirmAction(null);
           setError(err.message || "Could not save format mechanics. Please try again.");
         }
         return;
-      }
-      if (confirmAction.id === "update-saved") {
-        try {
-          if (!onUpdateProfile) {
-            throw new Error("Updating saved mechanics is not available.");
-          }
-          await onUpdateProfile(selectedId, confirmAction.payload);
-          setSuccess("Format mechanics updated.");
-          setConfirmAction(null);
-          onContinue?.();
-        } catch (err) {
-          setConfirmAction(null);
-          setError(err.message || "Could not update format mechanics. Please try again.");
-        }
-        return;
-      }
-      if (confirmAction.id === "delete") {
-        try {
-          const ok = await onDelete(selected.id);
-          if (ok !== false) {
-            setConfirmAction(null);
-            setSuccess("Format mechanics deleted.");
-            setSavedForm(emptyMechanicsForm());
-          } else {
-            setConfirmAction(null);
-            setError("Could not delete this format. It may still be linked to a manuscript - try again.");
-          }
-        } catch (err) {
-          setConfirmAction(null);
-          setError(err.message || "Could not delete format mechanics.");
-        }
-        return;
-      }
-      if (confirmAction.id === "rename") {
-        const ok = await onRename(selectedId, confirmAction.name);
-        if (ok) {
-          setEditing(false);
-          setSavedForm((current) => ({ ...current, name: confirmAction.name }));
-          setSuccess("Mechanics renamed.");
-          setConfirmAction(null);
-        }
       }
     } catch (err) {
       setError(err.message || "Action failed.");
@@ -480,7 +318,6 @@ export default function MechanicsPanel({
   }
 
   const showUploadEditor = mode === "upload" && Boolean(extractMeta);
-  const showSavedEditor = mode === "saved" && Boolean(selected);
   const showCustomizeEditor = mode === "customize";
   const panelBusy = busy || extracting || sampleBusy;
   const canPickGuide = Boolean(!extracting && !busy);
@@ -522,11 +359,11 @@ export default function MechanicsPanel({
         </div>
       )}
 
-      <ShowStepsRow step={1} onShowSteps={onShowSteps} />
-      <h2 className="mt-2 text-2xl font-bold text-[#172033]">Upload Format Mechanics</h2>
+      <h2 className="text-2xl font-bold text-[#172033]">Upload Mechanics</h2>
       <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-500">
-        Upload or select a format guide (not your manuscript) - Format Fields are filled from that file. Customize only
-        when a displayed value does not match your mechanics.
+        Upload a format guide or customize fields (not your manuscript). Saved formats appear in{" "}
+        <span className="font-semibold text-slate-600">List of Uploaded Formats</span> under Choose a
+        Format &amp; Analyze.
       </p>
 
       <div className="mt-6 flex flex-col gap-3 rounded-xl border border-dashed border-[#18bda9]/60 bg-[#f7fcfc] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -572,134 +409,6 @@ export default function MechanicsPanel({
         ))}
       </div>
 
-      {mode === "saved" && (
-        <div className={`mt-6 grid gap-4 ${showSavedEditor ? "lg:grid-cols-2" : ""}`}>
-          <div className="space-y-4">
-            {items.length ? (
-              <>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Saved mechanics
-                  <select
-                    value={selectedId}
-                    disabled={panelBusy}
-                    onChange={(e) => {
-                      onSelect(e.target.value);
-                      setEditing(false);
-                      setError("");
-                      setSuccess("");
-                    }}
-                    className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-[#f8f9fb] px-3 text-xs font-medium normal-case tracking-normal text-slate-700 outline-none focus:border-[#16bfa8] disabled:cursor-not-allowed"
-                  >
-                    <option value="">Select a mechanics document</option>
-                    {items.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name || item.source_filename}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                {selected && !editing && (
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={panelBusy}
-                      onClick={() => {
-                        setEditName(selected.name);
-                        setEditing(true);
-                      }}
-                      className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#129c8a] hover:bg-emerald-50 disabled:opacity-40"
-                    >
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      disabled={panelBusy}
-                      onClick={requestDelete}
-                      className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-rose-500 hover:bg-rose-50 disabled:opacity-40"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                )}
-
-                {selected && editing && (
-                  <form onSubmit={requestRename} className="flex gap-2">
-                    <input
-                      autoFocus
-                      maxLength={200}
-                      value={editName}
-                      disabled={panelBusy}
-                      onChange={(e) => setEditName(e.target.value)}
-                      className="h-9 min-w-0 flex-1 rounded-lg border border-[#16bfa8] bg-white px-3 text-xs text-slate-700 outline-none disabled:opacity-40"
-                      aria-label="New mechanics name"
-                    />
-                    <button
-                      type="submit"
-                      disabled={panelBusy || !editName.trim()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#16bfa8] px-3 text-[11px] font-bold text-white disabled:opacity-40"
-                    >
-                      {busy ? <Spinner className="h-3 w-3" /> : null}
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      disabled={panelBusy}
-                      onClick={() => setEditing(false)}
-                      className="rounded-lg border border-slate-200 px-3 text-[11px] font-semibold text-slate-500 disabled:opacity-40"
-                    >
-                      Cancel
-                    </button>
-                  </form>
-                )}
-
-                {selected && (
-                  <p className="text-[11px] leading-relaxed text-slate-400">
-                    Format Fields on the right show the rules stored in{" "}
-                    <span className="font-semibold text-slate-600">
-                      {selected.name || selected.source_filename}
-                    </span>
-                    . Edit them, then save changes or continue.
-                  </p>
-                )}
-              </>
-            ) : (
-              <p className="text-xs text-slate-400">
-                No saved formats yet. Download the sample, upload a guide, or customize a new format.
-              </p>
-            )}
-          </div>
-
-          {showSavedEditor && (
-            <div>
-              <FormatMechanicsFields
-                form={form}
-                onChange={setForm}
-                disabled={panelBusy}
-                title="Format Fields (from saved mechanics)"
-                tier={tier}
-              />
-              <div className="mt-3">
-                <button
-                  type="button"
-                  disabled={!selectedId || panelBusy}
-                  onClick={requestUpdateSaved}
-                  className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#16bfa8] px-4 text-sm font-bold text-white hover:bg-[#12ae99] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
-                >
-                  {busy ? (
-                    <>
-                      <Spinner /> Saving…
-                    </>
-                  ) : (
-                    "Select & Continue to Analyze"
-                  )}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
       {mode === "upload" && (
         <div className={`mt-6 grid gap-4 ${showUploadEditor ? "lg:grid-cols-2" : ""}`}>
           <div>
@@ -730,16 +439,18 @@ export default function MechanicsPanel({
                   <span className="grid h-11 w-11 place-items-center rounded-full bg-[#dcf7f2] text-3xl font-light text-[#16bfa8]">
                     ↑
                   </span>
-                  <span className="mt-3 text-sm font-bold text-slate-700">
+                  <span className="mt-3 max-w-full break-all text-sm font-bold text-slate-700">
                     {dragOver
                       ? "Release to upload"
                       : file
                         ? file.name
                         : "Drop your format guide here"}
                   </span>
-                  <span className="mt-2 text-sm text-slate-500">
+                  <span className={`mt-2 text-sm ${fileStatus ? "text-rose-600" : "text-slate-500"}`}>
                     {file
-                      ? `${formatFileSize(file.size)} · Confirm extraction to fill Format Fields beside this panel`
+                      ? fileStatus
+                        ? `${formatFileSize(file.size)} · ${fileStatus}`
+                        : `${formatFileSize(file.size)} · Confirm extraction to fill Format Fields beside this panel`
                       : `Drag & drop or browse · ${mechanicsPickerLimitHint(tier, maxBytes)}`}
                   </span>
                   <span className="mt-4 rounded-full border border-[#16bfa8] bg-white px-6 py-2 text-sm font-semibold text-[#109b89]">
@@ -761,8 +472,10 @@ export default function MechanicsPanel({
               />
             </label>
             {extractMeta && !extracting && (
-              <div className="mt-3 flex min-h-[22rem] flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#e8ecf1]">
-                <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 bg-[#f3f5f7] px-4 py-2.5">
+              // One height box, overflow clipped — only DocumentPagePreview scrolls
+              // (no outer overflow-y-auto; that caused the double scrollbar).
+              <div className="mt-3 flex h-[min(36rem,72vh)] min-h-[20rem] flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#e8ecf1]">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-[#f3f5f7] px-4 py-2.5">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                     Mechanics preview
                   </p>
@@ -777,17 +490,14 @@ export default function MechanicsPanel({
                     </span>
                   )}
                 </div>
-                <div
-                  className={`max-h-[min(36rem,72vh)] min-h-[20rem] flex-1 ${
-                    file?.name?.toLowerCase().endsWith(".pdf")
-                      ? "overflow-hidden bg-white"
-                      : "pp-scroll overflow-y-auto px-3 py-4 sm:px-5"
-                  }`}
-                >
+                <div className="min-h-0 flex-1 overflow-hidden bg-white">
                   <DocumentPagePreview
                     file={file}
                     preview={extractMeta}
                     emptyLabel="No mechanics preview available yet."
+                    paged
+                    fillHeight
+                    pageCountHint={extractMeta.page_count || 0}
                   />
                 </div>
               </div>
@@ -806,32 +516,7 @@ export default function MechanicsPanel({
                 title="Format Fields (from uploaded guide)"
                 tier={tier}
               />
-              {Array.isArray(extractMeta?.assist_items) && extractMeta.assist_items.length > 0 && (
-                <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    Checked with AI assist on scan
-                  </p>
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {extractMeta.assist_items.map((item) => (
-                      <span
-                        key={item.id || item.requirement_text}
-                        className="inline-flex max-w-full items-center rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600"
-                        title={item.requirement_text}
-                      >
-                        <span className="mr-1.5 rounded bg-slate-100 px-1 py-0.5 text-[9px] uppercase tracking-wide text-slate-500">
-                          {item.kind || "other"}
-                        </span>
-                        <span className="truncate">{item.requirement_text}</span>
-                      </span>
-                    ))}
-                  </div>
-                  {extractMeta.gemini_available === false && (
-                    <p className="mt-2 text-[11px] text-amber-700">
-                      Gemini assist is unavailable — these items will show as unchecked on scan.
-                    </p>
-                  )}
-                </div>
-              )}
+              {/* assist_items still saved/used on scan; label chips hidden from UI */}
               <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                 <button
                   type="button"
@@ -844,7 +529,7 @@ export default function MechanicsPanel({
                       <Spinner /> Saving…
                     </>
                   ) : (
-                    "Save format"
+                    "Save"
                   )}
                 </button>
                 <button
@@ -856,8 +541,9 @@ export default function MechanicsPanel({
                     setSuccess("");
                   }}
                   className="inline-flex h-11 items-center justify-center rounded-lg border border-slate-200 bg-white px-5 text-xs font-semibold text-slate-500 hover:bg-slate-50 disabled:opacity-40"
+                  aria-label="Cancel"
                 >
-                  Clear draft
+                  Cancel
                 </button>
               </div>
             </div>
@@ -869,7 +555,7 @@ export default function MechanicsPanel({
         <div className="mt-6 space-y-4">
           <p className="text-xs text-slate-400">
             Starter format rules are loaded below - edit any field to match your requirements, then
-            save the profile for reuse.
+            save. The format is stored in List of Uploaded Formats.
           </p>
           <FormatMechanicsFields
             form={form}
@@ -889,7 +575,7 @@ export default function MechanicsPanel({
                 <Spinner /> Saving…
               </>
             ) : (
-              "Save customized format"
+              "Save"
             )}
           </button>
         </div>

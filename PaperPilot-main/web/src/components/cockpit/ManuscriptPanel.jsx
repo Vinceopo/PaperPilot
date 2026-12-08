@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { TriangleAlert } from "lucide-react";
+import { ChevronDown, TriangleAlert } from "lucide-react";
 import { normalizeTitle } from "../../lib/scannedLibrary.js";
 import {
   MANUSCRIPT_ACCEPT_ATTRIBUTE,
@@ -94,6 +94,8 @@ export default function ManuscriptPanel({
       setPreviewBusy(false);
       return;
     }
+    // Arm the DocumentLoader overlay while pdf.js / local page-count work runs.
+    setPreviewBusy(true);
     // Browser-local stub so DocumentPagePreview can render the File immediately.
     // No S3 upload / server parse during preview.
     setPreview({
@@ -103,8 +105,10 @@ export default function ManuscriptPanel({
       cloudinary_url: "",
       public_url: "",
     });
-    setPreviewBusy(false);
-    if (!onPreview) return;
+    if (!onPreview) {
+      if (previewRequest.current === requestId) setPreviewBusy(false);
+      return;
+    }
     try {
       const data = await onPreview(nextFile);
       if (previewRequest.current !== requestId) return;
@@ -121,6 +125,8 @@ export default function ManuscriptPanel({
       });
     } catch {
       // Keep the local stub; DocumentPagePreview still uses `file`.
+    } finally {
+      if (previewRequest.current === requestId) setPreviewBusy(false);
     }
   }
 
@@ -289,10 +295,6 @@ export default function ManuscriptPanel({
   return (
     <section
       className={`relative flex w-full flex-col rounded-xl border p-8 shadow-sm transition md:p-10 ${
-        showPreview
-          ? "h-[calc(100dvh-7.5rem)] min-h-0 overflow-hidden"
-          : "min-h-[calc(100dvh-7.5rem)]"
-      } ${
         mechanicsSelected
           ? "border-slate-200 bg-white"
           : "border-slate-200 bg-white opacity-50 grayscale"
@@ -307,8 +309,8 @@ export default function ManuscriptPanel({
         Upload the manuscript you want to check against the confirmed format guide.
       </p>
 
-      <form onSubmit={requestUpload} className="mt-5 flex min-h-0 flex-1 flex-col gap-3">
-        <div className={`flex min-h-0 flex-col gap-4 ${showPreview ? "flex-1" : ""}`}>
+      <form onSubmit={requestUpload} className="mt-5 flex flex-col gap-3">
+        <div className="flex flex-col gap-4">
           <label
             ref={dropRef}
             tabIndex={-1}
@@ -317,7 +319,7 @@ export default function ManuscriptPanel({
             onDragLeave={onDropZoneDragLeave}
             onDrop={onDropZoneDrop}
             className={`relative flex shrink-0 flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 text-center transition outline-none ${
-              showPreview ? "min-h-[7.5rem] py-3" : "min-h-56"
+              showPreview ? "min-h-[6.5rem] py-3" : "min-h-56"
             } ${
               dropPulse
                 ? "border-rose-400 bg-rose-50 ring-2 ring-rose-300"
@@ -374,7 +376,9 @@ export default function ManuscriptPanel({
           </label>
 
           {showPreview && (
-            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#e8ecf1]">
+            // Cap preview height so Cancel / Upload stay on-screen at 100% zoom.
+            // Pages still scroll inside the preview; the page can scroll if needed.
+            <div className="relative flex h-[min(28rem,46vh)] min-h-[14rem] flex-col overflow-hidden rounded-xl border border-slate-200 bg-[#e8ecf1]">
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-[#f3f5f7] px-4 py-2">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   Manuscript preview
@@ -468,7 +472,7 @@ export default function ManuscriptPanel({
           </p>
         )}
 
-        <div className="flex shrink-0 gap-3">
+        <div className="sticky bottom-0 z-10 -mx-8 flex shrink-0 gap-3 border-t border-slate-100 bg-white px-8 pb-1 pt-3 md:-mx-10 md:px-10">
           <button
             type="button"
             onClick={() => {
@@ -547,26 +551,33 @@ export default function ManuscriptPanel({
             {titleMode === "existing" && manuscripts.length > 0 ? (
               <label className="mt-4 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Existing title
-                <select
-                  autoFocus
-                  value={existingId}
-                  onChange={(e) => {
-                    setExistingId(e.target.value);
-                    setTitleError("");
-                  }}
-                  className="mt-2 h-11 w-full rounded-lg border border-slate-200 bg-[#f8f9fb] px-3 text-sm font-medium normal-case tracking-normal text-slate-700 outline-none focus:border-[#16bfa8]"
-                >
-                  {manuscripts.map((item) => {
-                    const latest = Number(item.current_version_number || 0);
-                    const counted = Number(item.version_count ?? item.versions?.length ?? 0);
-                    const shown = latest > 0 ? latest : counted;
-                    return (
-                      <option key={item.id} value={item.id}>
-                        {item.title} · v{shown}.0
-                      </option>
-                    );
-                  })}
-                </select>
+                <span className="relative mt-2 block">
+                  <select
+                    autoFocus
+                    value={existingId}
+                    onChange={(e) => {
+                      setExistingId(e.target.value);
+                      setTitleError("");
+                    }}
+                    className="h-11 w-full appearance-none rounded-lg border border-slate-200 bg-[#f8f9fb] py-2 pl-3 pr-11 text-sm font-medium normal-case tracking-normal text-slate-700 outline-none focus:border-[#16bfa8]"
+                  >
+                    {manuscripts.map((item) => {
+                      const latest = Number(item.current_version_number || 0);
+                      const counted = Number(item.version_count ?? item.versions?.length ?? 0);
+                      const shown = latest > 0 ? latest : counted;
+                      return (
+                        <option key={item.id} value={item.id}>
+                          {item.title} · v{shown}.0
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <ChevronDown
+                    className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    strokeWidth={2}
+                    aria-hidden
+                  />
+                </span>
               </label>
             ) : (
               <input

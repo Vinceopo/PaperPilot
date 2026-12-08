@@ -11,7 +11,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors } from "../../theme";
 import PaperPilotLogo from "./PaperPilotLogo";
-import { UploadIcon } from "./icons";
+import { FileStackIcon, FileUpIcon, ScrollTextIcon } from "./icons";
 
 const SIDEBAR_MAX_WIDTH = 320;
 
@@ -64,6 +64,7 @@ export default function Sidebar({
   active,
   onClose,
   onUpload,
+  onAnalyze,
   onManuscripts,
   onComplianceResult,
   showComplianceResult = false,
@@ -140,7 +141,9 @@ export default function Sidebar({
             <Text style={styles.sectionLabel}>Dashboard</Text>
             <NavItem
               first
-              icon="▣"
+              iconNode={
+                <FileStackIcon size={16} color={active === "manuscripts" ? "#ffffff" : "#94a3b8"} />
+              }
               label="My Manuscripts"
               active={active === "manuscripts"}
               onPress={() => select(onManuscripts)}
@@ -156,11 +159,19 @@ export default function Sidebar({
             ) : null}
             <NavItem
               iconNode={
-                <UploadIcon size={16} color={active === "upload" ? "#ffffff" : "#94a3b8"} />
+                <FileUpIcon size={16} color={active === "upload" ? "#ffffff" : "#94a3b8"} />
               }
-              label="Upload & Analyze"
+              label="Upload Mechanics"
               active={active === "upload"}
               onPress={() => select(onUpload)}
+            />
+            <NavItem
+              iconNode={
+                <ScrollTextIcon size={16} color={active === "analyze" ? "#ffffff" : "#94a3b8"} />
+              }
+              label="Choose a Format & Analyze"
+              active={active === "analyze"}
+              onPress={() => select(onAnalyze || onUpload)}
             />
           </View>
 

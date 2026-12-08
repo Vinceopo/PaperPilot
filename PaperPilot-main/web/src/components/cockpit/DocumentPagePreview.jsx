@@ -15,9 +15,9 @@ import {
   centeredScrollTop,
   clusterLineYs,
   excerptNeedles,
+  findPdfWordItem,
   fitPageScale,
   hitPaint,
-  isIndentationIssue,
   isMarginTarget,
   onePageHeight,
   marginRegion,
@@ -30,9 +30,11 @@ import {
   pagesByDistance,
   pickBestRects,
   resolveDocxPageIndex,
+  resolveIssuePaintPlan,
   resolvePdfMarkY,
   shouldUsePaginationEdge,
   visualLineTarget,
+  wordMatchIndexes,
 } from "../../lib/documentPreviewLocate.js";
 
 function fileKind(file) {
@@ -133,6 +135,17 @@ function targetFrom(scrollTarget, highlight) {
   const merged = { ...(highlight || {}), ...(scrollTarget || {}) };
   const section = String(merged.section || "").trim();
   const pagination = String(section).toLowerCase() === "pagination";
+  const wordIndexRaw = merged.word_index ?? merged.wordIndex;
+  const wordIndex =
+    wordIndexRaw != null && wordIndexRaw !== "" && Number.isFinite(Number(wordIndexRaw))
+      ? Math.max(0, Math.round(Number(wordIndexRaw)))
+      : null;
+  const highlightFrom = String(merged.highlight_from || merged.highlightFrom || "").trim();
+  const paragraphIndexRaw = merged.paragraph_index ?? merged.paragraphIndex;
+  const paragraphIndex =
+    paragraphIndexRaw != null && paragraphIndexRaw !== "" && Number.isFinite(Number(paragraphIndexRaw))
+      ? Math.max(0, Math.round(Number(paragraphIndexRaw)))
+      : null;
   return {
     page: merged.page ?? null,
     // Pagination is page-level - never pin to body line 1 (that over-highlights).
@@ -149,6 +162,10 @@ function targetFrom(scrollTarget, highlight) {
     recommendation: String(merged.recommendation || "").trim(),
     explanation: String(merged.explanation || "").trim(),
     token: merged.token ?? 0,
+    // Keep scanner word pins — dropping these forced approximate rematch on large files.
+    ...(wordIndex != null ? { word_index: wordIndex, wordIndex } : {}),
+    ...(highlightFrom ? { highlight_from: highlightFrom, highlightFrom } : {}),
+    ...(paragraphIndex != null ? { paragraph_index: paragraphIndex, paragraphIndex } : {}),
   };
 }
 
@@ -400,6 +417,7 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
   const scrollerRef = useRef(null);
   const pdfRef = useRef(null);
   const lineYsRef = useRef(new Map());
+  const textItemsRef = useRef(new Map());
   const [pages, setPages] = useState([]);
   const [frameHeight, setFrameHeight] = useState(0);
   const [linesReady, setLinesReady] = useState(0);
@@ -451,13 +469,27 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
           const viewport = page.getViewport({ scale });
           // Text metrics power issue highlights; tolerate failures so preview still opens.
           let ys = [];
+          const pageItems = [];
           try {
             const text = await page.getTextContent();
             for (const item of text.items || []) {
               if (!item?.str || !String(item.str).trim()) continue;
-              const [, vy] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
+              const [vx, vy] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
               const fontHeight = Math.hypot(item.transform[2], item.transform[3]) * viewport.scale;
-              ys.push(vy - fontHeight);
+              const top = vy - fontHeight;
+              ys.push(top);
+              // Width from pdf.js when present; else estimate from string length.
+              const rawW = Number(item.width);
+              const width = Number.isFinite(rawW) && rawW > 0
+                ? rawW * viewport.scale
+                : Math.max(8, String(item.str).length * fontHeight * 0.5);
+              pageItems.push({
+                str: item.str,
+                left: vx,
+                top,
+                width,
+                height: Math.max(8, fontHeight * 1.15),
+              });
             }
           } catch {
             ys = [];
@@ -466,6 +498,7 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
             pageNumber,
             clusterLineYs(ys, Math.max(2, viewport.height * 0.004))
           );
+          textItemsRef.current.set(pageNumber, pageItems);
           specs.push({
             pageNumber,
             width: viewport.width,
@@ -608,9 +641,12 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
     const ys = lineYsRef.current.get(pageNumber) || [];
     const bbox = target.bbox;
     const pageHeight = pageEl.clientHeight;
+    const pageWidth = pageEl.clientWidth || 1;
     const bboxY =
       bbox && Number.isFinite(Number(bbox.y)) ? Number(bbox.y) * pageHeight : null;
-    const indentIssue = isIndentationIssue(target);
+    const paintPlan = resolveIssuePaintPlan(target);
+    const indentIssue = paintPlan.indent;
+    const wordHighlight = paintPlan.wordHighlight;
     const hasInkBox =
       bbox &&
       Number.isFinite(Number(bbox.x)) &&
@@ -620,7 +656,9 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
     // Prefer scanner ink bbox whenever present (fonts, captions, figures, indent).
     // Line-only Y drifts when pdf.js text rows disagree with PyMuPDF line_index
     // (drawings counted as lines) and paints the wrong cell — e.g. "2 Weeks".
-    const preferBbox = indentIssue || hasInkBox;
+    // Word-level font findings prefer pdf.js text-item boxes over a full-line bbox.
+    // Indent always prefers stored first-line/first-word bbox (see resolveIssuePaintPlan).
+    const preferBbox = paintPlan.preferBbox || (hasInkBox && !wordHighlight);
     const y =
       preferBbox && bboxY != null
         ? bboxY
@@ -645,6 +683,47 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
       return;
     }
     let markHeight;
+    // Word-level findings: prefer the scanner word bbox (exact glyph box from ML/API).
+    // Only fall back to pdf.js text matching when that bbox is missing.
+    if (hasInkBox && wordHighlight) {
+      const boxH = Math.max(0.012, Number(bbox.h) || 0.022);
+      markHeight = boxH * pageHeight;
+      setMark({
+        page: pageNumber,
+        kind: "box",
+        severity: target.severity,
+        top: `${Number(bbox.y) * 100}%`,
+        left: `${Number(bbox.x) * 100}%`,
+        width: `${Math.max(0.02, Number(bbox.w)) * 100}%`,
+        height: `${boxH * 100}%`,
+      });
+      scrollMarkIntoView(scroller, elementTopIn(scroller, pageEl, Number(bbox.y) * pageHeight), markHeight);
+      return;
+    }
+    // Whole-word only: XAI excerpt is the full token (e.g. "Research" or a lone letter)
+    // and never a longer soft-wrapped run that merely contains the word.
+    const wordItem = wordHighlight
+      ? findPdfWordItem(
+          textItemsRef.current.get(pageNumber) || [],
+          target.excerpt,
+          y ?? bboxY,
+          target.word_index ?? target.wordIndex
+        )
+      : null;
+    if (wordItem) {
+      markHeight = Math.max(12, Number(wordItem.height) || 16);
+      setMark({
+        page: pageNumber,
+        kind: "box",
+        severity: target.severity,
+        top: `${Number(wordItem.top)}px`,
+        left: `${(Number(wordItem.left) / pageWidth) * 100}%`,
+        width: `${Math.max(1.2, (Number(wordItem.width) / pageWidth) * 100)}%`,
+        height: `${markHeight}px`,
+      });
+      scrollMarkIntoView(scroller, elementTopIn(scroller, pageEl, Number(wordItem.top)), markHeight);
+      return;
+    }
     if (hasInkBox) {
       const boxH = Math.max(0.012, Number(bbox.h) || 0.022);
       markHeight = boxH * pageHeight;
@@ -664,8 +743,11 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
     } else {
       markHeight = Math.max(16, Math.min(28, pageHeight * 0.028));
       const excerptLen = String(target.excerpt || "").trim().length;
+      // Short word excerpts: keep the mark narrow instead of a half-page band.
       const widthPct = excerptLen
-        ? Math.max(28, Math.min(68, 18 + excerptLen * 0.9))
+        ? wordHighlight
+          ? Math.max(6, Math.min(28, 4 + excerptLen * 1.1))
+          : Math.max(28, Math.min(68, 18 + excerptLen * 0.9))
         : 56;
       const leftPct = Math.max(8, (100 - widthPct) / 2);
       setMark({
@@ -842,10 +924,23 @@ function textRangesIn(section, needle) {
         return [nodes[0].node, 0];
       };
       // Collect every occurrence - adjacent issues often share a short needle.
-      let searchFrom = 0;
-      while (searchFrom < text.length) {
-        const index = text.indexOf(needle, searchFrom);
-        if (index < 0 || map[index] == null) break;
+      // Single-word needles use word boundaries so "Research" never hits "researching"
+      // or paints a longer soft-wrapped phrase that merely contains the token.
+      const indexes = /\s/.test(needle)
+        ? (() => {
+            const found = [];
+            let searchFrom = 0;
+            while (searchFrom < text.length) {
+              const index = text.indexOf(needle, searchFrom);
+              if (index < 0) break;
+              found.push(index);
+              searchFrom = index + Math.max(1, needle.length);
+            }
+            return found;
+          })()
+        : wordMatchIndexes(text, needle);
+      indexes.forEach((index) => {
+        if (map[index] == null) return;
         const startRaw = map[index];
         const endRaw = (map[index + needle.length - 1] ?? startRaw) + 1;
         const range = document.createRange();
@@ -854,8 +949,7 @@ function textRangesIn(section, needle) {
         range.setStart(startNode, startOffset);
         range.setEnd(endNode, endOffset);
         ranges.push(range);
-        searchFrom = index + Math.max(1, needle.length);
-      }
+      });
     });
   return ranges;
 }
@@ -933,11 +1027,11 @@ function locateDocxBox(
   line,
   excerpt,
   scroller,
-  { searchRadius = 2, paragraphStart = false } = {}
+  { searchRadius = 2, paragraphStart = false, exactOnly = false } = {}
 ) {
   const reported = sections[pageNumber - 1];
   const estimate = reported ? lineCountBox(reported, line, scroller, { paragraphStart }) : null;
-  const needles = excerptNeedles(excerpt, { paragraphStart });
+  const needles = excerptNeedles(excerpt, { paragraphStart, exactOnly });
   const hasLine = line != null && line !== "" && Number.isFinite(Number(line));
 
   const pack = (rects) => {
@@ -951,7 +1045,11 @@ function locateDocxBox(
   };
 
   const allCandidates = [];
-  const radius = Math.max(1, Math.min(sections.length, Number(searchRadius) || 2));
+  // Word pins on large DOCX files often drift far from the estimated page —
+  // search the whole document so we do not settle on a repeated token nearby.
+  const radius = exactOnly
+    ? sections.length
+    : Math.max(1, Math.min(sections.length, Number(searchRadius) || 2));
   for (const needle of needles) {
     for (const page of pagesByDistance(pageNumber, sections.length, radius)) {
       const ranges = textRangesIn(sections[page - 1], needle);
@@ -1182,11 +1280,14 @@ function DocxFilePreview({ file, scrollTarget, highlight, paged, pageCountHint =
 
     const searchRadius =
       sections.length < Math.max(8, Number(pageCountHint) || 0) * 0.7 ? sections.length : 3;
-    const paragraphStart = isIndentationIssue(target);
+    const paintPlan = resolveIssuePaintPlan(target);
+    const paragraphStart = paintPlan.paragraphStart;
+    const exactOnly = paintPlan.exactOnly;
     const box =
       locateDocxBox(sections, pageNumber, target.line, target.excerpt || target.finding, scroller, {
         searchRadius,
         paragraphStart,
+        exactOnly,
       }) || fallbackDocxBox(pageEl, target.line, scroller, { paragraphStart });
     if (!box) return;
     paintBoxes(scroller, box.rects, target.severity);
@@ -1197,8 +1298,27 @@ function DocxFilePreview({ file, scrollTarget, highlight, paged, pageCountHint =
     scroller.querySelector(".pp-issue-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [scrollTarget, highlight, busy, frameHeight, paged, pageCountHint, pagesReady]);
 
+  // Single scrollport only (same as PDF paged preview). A wrapper + inner
+  // overflow-y-auto pair reintroduced a second scrollbar in Mechanics preview.
   return (
-    <div className={`relative min-h-[12rem]${fillHeight ? " h-full min-h-0" : ""}`}>
+    <div
+      ref={scrollRef}
+      className={
+        paged
+          ? `pp-scroll relative mx-auto min-h-[12rem] w-full overflow-x-hidden overflow-y-auto overscroll-contain${
+              fillHeight ? " h-full max-h-full min-h-0" : ""
+            }`
+          : `relative min-h-[12rem]${fillHeight ? " h-full min-h-0" : ""}`
+      }
+      style={
+        paged
+          ? {
+              height: fillHeight ? "100%" : frameHeight || "70vh",
+              ...(fillHeight ? { maxHeight: "100%" } : {}),
+            }
+          : undefined
+      }
+    >
       {busy && (
         <div className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-[#e8ecf1]/80 text-xs text-slate-500">
           <Spinner className="h-4 w-4 text-[#16bfa8]" />
@@ -1208,26 +1328,7 @@ function DocxFilePreview({ file, scrollTarget, highlight, paged, pageCountHint =
       {error ? (
         <p className="rounded-lg bg-white px-4 py-3 text-xs text-rose-500 shadow-sm">{error}</p>
       ) : null}
-      <div
-        ref={scrollRef}
-        className={
-          paged
-            ? `pp-scroll relative mx-auto w-full overflow-x-hidden overflow-y-auto overscroll-contain${
-                fillHeight ? " h-full max-h-full" : ""
-              }`
-            : "relative"
-        }
-        style={
-          paged
-            ? {
-                height: fillHeight ? "100%" : frameHeight || "70vh",
-                ...(fillHeight ? { maxHeight: "100%" } : {}),
-              }
-            : undefined
-        }
-      >
-        <div ref={hostRef} className={paged ? "pp-docx-host pp-docx-host--paged" : "pp-docx-host"} />
-      </div>
+      <div ref={hostRef} className={paged ? "pp-docx-host pp-docx-host--paged" : "pp-docx-host"} />
     </div>
   );
 }

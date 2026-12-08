@@ -113,6 +113,18 @@ def enrich_compliance_issues(
         return issues
 
     location_sample = 25
+    # Cap enrichment size so large manuscripts (many issue types) do not stall on one huge prompt.
+    # Detection/scoring still use the full issue list; only Gemini wording is sampled.
+    enrich_issue_cap = 40
+    severity_rank_pre = {"critical": 0, "moderate": 1, "minor": 2}
+    enrich_targets = sorted(
+        issues,
+        key=lambda item: (
+            severity_rank_pre.get(str(item.get("severity") or ""), 9),
+            -int(item.get("count") or 0),
+            str(item.get("issue_type") or ""),
+        ),
+    )[:enrich_issue_cap]
     # Never send title/summary with Heading labels Gemini can remix — send locked role_label.
     safe_input = [
         {
@@ -124,7 +136,7 @@ def enrich_compliance_issues(
             "locations": _strip_location_role_fields((issue.get("locations") or [])[:location_sample]),
             "count": issue["count"],
         }
-        for issue in issues
+        for issue in enrich_targets
     ]
     depth = (
         "Premium: provide a detailed 2-4 sentence explanation and a precise, step-by-step recommendation."
@@ -140,6 +152,9 @@ Never invent a Heading level that differs from role_label.
 Use measured_explanation numbers as ground truth; do not invent different measurements.
 When locations list different measured sizes, do not pick one size for the whole issue —
 say sizes vary by location, and never claim every line measures the first location's size.
+When quoting location excerpts, quote the FULL excerpt string exactly as given —
+never truncate to a single character or partial token (e.g. never turn "their" into "t").
+If an excerpt is missing or shorter than 2 characters, say "this text" instead of inventing a quote.
 Never print list/array brackets such as [11.0]; always write a scalar with a unit (e.g. 11 pt).
 Do not invent issues. Do not output location, bbox, page, line, or role fields.
 {COMPLIANCE_SEVERITY_RUBRIC}

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import base64
 import logging
 from datetime import datetime, timedelta, timezone
 
-from app.s3_storage import S3StorageError, fetch_s3_bytes
 from app.compliance_db import (
     finalize_scan_from_ml,
     get_mechanics,
@@ -31,7 +29,8 @@ LOST_SCAN_MESSAGE = (
     "The analysis server lost this scan before it finished. No scan was used. Run the scan again."
 )
 STALE_SCAN_MESSAGE = "The analysis took too long and was stopped. No scan was used. Run the scan again."
-STALE_AFTER = timedelta(minutes=30)
+# Large Pro PDFs (100+ pages) can need a long parse+check window on Render.
+STALE_AFTER = timedelta(minutes=45)
 # Render cold-starts and concurrent load can briefly 404 a job that is still queued.
 LOST_GRACE = timedelta(seconds=120)
 
@@ -103,21 +102,16 @@ def _try_requeue_ml_job(owner_uid: str, scan: dict) -> bool:
     if not document_url:
         return False
 
-    try:
-        raw_bytes, _hint = fetch_s3_bytes(document_url)
-    except (S3StorageError, Exception) as exc:
-        logger.warning("Requeue fetch failed for scan %s: %s", scan_id, exc)
-        return False
-
     # Real tier so ML enforces Free 15 / Premium 45 / Pro 120 MB (not collapsed paid).
     tier = subscription_snapshot(owner_uid).get("tier") or "free"
     if not mark_scan_ml_requeued(owner_uid, scan_id):
         return False
     try:
+        # Pass URL (not base64) so requeues of large Pro PDFs do not stall on JSON size.
         create_analyze_job(
             job_id=job_id,
-            document_url=None,
-            document_base64=base64.b64encode(raw_bytes).decode("ascii"),
+            document_url=document_url,
+            document_base64=None,
             filename=version.get("source_filename") or "document.pdf",
             mechanics_rules=_scan_rules(
                 mechanics.get("rules") or {}, mechanics.get("ignored_fields")
@@ -271,12 +265,14 @@ def scan_progress_payload(owner_uid: str, scan_id: str) -> dict | None:
                     "message": updated.get("error") or LOST_SCAN_MESSAGE,
                     "status": "failed",
                 }
+            # Do not reset percent/stage backwards — clients keep the highest
+            # progress seen. A brief ML 404 mid-job used to flash "Reading…" again.
             return {
                 "scan_id": scan_id,
                 "job_id": job_id,
-                "stage": "parsing",
-                "percent": 4,
-                "message": "Downloading document",
+                "stage": "checking",
+                "percent": None,
+                "message": "Waiting for the analysis server…",
                 "status": "running",
             }
         if _is_stale(scan):

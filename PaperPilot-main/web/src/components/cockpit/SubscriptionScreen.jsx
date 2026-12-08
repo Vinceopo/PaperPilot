@@ -453,6 +453,16 @@ export default function SubscriptionScreen({
         onConfirm={() => setError("")}
         onCancel={() => setError("")}
       />
+      {!isPremium && String(subscription?.status || "").toLowerCase() === "expired" && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
+          Your plan has expired. Please upgrade again. Free scans unlock after your Free monthly cycle
+          resets
+          {subscription?.reset_at || subscription?.period_end
+            ? ` (on ${formatDate(subscription.reset_at || subscription.period_end)})`
+            : ""}
+          .
+        </div>
+      )}
       {subscription?.payment_issue && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
           Payment issue detected

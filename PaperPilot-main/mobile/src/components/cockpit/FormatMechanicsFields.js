@@ -8,7 +8,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { colors } from "../../theme";
 import SelectField from "../ui/SelectField";
 import { ChevronDownIcon, CloseIcon, TrashIcon } from "../shell/icons";
-import { supportedCitationStyle } from "../../lib/formatMechanicsForm";
+import { FORMAT_TITLE_MAX_LENGTH, supportedCitationStyle } from "../../lib/formatMechanicsForm";
 import {
   CHAPTER_FIRST_PAGE_OPTIONS,
   FONT_FAMILIES,
@@ -20,9 +20,17 @@ import {
   PRELIMINARY_STYLE_OPTIONS,
   TITLE_PAGE_OPTIONS,
   WORD_SPACING_OPTIONS,
+  canonicalHeadingItalic,
+  canonicalHeadingWeight,
   emptyHeading,
   headingLabel,
 } from "../../lib/mechanicsOptions";
+
+function headingFieldDisplayValue(key, value) {
+  if (key === "bold") return canonicalHeadingWeight(value);
+  if (key === "italic") return canonicalHeadingItalic(value);
+  return value;
+}
 
 const ORIENTATION_OPTIONS = [
   { value: "IGNORE", label: "IGNORE" },
@@ -43,10 +51,10 @@ const CITATION_OPTIONS = [
   { value: "IEEE", label: "IEEE" },
 ];
 const LINE_SPACING_OPTIONS = [
-  { value: "1", label: "1 (Single)" },
-  { value: "1.15" },
-  { value: "1.5", label: "1.5 (One and a half)" },
-  { value: "2", label: "2 (Double)" },
+  { value: "1", label: "1" },
+  { value: "1.15", label: "1.15" },
+  { value: "1.5", label: "1.5" },
+  { value: "2", label: "2" },
 ];
 const FONT_FAMILY_OPTIONS = FONT_FAMILIES.map((value) => ({ value }));
 const FONT_COLOR_OPTIONS = ["Black/Automatic", "Black", "Automatic"].map((value) => ({ value }));
@@ -66,6 +74,34 @@ function Field({ label, hint, children, style, labelStyle }) {
       <Text style={[styles.label, labelStyle]}>{label}</Text>
       {children}
       {hint ? <Text style={styles.hint}>{hint}</Text> : null}
+    </View>
+  );
+}
+
+/** Side badge for length fields: Inches / pt / cm (never invent a unit). */
+function measureUnitLabel(unit) {
+  const raw = String(unit || "").trim();
+  const key = raw.toLowerCase();
+  if (key === "in" || key === "inch" || key === "inches") return "Inches";
+  if (key === "pt" || key === "point" || key === "points") return "pt";
+  if (key === "cm" || key === "centimeter" || key === "centimeters") return "cm";
+  if (key === "mm" || key === "millimeter" || key === "millimeters") return "mm";
+  return raw;
+}
+
+/** Number input with a fixed unit badge (Inches, pt, cm, …) so measures aren’t ambiguous. */
+function MeasureInput({ unit, editable = true, style, ...props }) {
+  return (
+    <View style={styles.measureWrap}>
+      <TextInput
+        editable={editable}
+        style={[styles.input, styles.measureInput, !editable && styles.inputDisabled, style]}
+        placeholderTextColor={colors.muted}
+        {...props}
+      />
+      <Text style={styles.measureUnit} accessibilityElementsHidden importantForAccessibility="no">
+        {measureUnitLabel(unit)}
+      </Text>
     </View>
   );
 }
@@ -236,20 +272,25 @@ export default function FormatMechanicsFields({
       </View>
 
       <View style={styles.body}>
-        <Field label="Profile name">
+        <Field label="Format Title">
           <TextInput
             ref={nameInputRef}
             editable={!disabled}
             style={[styles.input, disabled && styles.inputDisabled, nameError ? styles.inputError : null]}
             value={form.name}
-            onChangeText={(v) => set("name", v)}
+            onChangeText={(v) => set("name", String(v || "").slice(0, FORMAT_TITLE_MAX_LENGTH))}
+            maxLength={FORMAT_TITLE_MAX_LENGTH}
+            placeholder="Format Title"
+            accessibilityLabel="Format Title"
             placeholderTextColor={colors.muted}
           />
           {nameError ? <Text style={styles.errorText}>{nameError}</Text> : null}
         </Field>
 
         <Section title="Paper">
-          <Field label="Size">{input("paperSize")}</Field>
+          <Field label="Size" hint="Width × height in inches — e.g. 8.5 x 11">
+            {input("paperSize", { placeholder: "8.5 x 11 in" })}
+          </Field>
           <Field label="Orientation">
             <SelectField
               title="Orientation"
@@ -266,7 +307,7 @@ export default function FormatMechanicsFields({
           <Field label="Substance" hint="Paper weight">
             {input("paperSubstance", { keyboardType: "decimal-pad" })}
           </Field>
-          <Field label="Spacing" hint="Pick a choice or type your own, e.g. 1.5 or Double">
+          <Field label="Spacing" hint="Line multiple — 1, 1.15, 1.5, 2, or type a value">
             <ComboInput
               disabled={disabled}
               value={form.spacing}
@@ -311,18 +352,33 @@ export default function FormatMechanicsFields({
         </Section>
 
         <Section title="Margins">
+          <Text style={styles.hint}>Values are in inches</Text>
           <View style={styles.grid}>
             {MARGINS.map(([key, label]) => (
               <Field key={key} label={label} style={styles.gridCell}>
-                {input(key, { keyboardType: "decimal-pad" })}
+                <MeasureInput
+                  unit="Inches"
+                  editable={!disabled}
+                  value={form[key] == null ? "" : String(form[key])}
+                  onChangeText={(v) => set(key, v)}
+                  keyboardType="decimal-pad"
+                  accessibilityLabel={`${label} margin in inches`}
+                />
               </Field>
             ))}
           </View>
         </Section>
 
         <Section title="Font">
-          <Field label="Body text size" hint="Same as Contents Size - not heading size">
-            {input("bodySize", { keyboardType: "decimal-pad" })}
+          <Field label="Body text size" hint="Points (pt) — same as Contents Size, not heading size">
+            <MeasureInput
+              unit="pt"
+              editable={!disabled}
+              value={form.bodySize == null ? "" : String(form.bodySize)}
+              onChangeText={(v) => set("bodySize", v)}
+              keyboardType="decimal-pad"
+              accessibilityLabel="Body text size in points"
+            />
           </Field>
           <Field label="Type" hint="Font family">
             <ComboInput
@@ -387,20 +443,22 @@ export default function FormatMechanicsFields({
                           )}
                         </View>
                         {field.key === "size" ? (
-                          <TextInput
+                          <MeasureInput
+                            unit="pt"
                             editable={!disabled}
-                            style={[styles.input, disabled && styles.inputDisabled]}
                             value={heading.size == null ? "" : String(heading.size)}
                             onChangeText={(v) => setHeadingValue(index, "size", v)}
                             keyboardType="decimal-pad"
-                            placeholderTextColor={colors.muted}
+                            accessibilityLabel={`${label} size in points`}
                           />
                         ) : (
                           <ChoiceSelect
                             title={`${label} · ${field.label}`}
                             disabled={disabled}
-                            value={heading[field.key]}
-                            onChange={(v) => setHeadingValue(index, field.key, v)}
+                            value={headingFieldDisplayValue(field.key, heading[field.key])}
+                            onChange={(v) =>
+                              setHeadingValue(index, field.key, headingFieldDisplayValue(field.key, v))
+                            }
                             options={field.options}
                           />
                         )}
@@ -602,6 +660,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     fontSize: 13,
     color: "#334155",
+  },
+  measureWrap: { position: "relative" },
+  measureInput: { paddingRight: 34 },
+  measureUnit: {
+    position: "absolute",
+    right: 10,
+    top: 6,
+    height: 40,
+    textAlignVertical: "center",
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.4,
+    textTransform: "uppercase",
+    color: colors.muted,
+    lineHeight: 40,
   },
   inputDisabled: { backgroundColor: "#f8fafc" },
   area: { height: 76, paddingTop: 8, paddingBottom: 8 },

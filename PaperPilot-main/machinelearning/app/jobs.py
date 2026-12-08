@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -222,8 +223,8 @@ def run_analyze_job(
         # Every concurrent user gets the same progress path — no slot queue.
         job_store.set_stage(job_id, JobStage.parsing, 4, "Downloading document")
         raw = _load_document_bytes(document_url, document_base64)
-        job_store.set_stage(job_id, JobStage.parsing, 12, "Checking the file")
-        # Free 15 MB · Premium 45 MB · Pro 120 MB (parsed in page chunks below).
+        job_store.set_stage(job_id, JobStage.parsing, 12, "Reading your document")
+        # Free 15 MB · Premium 45 MB · Pro 120 MB. PDF column guard shares the parse pass.
         file_type = validate_document(filename, raw, plan_upload_byte_limit(tier))
 
         page_chunk = max(1, int(getattr(settings, "analysis_page_chunk", 20) or 20))
@@ -233,15 +234,15 @@ def run_analyze_job(
             percent = 16 + int(span * done / max(total, 1))
             if total <= page_chunk:
                 noun = "page" if total == 1 else "pages"
-                message = f"Parsing {done} of {total} {noun}"
+                message = f"Reading {done} of {total} {noun}"
             else:
                 chunk_i = (max(done, 1) - 1) // page_chunk + 1
                 chunk_n = (total + page_chunk - 1) // page_chunk
                 start = (chunk_i - 1) * page_chunk + 1
                 end = min(chunk_i * page_chunk, total)
                 message = (
-                    f"Parsing chunk {chunk_i} of {chunk_n} "
-                    f"(pages {start}–{end}, {done}/{total})"
+                    f"Reading pages {start}–{end} "
+                    f"({done}/{total})"
                 )
             job_store.set_stage(job_id, JobStage.parsing, percent, message)
 
@@ -253,6 +254,10 @@ def run_analyze_job(
         )
 
         def on_check(done: int, total: int, label: str) -> None:
+            # Enrichment / scoring copy must advance past "Checking formatting rules".
+            if re.search(r"writing|explanation|scor|summar", label or "", re.I):
+                job_store.set_stage(job_id, JobStage.scoring, 88, label)
+                return
             percent = 48 + int(36 * done / max(total, 1))
             if total > 1:
                 message = f"{label} · check {done} of {total}"
@@ -274,6 +279,13 @@ def run_analyze_job(
         job_store.complete(job_id, scan)
     except DocumentError as exc:
         job_store.fail(job_id, str(exc))
+    except KeyError as exc:
+        key = exc.args[0] if exc.args else "?"
+        job_store.fail(
+            job_id,
+            f"Analysis failed while scoring “{key}”. "
+            "The format checker hit an internal category mismatch — re-save mechanics and re-run.",
+        )
     except Exception as exc:
         job_store.fail(job_id, f"Analysis failed: {exc}")
 

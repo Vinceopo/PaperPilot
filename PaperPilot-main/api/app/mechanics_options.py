@@ -21,7 +21,12 @@ PAGE_POSITIONS = (
 CHAPTER_FIRST_HIDDEN = "No page number shown"
 CHAPTER_FIRST_SAME = "Same position as other pages"
 CHAPTER_FIRST_BOTTOM_CENTER = "Bottom center"
-CHAPTER_FIRST_PAGE_OPTIONS = (CHAPTER_FIRST_HIDDEN, CHAPTER_FIRST_SAME, CHAPTER_FIRST_BOTTOM_CENTER)
+# Keep hide/same, then every Position choice (except manuscript-wide "No page numbers").
+CHAPTER_FIRST_PAGE_OPTIONS = (
+    CHAPTER_FIRST_HIDDEN,
+    CHAPTER_FIRST_SAME,
+    *(position for position in PAGE_POSITIONS if position != PAGE_NO_NUMBERS),
+)
 
 TITLE_HIDDEN_COUNTED = "Hidden but counted"
 TITLE_HIDDEN_NOT_COUNTED = "Hidden and not counted"
@@ -257,25 +262,35 @@ def canonical_chapter_first_page(value) -> str:
     if _rule_unset(value):
         return ""
     text = _text(value)
-    if re.search(r"\b(bottom|lower|footer)\b", text) and re.search(r"cent(?:er|re)|middle", text):
-        return CHAPTER_FIRST_BOTTOM_CENTER
-    if re.search(r"\b(no|not|without|hidden|hide|suppress\w*|omit\w*|none)\b", text):
+    vertical, horizontal = page_position_parts(value)
+    has_pos = bool(vertical and horizontal)
+    # "Same position…" before hide/position so legacy wording stays stable.
+    if re.search(r"\bsame\b", text) and not has_pos:
+        return CHAPTER_FIRST_SAME
+    # Hide/omit without an explicit corner — "No page number shown".
+    if re.search(r"\b(no|not|without|hidden|hide|suppress\w*|omit\w*|none)\b", text) and not has_pos:
         return CHAPTER_FIRST_HIDDEN
-    if re.search(r"\b(same|shown|show|numbered|visible|display\w*)\b", text):
+    if has_pos:
+        label = f"{vertical.title()} {horizontal}"
+        return CHAPTER_FIRST_BOTTOM_CENTER if label == CHAPTER_FIRST_BOTTOM_CENTER else label
+    if re.search(r"\b(shown|show|numbered|visible|display\w*)\b", text):
         return CHAPTER_FIRST_SAME
     return " ".join(str(value).split())
 
 
 def chapter_first_page_rule(value) -> str | None:
-    """'hidden', 'same', 'bottom_center', or None when nothing is required (NA / unset)."""
+    """'hidden', 'same', 'top_left'…'bottom_right', or None when unset / NA."""
     canonical = canonical_chapter_first_page(value)
     if not canonical:
         return None
     if canonical == CHAPTER_FIRST_SAME:
         return "same"
-    if canonical == CHAPTER_FIRST_BOTTOM_CENTER:
-        return "bottom_center"
-    # Older saved formats stored any wording here and meant "hide it".
+    if canonical == CHAPTER_FIRST_HIDDEN:
+        return "hidden"
+    vertical, horizontal = page_position_parts(canonical)
+    if vertical and horizontal:
+        return f"{vertical}_{horizontal}"
+    # Older saved formats stored free wording here and meant "hide it".
     return "hidden"
 
 

@@ -268,7 +268,7 @@ class MechanicsExtractionTests(unittest.TestCase):
         self.assertEqual(loc0.get("page_height"), 792)
         self.assertIn("explanation", loc0)
         self.assertEqual([item["section"] for item in result["sections"]], [
-            "Fonts", "Margins", "Indentation", "Spacing", "Alignment", "Pagination", "Citations",
+            "Fonts", "Margins", "Indentation", "Spacing", "Alignment", "Pagination", "Captions", "Citations",
         ])
         fonts = next(item for item in result["sections"] if item["section"] == "Fonts")
         self.assertEqual(fonts["formatting_score"], 0)
@@ -327,13 +327,14 @@ class MechanicsExtractionTests(unittest.TestCase):
 
         text = parse_document(build_sample_mechanics_docx(), "docx")["text"]
         rules = normalize_mechanics_rules(derive_mechanics_rules(text))
+        # body_numbering / chapter_markers were removed from Format Fields; normalize drops them.
         self.assertEqual(rules["pagination"], {
             "position": "Top right",
             "first_page_of_chapter": "Same position as other pages",
             "title_page": "Number shown",
-            "body_numbering": "Arabic, continuous",
-            "chapter_markers": ["chapter_roman", "chapter_arabic"],
         })
+        self.assertNotIn("body_numbering", rules["pagination"])
+        self.assertNotIn("chapter_markers", rules["pagination"])
         self.assertEqual(rules["font"]["heading_styles"]["heading1"], {"bold": True, "case": "title", "alignment": "center"})
         self.assertEqual(rules["word_spacing"], "One space between words and after periods")
         self.assertEqual(rules["paper"]["landscape_pages"], "Allowed for tables and figures")
@@ -608,8 +609,9 @@ class MechanicsExtractionTests(unittest.TestCase):
         self.assertEqual(pagination["first_page_of_chapter"], "No page number shown")
         self.assertEqual(pagination["title_page"], "Hidden but counted")
         self.assertEqual(pagination["preliminary_style"], "Lowercase Roman (i, ii, iii)")
-        self.assertEqual(pagination["body_numbering"], "Arabic, restart at 1 on Chapter 1")
-        self.assertEqual(pagination["chapter_markers"], ["chapter_arabic"])
+        # Body numbering + chapter markers are no longer extracted into Format Fields.
+        self.assertNotIn("body_numbering", pagination)
+        self.assertNotIn("chapter_markers", pagination)
         self.assertIn("new chapter", rules["page_break_requirements"][0].lower())
         self.assertRegex(rules["table_layout_requirements"][0], r"(?i)caption|number")
         self.assertRegex(rules["figure_layout_requirements"][0], r"(?i)caption")
@@ -2072,6 +2074,44 @@ class PersistenceTests(FirebaseTestCase):
         compliance_db._reference("/paperpilot/subscriptions/owner").update({"scans_used": 3})
         self.assertEqual(compliance_db.cancel_user_subscription("owner")["used"], 3)
 
+    def test_paid_expiry_blocks_free_scans_for_one_month(self):
+        # Activate Premium then expire the paid window.
+        snap = self._activate()
+        self.assertEqual(snap["tier"], "premium")
+        free_cap = compliance_db._plan_limit("free")
+        # Force coverage closed without going through cancel (cancel still refills).
+        compliance_db._reference("/paperpilot/subscriptions/owner").update(
+            {
+                "renews_at": "2000-01-01T00:00:00Z",
+                "billing_period_end": "2000-01-01T00:00:00Z",
+                "premium_ended": False,
+            }
+        )
+        expired = compliance_db.subscription_snapshot("owner")
+        self.assertEqual(expired["tier"], "free")
+        self.assertEqual(expired["status"], "expired")
+        self.assertEqual(expired["used"], free_cap)
+        self.assertEqual(expired["remaining"], 0)
+        # period_end is ~one month after downgrade, not a fresh calendar-month refill.
+        end = compliance_db._parse_iso(expired["period_end"] or expired["reset_at"])
+        start = compliance_db._parse_iso(expired["period_start"])
+        self.assertIsNotNone(end)
+        self.assertIsNotNone(start)
+        self.assertGreaterEqual((end - start).days, 27)
+        self.assertLessEqual((end - start).days, 32)
+        # Idempotent: second snapshot must not extend the block or zero used.
+        again = compliance_db.subscription_snapshot("owner")
+        self.assertEqual(again["period_end"], expired["period_end"])
+        self.assertEqual(again["used"], free_cap)
+        self.assertEqual(again["remaining"], 0)
+
+    def test_cancel_still_refills_fresh_free_allowance(self):
+        self._activate()
+        canceled = compliance_db.cancel_user_subscription("owner")
+        self.assertEqual(canceled["tier"], "free")
+        self.assertEqual(canceled["used"], 0)
+        self.assertEqual(canceled["remaining"], compliance_db._plan_limit("free"))
+
     def test_free_overshoot_does_not_refill_allowance(self):
         compliance_db.subscription_snapshot("owner")
         compliance_db._reference("/paperpilot/subscriptions/owner").update({"scans_used": 5})
@@ -2228,7 +2268,71 @@ class OtpTests(FirebaseTestCase):
 
 
 class OtpEmailTests(unittest.TestCase):
-    def test_each_code_is_delivered_only_to_its_requester(self):
+    def test_mailjet_is_preferred_over_smtp(self):
+        sent = []
+
+        def mailjet(to_email, subject, text, html):
+            sent.append(("mailjet", to_email, subject))
+
+        def smtp(to_email, subject, text, html):
+            sent.append(("smtp", to_email, subject))
+            raise AssertionError("SMTP must not run when Mailjet succeeds")
+
+        with (
+            patch.object(emailer.settings, "mailjet_api_key", "mj_public"),
+            patch.object(emailer.settings, "mailjet_secret_key", "mj_secret"),
+            patch.object(emailer.settings, "mailjet_from", "PaperPilot <vincebelleopo@gmail.com>"),
+            patch.object(emailer.settings, "resend_api_key", ""),
+            patch.object(emailer.settings, "smtp_host", "smtp.gmail.com"),
+            patch.object(emailer.settings, "smtp_user", "paperpilot.25@gmail.com"),
+            patch.object(emailer.settings, "smtp_password", "app-password"),
+            patch.object(emailer, "_send_via_mailjet", side_effect=mailjet),
+            patch.object(emailer, "_send_via_smtp", side_effect=smtp),
+        ):
+            emailer.send_otp_email("anyone@outlook.com", "444444", "verify_email")
+
+        self.assertEqual(
+            sent,
+            [("mailjet", "anyone@outlook.com", "444444 is your PaperPilot verification code")],
+        )
+
+    def test_gmail_resend_from_uses_smtp_for_every_recipient(self):
+        """Gmail cannot be a Resend FROM for arbitrary inboxes — SMTP must deliver all OTPs."""
+        sent = []
+
+        def resend(to_email, subject, text, html):
+            sent.append(("resend", to_email, subject))
+            raise AssertionError("Resend must not run when FROM is Gmail")
+
+        def smtp(to_email, subject, text, html):
+            sent.append(("smtp", to_email, subject))
+
+        with (
+            patch.object(emailer.settings, "mailjet_api_key", ""),
+            patch.object(emailer.settings, "mailjet_secret_key", ""),
+            patch.object(emailer.settings, "mailjet_from", ""),
+            patch.object(emailer.settings, "resend_api_key", "re_test"),
+            patch.object(emailer.settings, "resend_from", "PaperPilot <paperpilot.25@gmail.com>"),
+            patch.object(emailer.settings, "smtp_host", "smtp.gmail.com"),
+            patch.object(emailer.settings, "smtp_user", "paperpilot.25@gmail.com"),
+            patch.object(emailer.settings, "smtp_password", "app-password"),
+            patch.object(emailer, "_send_via_resend", side_effect=resend),
+            patch.object(emailer, "_send_via_smtp", side_effect=smtp),
+        ):
+            emailer.send_otp_email("owner@example.com", "111111", "verify_email")
+            emailer.send_otp_email("jemusu2002@gmail.com", "222222", "verify_email")
+            emailer.send_otp_email("anyone@outlook.com", "333333", "reset_password")
+
+        self.assertEqual(
+            sent,
+            [
+                ("smtp", "owner@example.com", "111111 is your PaperPilot verification code"),
+                ("smtp", "jemusu2002@gmail.com", "222222 is your PaperPilot verification code"),
+                ("smtp", "anyone@outlook.com", "333333 is your PaperPilot password reset code"),
+            ],
+        )
+
+    def test_verified_resend_domain_falls_back_to_smtp_per_recipient(self):
         sent = []
 
         def resend(to_email, subject, text, html):
@@ -2240,8 +2344,14 @@ class OtpEmailTests(unittest.TestCase):
             sent.append(("smtp", to_email, subject))
 
         with (
+            patch.object(emailer.settings, "mailjet_api_key", ""),
+            patch.object(emailer.settings, "mailjet_secret_key", ""),
+            patch.object(emailer.settings, "mailjet_from", ""),
             patch.object(emailer.settings, "resend_api_key", "re_test"),
+            patch.object(emailer.settings, "resend_from", "PaperPilot <noreply@paperpilot.app>"),
             patch.object(emailer.settings, "smtp_host", "smtp.example.com"),
+            patch.object(emailer.settings, "smtp_user", "mailer@example.com"),
+            patch.object(emailer.settings, "smtp_password", "secret"),
             patch.object(emailer, "_send_via_resend", side_effect=resend),
             patch.object(emailer, "_send_via_smtp", side_effect=smtp),
         ):

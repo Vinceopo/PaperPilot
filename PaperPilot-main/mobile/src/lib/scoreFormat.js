@@ -32,6 +32,23 @@ export function formatScore(value, digits = 1) {
 }
 
 /**
+ * Overall compliance integer for display.
+ * Never round up to 100 when findings remain or the raw mean is imperfect —
+ * floor instead so 99.6 with issues shows 99, not 100.
+ * Shows 100 only when there are zero issues and the score is truly 100.
+ */
+export function formatOverallScore(value, { issueCount = 0 } = {}) {
+  if (!hasValue(value)) return "-";
+  const n = Math.max(0, Math.min(100, Number(value)));
+  const issues = Math.max(0, Math.round(Number(issueCount) || 0));
+  if (issues > 0) {
+    return String(Math.min(99, Math.floor(n)));
+  }
+  if (n >= 100 - 1e-9) return "100";
+  return String(Math.floor(n));
+}
+
+/**
  * Round shares of one whole so the displayed values still add up to exactly 100
  * (largest-remainder method). Rounding each share on its own can show 99.9 or 100.1.
  * Inputs that are not shares of one whole are rounded individually.
@@ -142,11 +159,16 @@ export function resolveCategoryUnitDisplays(rows = []) {
       : null;
     const displayIssueCount = occurrenceIssues != null ? occurrenceIssues : nonCompliant;
     const displayScore = compliancePercentFromUnits(total, nonCompliant);
+    const rawUndetermined = row.unitsUndetermined ?? row.units_undetermined;
+    const undetermined = hasValue(rawUndetermined)
+      ? Math.max(0, Math.round(Number(rawUndetermined)))
+      : 0;
     return {
       ...row,
       displayTotal: total,
       displayCompliant: compliant,
       displayNonCompliant: nonCompliant,
+      displayUndetermined: undetermined,
       displayIssueCount,
       displayScore: displayScore != null ? displayScore : hasValue(row.score) ? Number(row.score) : null,
     };
@@ -172,6 +194,8 @@ export function sumCategoryNonCompliant(rows = []) {
 /**
  * Header Total / Compliant / Non-Compliant must equal the sum of category cards.
  * Prefer category sums whenever any category reports units; otherwise use overall.
+ * These are formatting-unit counts (same basis as category rings). Issue Tracing
+ * card totals stay separate so leftover issue-card gaps never look "compliant".
  */
 export function reconcileDisplayedUnits(overall = {}, categoryDisplays = []) {
   const fromOverall = resolveUnitCounts(overall);
@@ -202,13 +226,39 @@ export function reconcileDisplayedUnits(overall = {}, categoryDisplays = []) {
 }
 
 /**
- * Category card subtitle. ``issueCount`` is Issue Tracing occurrences (not failed units).
+ * @deprecated Public results use reconcileDisplayedUnits (failed units) so
+ * Compliant/Non-Compliant match category rings. Kept for older callers/tests.
  */
-export function formatCategoryIssuesDetail(issueCount, total) {
+export function alignHeaderTilesToTracedIssues(unitTiles = {}, issueTotal = 0) {
+  const checked = hasValue(unitTiles?.total)
+    ? Math.max(0, Math.round(Number(unitTiles.total)))
+    : 0;
+  const failed = hasValue(unitTiles?.nonCompliant)
+    ? Math.min(checked, Math.max(0, Math.round(Number(unitTiles.nonCompliant))))
+    : 0;
+  // Ignore issueTotal for display math — issue cards are listed in Issue Tracing.
+  void issueTotal;
+  return {
+    total: checked,
+    compliant: Math.max(0, checked - failed),
+    nonCompliant: failed,
+  };
+}
+
+/**
+ * Category card subtitle for findings vs units checked.
+ * `issueCount` must be the same traced Issue Tracing cards for that category
+ * (Score Breakdown and Issue tracing & XAI stay in sync). Ring % still uses
+ * failed units separately.
+ */
+export function formatCategoryIssuesDetail(issueCount, total, undetermined) {
   if (!hasValue(total)) return null;
   const issues = hasValue(issueCount) ? Math.max(0, Math.round(Number(issueCount))) : 0;
   const units = Math.max(0, Math.round(Number(total)));
-  return `${formatCount(issues)} ${plural(issues, "issue")} found on ${formatCount(units)} total ${plural(units, "unit")} checked`;
+  const base = `${formatCount(issues)} ${plural(issues, "issue")} found on ${formatCount(units)} total ${plural(units, "unit")} checked`;
+  const skipped = hasValue(undetermined) ? Math.max(0, Math.round(Number(undetermined))) : 0;
+  if (skipped <= 0) return base;
+  return `${base} · ${formatCount(skipped)} ${plural(skipped, "line")} not evaluated`;
 }
 
 export function plural(count, word, pluralWord = `${word}s`) {

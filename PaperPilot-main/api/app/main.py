@@ -91,7 +91,7 @@ from app.mechanics_validate import (
     apply_ignored_fields_to_rules,
     assert_mechanics_rules_ready,
 )
-from app.emailer import email_delivery_configured, send_otp_email
+from app.emailer import email_delivery_configured, mail_status, send_otp_email
 from app.firebase_admin_app import admin_auth
 from app.gemini_client import analyze_with_gemini
 from app.mechanics_gemini import understand_mechanics_with_gemini
@@ -148,11 +148,15 @@ init_db()
 init_compliance_db()
 
 # Local web (Vite) + Expo / LAN + Vercel. Credentials are not required for /analyze.
+# Always allow APP_PUBLIC_URL so a new Vercel hostname works even before CORS_ORIGINS is updated.
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+public_origin = (settings.app_public_url or "").strip().rstrip("/")
+if public_origin and public_origin not in origins:
+    origins.append(public_origin)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins or ["*"],
-    # localhost + private LAN IPs + Vercel previews
+    # localhost + private LAN IPs + Vercel production/preview hosts
     allow_origin_regex=(
         r"https?://("
         r"localhost|127\.0\.0\.1|"
@@ -185,6 +189,7 @@ def health():
         "ok": True,
         "service": "paperpilot-api",
         "s3": s3_configured(),
+        "mail": mail_status(),
     }
 
 
@@ -487,7 +492,10 @@ async def mechanics_extract(
                 "Use a text-based PDF or DOCX (not a scanned image-only PDF)."
             )
         paragraphs = parsed.get("paragraphs") if isinstance(parsed.get("paragraphs"), list) else []
-        rules = apply_template_extract_guards(derive_mechanics_rules(text), text, paragraphs)
+        sections = parsed.get("sections") if isinstance(parsed.get("sections"), list) else []
+        rules = apply_template_extract_guards(
+            derive_mechanics_rules(text), text, paragraphs, sections
+        )
         rules = _clamp_citation_style_for_plan(rules, uid)
         assert_mechanics_guide(text, rules)
         style_names = sorted(
@@ -502,6 +510,7 @@ async def mechanics_extract(
             normalize_mechanics_rules(understood.get("rules") or rules),
             text,
             paragraphs,
+            sections,
         )
         rules = _clamp_citation_style_for_plan(rules, uid)
         assist_items = understood.get("assist_items") or []
@@ -609,7 +618,10 @@ async def mechanics_create(
         if not item_name:
             raise DocumentError("A mechanics name is required.")
         paragraphs = parsed.get("paragraphs") if isinstance(parsed.get("paragraphs"), list) else []
-        rules = apply_template_extract_guards(derive_mechanics_rules(text), text, paragraphs)
+        sections = parsed.get("sections") if isinstance(parsed.get("sections"), list) else []
+        rules = apply_template_extract_guards(
+            derive_mechanics_rules(text), text, paragraphs, sections
+        )
         rules = _clamp_citation_style_for_plan(rules, uid)
         assert_mechanics_guide(text, rules)
         style_names = sorted(
@@ -624,6 +636,7 @@ async def mechanics_create(
             normalize_mechanics_rules(understood.get("rules") or rules),
             text,
             paragraphs,
+            sections,
         )
         rules = _clamp_citation_style_for_plan(rules, uid)
         item = create_mechanics(
@@ -896,25 +909,14 @@ def compliance_scan_create(
                     "Upload the document again, then run the scan."
                 ),
             )
-        # Gateway fetches bytes from S3 (public URL) and forwards base64 to ML.
-        try:
-            raw_bytes, _hint = fetch_s3_bytes(document_url)
-        except S3StorageError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
-        except Exception:
-            raise HTTPException(
-                status_code=502,
-                detail=(
-                    "Your saved document could not be downloaded for analysis. "
-                    "No scan was used. Try again in a minute, or upload the file again."
-                ),
-            ) from None
+        # Prefer the stored URL so large Pro PDFs are not re-encoded as multi‑MB
+        # base64 JSON to ML (that transfer often stalls or times out).
         scan_id = str(uuid.uuid4())
         try:
             create_analyze_job(
                 job_id=scan_id,
-                document_url=None,
-                document_base64=base64.b64encode(raw_bytes).decode("ascii"),
+                document_url=document_url,
+                document_base64=None,
                 filename=version.get("source_filename") or "document.pdf",
                 mechanics_rules=_scan_rules(
                     mechanics["rules"], mechanics.get("ignored_fields")
@@ -1080,7 +1082,7 @@ def subscription_subscribe(body: SubscribeRequest, uid: str = Depends(authentica
         billing_period = "monthly"
     tier = "pro" if plan == "pro" else "premium"
 
-    base = (settings.app_public_url or "https://paperpilotph.vercel.app").rstrip("/")
+    base = (settings.app_public_url or "https://paperpilotphh.vercel.app").rstrip("/")
     # Mobile checkouts land on a web page that hands control back to the app.
     app_return = "&app=1" if body.return_to == "app" else ""
     success_url = f"{base}/?billing=success{app_return}"
@@ -1537,13 +1539,27 @@ def auth_otp_send(body: OtpSendRequest):
         send_otp_email(email, code, body.purpose)
     except Exception as exc:
         log.error("OTP email to %s failed: %s", email, exc)
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                "We couldn't send the verification email right now. "
-                "Please try again in a few minutes."
-            ),
-        ) from exc
+        detail = (
+            "We couldn't send the verification email right now. "
+            "Please try again in a few minutes."
+        )
+        err = str(exc).lower()
+        if "mailjet" in err:
+            detail = (
+                "We couldn't deliver the verification email via Mailjet. "
+                "Check MAILJET_* keys and that MAILJET_FROM is a verified sender."
+            )
+        elif "resend" in err and ("domain" in err or "gmail" in err or "resend.dev" in err):
+            detail = (
+                "We couldn't deliver the verification email. "
+                "Configure Mailjet, verify a custom domain in Resend, or use SMTP."
+            )
+        elif "smtp" in err and ("login" in err or "auth" in err or "closed" in err or "timed out" in err):
+            detail = (
+                "We couldn't deliver the verification email. "
+                "Check SMTP credentials, or use Mailjet / Resend with a verified sender."
+            )
+        raise HTTPException(status_code=502, detail=detail) from exc
     minutes = max(1, ttl // 60)
     payload = {
         "ok": True,

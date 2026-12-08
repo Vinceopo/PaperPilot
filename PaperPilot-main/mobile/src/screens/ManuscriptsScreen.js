@@ -142,7 +142,7 @@ export default function ManuscriptsScreen({ navigation }) {
   function onUploadNew() {
     // Clear any open results first, then open Upload at step 1 (Format Mechanics).
     handleBackToDashboard();
-    navigation.navigate("Upload", { fresh: true });
+    navigation.navigate("Upload", { fresh: true, face: "analyze" });
   }
 
   async function onOpenResult(manuscript, version) {

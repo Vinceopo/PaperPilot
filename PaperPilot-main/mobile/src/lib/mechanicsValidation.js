@@ -277,7 +277,8 @@ export function ignoredFieldsFromForm(form) {
 
 /**
  * After extract: set every empty Format Field to IGNORE so missing guide rules
- * auto-pass (nothing to enforce). Extracted values are left unchanged.
+ * are excluded from checking, scoring, and Score Breakdown (not a pass).
+ * Extracted values are left unchanged.
  * Headings stay empty when unset - empty already means skip in the UI.
  */
 export function fillEmptyFieldsWithIgnore(form) {

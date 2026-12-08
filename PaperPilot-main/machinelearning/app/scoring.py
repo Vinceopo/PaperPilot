@@ -8,15 +8,19 @@ Vocabulary
 ----------
 formatting unit
     One measured element inside a category (a text line or a heading's style for Fonts,
-    one page side for Margins, the first line of a multi-line paragraph for Indentation,
-    a pair of adjacent lines or a paragraph's word spacing for Spacing, a long body line
-    for Alignment, one page-number placement for Pagination).
+    one set measurable page side for Margins (top/bottom/left/right/header/footer; gutter folds into left),
+    the first line of a multi-line paragraph for Indentation,
+    each visual line (DOCX) or each pair of adjacent visual lines (PDF) for Spacing,
+    a long body line for Alignment, one page-number placement for Pagination).
     A unit either passes or fails its category's rule.
+    Captions units are caption lines (style/form) and table/figure objects (placement)
+    when table/figure layout rules are set.
 issue occurrence
     One detected violation of one issue type at one location. A failed unit produces at
-    least one occurrence and may produce several (a line in the wrong font family *and*
+    least one occurrence and may produce several (a word in the wrong font family *and*
     size is one failed Fonts unit but two occurrences). Some checks are document-level and
-    produce occurrences without any unit (paper size/orientation, captions). Citations use marker-line units when a style is set.
+    produce occurrences without any unit (paper size/orientation). Citations use marker-line
+    units when a style is set. Captions use caption-line and object-placement units.
 
 Percentages are returned at full precision as ``{value, numerator, denominator, meaning}``;
 ``value`` is ``None`` when the denominator is 0. Rounding is a display concern.
@@ -29,7 +33,16 @@ import logging
 logger = logging.getLogger(__name__)
 
 SCORING_VERSION = "units-v2"
-BREAKDOWN_ORDER = ("Fonts", "Margins", "Indentation", "Spacing", "Alignment", "Pagination", "Citations")
+BREAKDOWN_ORDER = (
+    "Fonts",
+    "Margins",
+    "Indentation",
+    "Spacing",
+    "Alignment",
+    "Pagination",
+    "Captions",
+    "Citations",
+)
 SEVERITIES = ("critical", "moderate", "minor")
 OTHER_CATEGORY = "Other"
 
@@ -75,6 +88,7 @@ def _normalized_severity(issue: dict) -> str:
 
 
 def _category_entry(name: str, stats, occurrences: int, issue_types: list[str], total_failed: int) -> dict:
+    undetermined = int(getattr(stats, "undetermined", 0) or 0)
     if bool(getattr(stats, "unreliable", False)):
         return {
             "category": name,
@@ -83,6 +97,7 @@ def _category_entry(name: str, stats, occurrences: int, issue_types: list[str], 
             "units_checked": 0,
             "units_passed": 0,
             "units_failed": 0,
+            "units_undetermined": 0,
             "score": pct_metric(0, 0, f"{name} units that passed / {name} units checked"),
             "failed_share": pct_metric(
                 0, total_failed, f"{name} failed units / failed units in all categories"
@@ -106,6 +121,7 @@ def _category_entry(name: str, stats, occurrences: int, issue_types: list[str], 
         "units_checked": checked,
         "units_passed": passed,
         "units_failed": failed,
+        "units_undetermined": undetermined,
         "score": pct_metric(passed, checked, f"{name} units that passed / {name} units checked"),
         "failed_share": pct_metric(
             failed, total_failed, f"{name} failed units / failed units in all categories"
@@ -139,6 +155,7 @@ def build_scoring_payload(stats: dict, issues: list[dict]) -> dict:
     total_checked = sum(int(getattr(stats.get(n), "checked", 0) or 0) for n in BREAKDOWN_ORDER)
     total_failed = sum(int(getattr(stats.get(n), "failed", 0) or 0) for n in BREAKDOWN_ORDER)
     total_passed = total_checked - total_failed
+    total_undetermined = sum(int(getattr(stats.get(n), "undetermined", 0) or 0) for n in BREAKDOWN_ORDER)
 
     categories = [
         _category_entry(
@@ -197,7 +214,12 @@ def build_scoring_payload(stats: dict, issues: list[dict]) -> dict:
 
     scoring = {
         "version": SCORING_VERSION,
-        "units": {"checked": total_checked, "passed": total_passed, "failed": total_failed},
+        "units": {
+            "checked": total_checked,
+            "passed": total_passed,
+            "failed": total_failed,
+            "undetermined": total_undetermined,
+        },
         "passed_pct": pct_metric(total_passed, total_checked, "units passed / units checked"),
         "failed_pct": pct_metric(total_failed, total_checked, "units failed / units checked"),
         "overall": overall,
@@ -248,6 +270,7 @@ def build_sections(scoring: dict) -> list[dict]:
             "units_checked": item["units_checked"],
             "units_passed": item["units_passed"],
             "units_failed": item["units_failed"],
+            "units_undetermined": item.get("units_undetermined", 0),
             "issue_count": item["issue_occurrences"],
             "issues": item["issue_types"],
             "notice": item.get("notice"),

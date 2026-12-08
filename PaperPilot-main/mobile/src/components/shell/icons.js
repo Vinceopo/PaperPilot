@@ -44,6 +44,53 @@ export function UploadIcon({ size = 14, color = "#ffffff" }) {
   );
 }
 
+/** Lucide: file-stack — My Manuscripts */
+export function FileStackIcon({ size = 16, color = "#94a3b8" }) {
+  return (
+    <StrokeIcon size={size} color={color}>
+      <Path d="M11 21a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1" />
+      <Path d="M16 16a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1" />
+      <Path d="M21 6a2 2 0 0 0-.586-1.414l-2-2A2 2 0 0 0 17 2h-3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1z" />
+    </StrokeIcon>
+  );
+}
+
+/** Lucide: scroll-text — Choose a Format & Analyze */
+export function ScrollTextIcon({ size = 16, color = "#94a3b8" }) {
+  return (
+    <StrokeIcon size={size} color={color}>
+      <Path d="M15 12h-5" />
+      <Path d="M15 8h-5" />
+      <Path d="M19 17V5a2 2 0 0 0-2-2H4" />
+      <Path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3" />
+    </StrokeIcon>
+  );
+}
+
+/** Lucide: file-pen-line — List of Uploaded Formats */
+export function FilePenLineIcon({ size = 16, color = "#94a3b8" }) {
+  return (
+    <StrokeIcon size={size} color={color}>
+      <Path d="M14.364 13.634a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506l4.013-4.009a1 1 0 0 0-3.004-3.004z" />
+      <Path d="M14.487 7.858A1 1 0 0 1 14 7V2" />
+      <Path d="M20 19.645V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l2.516 2.516" />
+      <Path d="M8 18h1" />
+    </StrokeIcon>
+  );
+}
+
+/** Lucide: file-up — Upload Mechanics */
+export function FileUpIcon({ size = 16, color = "#94a3b8" }) {
+  return (
+    <StrokeIcon size={size} color={color}>
+      <Path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" />
+      <Path d="M14 2v5a1 1 0 0 0 1 1h5" />
+      <Path d="M12 12v6" />
+      <Path d="m15 15-3-3-3 3" />
+    </StrokeIcon>
+  );
+}
+
 export function TrashIcon({ size = 16, color = "#64748b" }) {
   return (
     <StrokeIcon size={size} color={color}>

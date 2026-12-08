@@ -7,6 +7,7 @@ import {
   compliancePercentFromUnits,
   formatCount,
   formatPct as pctLabel,
+  formatOverallScore,
   formatScore,
   hasValue,
   plural,
@@ -85,7 +86,9 @@ export default function ScanSummaryModal({
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-center">
             <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Overall</p>
             <p className="mt-1 text-2xl font-extrabold text-[#172033]">
-              {hasValue(overall) ? `${formatScore(overall, 0)}%` : "-"}
+              {hasValue(overall)
+                ? `${formatOverallScore(overall, { issueCount })}%`
+                : "-"}
             </p>
           </div>
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-3 text-center">

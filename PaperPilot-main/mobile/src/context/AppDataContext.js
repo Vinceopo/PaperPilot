@@ -33,7 +33,13 @@ import {
 } from "../api";
 import { isServerId, mapComplianceScanToResult, scanTargetIds } from "../lib/scanMapper";
 import { supportedCitationStyle } from "../lib/formatMechanicsForm";
-import { isPaidTier, planLimit } from "../lib/plans";
+import {
+  applySuccessfulScanUsage,
+  isPaidTier,
+  normalizeTier,
+  planLimit,
+  scanAllowance,
+} from "../lib/plans";
 import { useScanFlow } from "../hooks/useScanFlow";
 import { latestVersion } from "../lib/scoreBand";
 import {
@@ -135,7 +141,16 @@ export function AppDataProvider({ children }) {
     // After PayMongo confirm, an in-flight GET /subscription often still returns Free.
     // That stale snapshot must not wipe the paid plan from the header / scan limits.
     // A newer Free snapshot (explicit cancel, or period ended) is still allowed through.
-    if (!opts.allowDowngrade && isPaidTier(currentTier) && !isPaidTier(nextTier)) {
+    // WHY: expired Free must replace cached Premium so Analyze and Subscription agree.
+    const nextStatus = String(next.status || "").toLowerCase();
+    const serverEndedPaid =
+      nextStatus === "expired" || nextStatus === "canceled" || nextStatus === "cancelled";
+    if (
+      !opts.allowDowngrade &&
+      !serverEndedPaid &&
+      isPaidTier(currentTier) &&
+      !isPaidTier(nextTier)
+    ) {
       const curStamp = subscriptionStamp(current);
       const nextStamp = subscriptionStamp(next);
       if (!(curStamp && nextStamp && nextStamp > curStamp)) {
@@ -143,11 +158,30 @@ export function AppDataProvider({ children }) {
       }
     }
 
+    // A GET /subscription that races ahead of Firebase scan credit must not undo a
+    // fresher local used count (Free remaining flashing after a successful scan).
+    let resolved = next;
+    if (!opts.allowDowngrade && current && normalizeTier(nextTier) === normalizeTier(currentTier)) {
+      const curUsed = Math.max(0, Number(current.used ?? current.scans_used) || 0);
+      const nextUsed = Math.max(0, Number(next.used ?? next.scans_used) || 0);
+      const samePeriod =
+        String(current.period_end || current.reset_at || "") ===
+        String(next.period_end || next.reset_at || "");
+      if (samePeriod && nextUsed < curUsed) {
+        const limit = Math.max(0, Number(next.limit) || planLimit(nextTier) || 0);
+        resolved = {
+          ...next,
+          used: curUsed,
+          remaining: Math.max(0, limit - curUsed),
+        };
+      }
+    }
+
     subscriptionAppliedRef.current = order;
-    subscriptionRef.current = next;
-    setSubscription(next);
+    subscriptionRef.current = resolved;
+    setSubscription(resolved);
     subscriptionLoadedRef.current = auth?.currentUser?.uid || "";
-    void writeCachedSubscription(auth?.currentUser?.uid, next);
+    void writeCachedSubscription(auth?.currentUser?.uid, resolved);
     return true;
   }, []);
   const authUidRef = useRef("");
@@ -376,6 +410,50 @@ export function AppDataProvider({ children }) {
     };
   }, [user?.uid]);
 
+  // Refresh scan allowance as soon as a live scan finishes (stage "done"), not only
+  // after the analyzing animation advances to results — otherwise Free remaining lags.
+  const countedScanRef = useRef("");
+  useEffect(() => {
+    if (!user) return undefined;
+    const stage = String(scanFlow.analyzeProgress?.stage || "").toLowerCase();
+    const liveDone =
+      Boolean(scanFlow.result) && stage === "done" && scanFlow.step === "analyzing";
+    const onResults = scanFlow.step === "summary" || scanFlow.step === "results";
+    if (!liveDone && !onResults) return undefined;
+
+    const scanKey =
+      String(scanFlow.result?.scanId || scanFlow.result?.id || scanFlow.result?.documentId || "") +
+      ":" +
+      String(scanFlow.result?.versionId || scanFlow.versionNumber || "");
+
+    if (liveDone && scanKey && scanKey !== countedScanRef.current) {
+      countedScanRef.current = scanKey;
+      const optimistic = applySuccessfulScanUsage(subscriptionRef.current);
+      if (optimistic) {
+        storeSubscription(optimistic, nextSubscriptionTicket(), { allowUsageBump: true });
+      }
+    }
+
+    let cancelled = false;
+    const ticket = nextSubscriptionTicket();
+    getSubscription()
+      .then((next) => {
+        if (!cancelled) storeSubscription(next, ticket);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    scanFlow.step,
+    scanFlow.result,
+    scanFlow.analyzeProgress?.stage,
+    scanFlow.versionNumber,
+    user,
+    nextSubscriptionTicket,
+    storeSubscription,
+  ]);
+
   useEffect(() => {
     // Only a fresh scan is saved; reopening a stored result must not add a version.
     if (!scanFlow.persistScan) return;
@@ -391,10 +469,6 @@ export function AppDataProvider({ children }) {
       return next;
     });
     appendNotifications(notificationFromScan(scanFlow.result, scanFlow.versionNumber));
-    const ticket = nextSubscriptionTicket();
-    void getSubscription()
-      .then((data) => storeSubscription(data, ticket))
-      .catch(() => {});
   }, [scanFlow.step, scanFlow.result, scanFlow.versionNumber, scanFlow.persistScan, user?.uid, libraryUid]);
 
   // Ensure the API has a database profile the first time it is requested.
@@ -612,23 +686,35 @@ export function AppDataProvider({ children }) {
         assistItems: payload.assist_items || payload.assistItems,
       });
       mechanicsChangeRef.current += 1;
-      if (created?.id) {
+      const savedProfile = created?.id
+        ? {
+            ...created,
+            rules: created.rules || payload.rules || {},
+            ignored_fields: Array.isArray(created.ignored_fields)
+              ? created.ignored_fields
+              : Array.isArray(payload.ignored_fields)
+                ? payload.ignored_fields
+                : Array.isArray(payload.ignoredFields)
+                  ? payload.ignoredFields
+                  : [],
+          }
+        : null;
+      if (savedProfile?.id) {
         setMechanics((current) => {
-          const next = [created, ...current.filter((item) => item.id !== created.id)];
+          const next = [savedProfile, ...current.filter((item) => item.id !== savedProfile.id)];
           const uid = auth?.currentUser?.uid;
           if (uid) void saveCachedMechanics(next, uid);
           return next;
         });
-        setSelectedMechanicsId(created.id);
+        setSelectedMechanicsId(savedProfile.id);
       }
       try {
         const data = await listMechanics();
         const listed = withoutDeletedMechanics(itemsFrom(data, "mechanics"));
-        const merged =
-          created?.id && !listed.some((item) => item.id === created.id)
-            ? [created, ...listed]
-            : listed;
-        applyMechanicsList(merged, { allowEmpty: false, preferId: created?.id || "" });
+        const merged = savedProfile?.id
+          ? [savedProfile, ...listed.filter((item) => item.id !== savedProfile.id)]
+          : listed;
+        applyMechanicsList(merged, { allowEmpty: false, preferId: savedProfile?.id || "" });
       } catch {
         // The saved format is already on screen; the next refresh brings the full list.
       }
@@ -649,9 +735,9 @@ export function AppDataProvider({ children }) {
     });
   }
 
-  async function onMechanicsUpdateProfile(mechanicsId, payload) {
-    setMechanicsBusy(true);
-    setError("");
+  async function onMechanicsUpdateProfile(mechanicsId, payload, { quiet = false } = {}) {
+    if (!quiet) setMechanicsBusy(true);
+    if (!quiet) setError("");
     try {
       const updated = await updateMechanicsProfile(mechanicsId, {
         name: payload.name,
@@ -660,9 +746,21 @@ export function AppDataProvider({ children }) {
       });
       mechanicsChangeRef.current += 1;
       setMechanics((current) => {
-        const next = current.map((item) =>
-          item.id === mechanicsId ? { ...item, ...updated } : item
-        );
+        const next = current.map((item) => {
+          if (item.id !== mechanicsId) return item;
+          return {
+            ...item,
+            ...updated,
+            rules: updated?.rules != null ? updated.rules : payload.rules || {},
+            ignored_fields: Array.isArray(updated?.ignored_fields)
+              ? updated.ignored_fields
+              : Array.isArray(payload.ignored_fields)
+                ? payload.ignored_fields
+                : Array.isArray(payload.ignoredFields)
+                  ? payload.ignoredFields
+                  : [],
+          };
+        });
         const uid = auth?.currentUser?.uid;
         if (uid) void saveCachedMechanics(next, uid);
         return next;
@@ -670,7 +768,7 @@ export function AppDataProvider({ children }) {
       setSelectedMechanicsId(mechanicsId);
       return true;
     } finally {
-      setMechanicsBusy(false);
+      if (!quiet) setMechanicsBusy(false);
     }
   }
 
@@ -1037,9 +1135,11 @@ export function AppDataProvider({ children }) {
   );
 
   const tier = String(subscription?.tier || "free").toLowerCase();
-  const used = Number(subscription?.used ?? subscription?.scans_used ?? 0);
-  const limit = Number(subscription?.limit) || planLimit(tier);
-  const remaining = Math.max(limit - Math.max(0, used), 0);
+  const {
+    used,
+    limit,
+    remaining,
+  } = scanAllowance(subscription, tier);
   const notificationUnread = useMemo(() => unreadCount(notifications), [notifications]);
 
   const value = useMemo(

@@ -29,6 +29,7 @@ import FileTypeIcon from "../components/ui/FileTypeIcon";
 import FormatMechanicsFields from "../components/cockpit/FormatMechanicsFields";
 import DocumentPreview, { PreviewPanel, isPdfFile } from "../components/cockpit/DocumentPreview";
 import {
+  FORMAT_TITLE_MAX_LENGTH,
   emptyMechanicsForm,
   formHasAnyRule,
   formToRules,
@@ -57,13 +58,13 @@ import { isPaidTier, planName, resetWindow } from "../lib/plans";
 import AnalyzeProgressBar from "../components/cockpit/AnalyzeProgressBar";
 import DocumentLoader from "../components/ui/DocumentLoader";
 import PaperPlaneLoader from "../components/ui/PaperPlaneLoader";
-import { TriangleAlertIcon } from "../components/shell/icons";
+import { FilePenLineIcon, TriangleAlertIcon } from "../components/shell/icons";
 
-const MODES = [
-  { id: "saved", label: "Use a Saved Format" },
+const MECHANICS_MODES = [
   { id: "upload", label: "Upload a New Format" },
   { id: "customize", label: "Customize a New Format" },
 ];
+const ANALYZE_MODES = [{ id: "saved", label: "List of Uploaded Formats" }];
 
 function validateMechanicsFile(file, maxBytes) {
   if (!file) return "Choose a mechanics document.";
@@ -183,8 +184,12 @@ export default function UploadScreen({ navigation }) {
     scanFlow,
   } = useAppData();
   const maxBytes = maxUploadBytesForPlan(tier);
+  const uploadFace = route.params?.face === "mechanics" ? "mechanics" : "analyze";
+  const visibleModes = uploadFace === "mechanics" ? MECHANICS_MODES : ANALYZE_MODES;
 
-  const [mode, setMode] = useState(mechanics.length ? "saved" : "upload");
+  const [mode, setMode] = useState(() =>
+    route.params?.face === "mechanics" ? "upload" : "saved"
+  );
   const [mechError, setMechError] = useState("");
   const [mechSuccess, setMechSuccess] = useState("");
   const [editing, setEditing] = useState(false);
@@ -197,6 +202,8 @@ export default function UploadScreen({ navigation }) {
   );
   const [oversizeBytes, setOversizeBytes] = useState(null);
   const [rejection, setRejection] = useState(null);
+  /** Persistent note under the Browse filename (survives dismissing the error dialog). */
+  const [mechFileStatus, setMechFileStatus] = useState("");
   const [extractMeta, setExtractMeta] = useState(null);
   const [extracting, setExtracting] = useState(false);
   const [conflictNotice, setConflictNotice] = useState(null);
@@ -227,10 +234,10 @@ export default function UploadScreen({ navigation }) {
   const form = mode === "upload" ? uploadForm : mode === "customize" ? customizeForm : savedForm;
   const setForm =
     mode === "upload" ? setUploadForm : mode === "customize" ? setCustomizeForm : setSavedForm;
-  const selectedRulesKey = JSON.stringify({
-    rules: selectedMechanics?.rules || {},
-    ignored_fields: selectedMechanics?.ignored_fields || [],
-  });
+  const savedBaselineRef = useRef("");
+  const savedAutoSaveTimer = useRef(null);
+  const savedFormRef = useRef(savedForm);
+  savedFormRef.current = savedForm;
   const mechBusy = extracting || mechanicsBusy || confirmBusy;
 
   const mechanicsSelected = Boolean(selectedMechanicsId);
@@ -262,20 +269,41 @@ export default function UploadScreen({ navigation }) {
     setTitleError("");
   }, [uploadCancelKey]);
 
-  // Keep Format Fields in sync with the selected saved mechanics.
+  // Hydrate Format Fields only when the selected format changes — not after auto-save.
   useEffect(() => {
     if (mode !== "saved") return;
-    setSavedForm(selectedMechanics ? formFromSaved(selectedMechanics) : emptyMechanicsForm());
+    if (savedAutoSaveTimer.current) {
+      clearTimeout(savedAutoSaveTimer.current);
+      savedAutoSaveTimer.current = null;
+    }
+    const next = selectedMechanics ? formFromSaved(selectedMechanics) : emptyMechanicsForm();
+    setSavedForm(next);
+    savedBaselineRef.current = JSON.stringify({
+      name: String(next.name || "").trim(),
+      rules: formToRules(next),
+      ignored_fields: ignoredFieldsFromForm(next),
+    });
     setEditing(false);
-  }, [mode, selectedMechanicsId, selectedRulesKey]);
+  }, [mode, selectedMechanicsId]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional: id only
 
-  // Upload New / sidebar Upload pass { fresh: true } so we land on Format Mechanics
+  // Upload New / sidebar pass { fresh: true } so we land on choose-format step 1
   // instead of bouncing back to Results while scanFlow state is still flushing.
+  // Sidebar "Choose a Format" passes { chooseFormat: true } — stay on the wizard.
   useEffect(() => {
     if (route.params?.fresh) {
       handleBackToDashboard();
       resetUploadWizard(1);
       navigation.setParams({ fresh: undefined });
+      return;
+    }
+    if (route.params?.chooseFormat) {
+      // leaveResultsForWizard may not have flushed yet — keep the flag until
+      // step leaves results, otherwise clearing it early bounces back to Results.
+      if (scanFlow.step === "results" || scanFlow.step === "documentTrace" || scanFlow.step === "summary") {
+        return;
+      }
+      resetUploadWizard(1);
+      navigation.setParams({ chooseFormat: undefined });
       return;
     }
     if (scanFlow.step === "results" && scanFlow.result) {
@@ -289,13 +317,23 @@ export default function UploadScreen({ navigation }) {
     scanFlow.result,
     navigation,
     route.params?.fresh,
+    route.params?.chooseFormat,
     handleBackToDashboard,
     resetUploadWizard,
   ]);
 
+  useEffect(() => {
+    if (uploadFace === "mechanics") {
+      setMode((current) => (current === "upload" || current === "customize" ? current : "upload"));
+      return;
+    }
+    setMode("saved");
+  }, [uploadFace]);
+
   const showingUploadFace = scanFlow.step === "idle" || scanFlow.step === "fileSelected";
 
   useEffect(() => {
+    if (uploadFace === "mechanics") return;
     if (!showingUploadFace || uploadJourneySeen()) return;
     setJourneyOpen(true);
   }, [showingUploadFace]);
@@ -362,6 +400,7 @@ export default function UploadScreen({ navigation }) {
 
   function clearUploadDraft() {
     setMechFile(null);
+    setMechFileStatus("");
     setExtractMeta(null);
     setConflictNotice(null);
     setUploadForm(emptyMechanicsForm());
@@ -374,12 +413,17 @@ export default function UploadScreen({ navigation }) {
     setConflictNotice(null);
     setNameError("");
     setMechFile(file);
+    setMechFileStatus("");
     setExtractMeta(null);
     setExtracting(true);
     try {
       const data = await onExtractMechanics(file);
       if (!data) {
-        setMechError("Could not extract format mechanics from this file.");
+        const message = "Could not extract format mechanics from this file.";
+        setMechFile(file);
+        setExtractMeta(null);
+        setMechFileStatus(message);
+        setMechError(message);
         return;
       }
       setExtractMeta({
@@ -393,7 +437,9 @@ export default function UploadScreen({ navigation }) {
         gemini_available: data.gemini_available !== false,
         gemini_used: Boolean(data.gemini_used),
       });
-      // Fill found rules; any field the guide omits becomes IGNORE (auto-pass).
+      setMechFileStatus("");
+      // Fill found rules; any field the guide omits becomes IGNORE (excluded from
+      // checking, scoring, and Score Breakdown categories — not a pass).
       // Chosen conflict values are already in data.rules, so they stay filled (not ignored).
       setUploadForm(
         fillEmptyFieldsWithIgnore(
@@ -405,7 +451,13 @@ export default function UploadScreen({ navigation }) {
       );
       setConflictNotice(conflictNoticeFromExtract(data.conflicts));
     } catch (err) {
-      setMechError(err.message || "Extraction failed.");
+      // Keep mechFile so Browse still shows the filename after rejection
+      // (e.g. multi-column layouts). Clear extract meta so Format Fields stay hidden.
+      const message = err.message || "Extraction failed.";
+      setExtractMeta(null);
+      setMechFile(file);
+      setMechFileStatus(message);
+      setMechError(message);
     } finally {
       setExtracting(false);
     }
@@ -416,18 +468,24 @@ export default function UploadScreen({ navigation }) {
     const issue = validateMechanicsFile(file, maxBytes);
     if (issue === "oversize") {
       setMechFile(null);
+      setMechFileStatus("");
       setMechError("");
       setMechSuccess("");
       setConflictNotice(null);
       setOversizeBytes(file.size);
       return;
     }
+    // Show the picked file name on Browse immediately (kept even if extract fails).
+    setMechFile(file);
+    setExtractMeta(null);
+    setMechSuccess("");
+    setMechFileStatus("");
     if (issue) {
+      setMechFileStatus(issue);
       setMechError(issue);
-      setMechSuccess("");
-      setMechFile(file);
       return;
     }
+    setMechError("");
     setConfirm({
       title: "Extract format fields?",
       message: `PaperPilot will analyze “${file.name}” and fill Format Fields from the rules in that guide. Editing afterward is optional — you can save as-is.`,
@@ -446,7 +504,7 @@ export default function UploadScreen({ navigation }) {
   function buildCreatePayload() {
     const name = String(form.name || "").trim();
     if (!name) {
-      const message = "Enter a profile name before saving.";
+      const message = "Enter a Format Title before saving.";
       setNameError(message);
       setMechError(message);
       revealNameField();
@@ -481,15 +539,18 @@ export default function UploadScreen({ navigation }) {
     if (!payload) return;
     const savingMode = mode;
     setConfirm({
-      title: "Save & use as-is?",
-      message: `Save “${payload.name}” with the current Format Fields (editing is optional) and continue to Upload Manuscript?`,
-      confirmLabel: "Save & use as-is",
+      title: "Save this format?",
+      message: `“${payload.name}” will be saved to List of Uploaded Formats under Choose a Format & Analyze. You can select it there when you are ready to upload a manuscript and run analysis.`,
+      confirmLabel: "Confirm",
+      cancelLabel: "Cancel",
       onConfirm: async () => {
         try {
           await onSaveMechanicsProfile(payload);
           if (savingMode === "upload") clearUploadDraft();
           else setCustomizeForm(sampleMechanicsForm("My Custom Format"));
-          advanceUploadWizard(2);
+          setMechSuccess(
+            "Saved to List of Uploaded Formats. Open Choose a Format & Analyze to select it and continue."
+          );
         } catch (err) {
           setMechError(err.message || "Could not save format mechanics. Please try again.");
         }
@@ -497,14 +558,14 @@ export default function UploadScreen({ navigation }) {
     });
   }
 
-  function buildUpdatePayload() {
+  function buildUpdatePayload(currentForm = savedForm, { silent = false } = {}) {
     if (!selectedMechanicsId || !selectedMechanics) {
-      setMechError("Select a saved format first.");
+      if (!silent) setMechError("Select a saved format first.");
       return null;
     }
-    const name = String(savedForm.name || "").trim();
+    const name = String(currentForm.name || "").trim();
     if (!name) {
-      setMechError("Enter a profile name before saving.");
+      if (!silent) setMechError("Enter a Format Title before saving.");
       return null;
     }
     if (
@@ -514,33 +575,79 @@ export default function UploadScreen({ navigation }) {
           String(item.name || "").toLowerCase() === name.toLowerCase()
       )
     ) {
-      setMechError("A mechanics document with this name already exists.");
+      if (!silent) setMechError("A mechanics document with this name already exists.");
       return null;
     }
-    if (!formHasAnyRule(savedForm)) {
-      setMechError("Add at least one format rule before saving.");
+    if (!formHasAnyRule(currentForm)) {
+      if (!silent) setMechError("Add at least one format rule before saving.");
       return null;
     }
     return {
       name,
-      rules: formToRules(savedForm),
-      ignored_fields: ignoredFieldsFromForm(savedForm),
+      rules: formToRules(currentForm),
+      ignored_fields: ignoredFieldsFromForm(currentForm),
     };
   }
+
+  // Debounced auto-save for Choose a Format edits.
+  useEffect(() => {
+    if (mode !== "saved" || !selectedMechanicsId || mechBusy) return;
+    const snap = JSON.stringify({
+      name: String(savedForm.name || "").trim(),
+      rules: formToRules(savedForm),
+      ignored_fields: ignoredFieldsFromForm(savedForm),
+    });
+    if (!savedBaselineRef.current || snap === savedBaselineRef.current) return;
+    if (savedAutoSaveTimer.current) clearTimeout(savedAutoSaveTimer.current);
+    savedAutoSaveTimer.current = setTimeout(() => {
+      savedAutoSaveTimer.current = null;
+      const current = savedFormRef.current;
+      const payload = buildUpdatePayload(current, { silent: true });
+      if (!payload) return;
+      const nextSnap = JSON.stringify({
+        name: payload.name,
+        rules: payload.rules,
+        ignored_fields: payload.ignored_fields,
+      });
+      void onMechanicsUpdateProfile(selectedMechanicsId, payload, { quiet: true })
+        .then(() => {
+          savedBaselineRef.current = nextSnap;
+          setMechSuccess("Edits saved");
+        })
+        .catch((err) => {
+          setMechError(err.message || "Could not auto-save format edits.");
+        });
+    }, 700);
+    return () => {
+      if (savedAutoSaveTimer.current) {
+        clearTimeout(savedAutoSaveTimer.current);
+        savedAutoSaveTimer.current = null;
+      }
+    };
+  }, [mode, savedForm, selectedMechanicsId, mechBusy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function requestUpdateSaved() {
     setMechError("");
     setMechSuccess("");
+    if (savedAutoSaveTimer.current) {
+      clearTimeout(savedAutoSaveTimer.current);
+      savedAutoSaveTimer.current = null;
+    }
     const payload = buildUpdatePayload();
     if (!payload) return;
     const mechanicsId = selectedMechanicsId;
     setConfirm({
       title: "Use this format?",
-      message: `Select “${payload.name}” and continue to Upload Manuscript? Any edits to the Format Fields will be saved to this format.`,
+      message: `Select “${payload.name}” and continue to Upload Manuscript? Any edits to Format Fields are saved automatically.`,
       confirmLabel: "Select and Continue",
       onConfirm: async () => {
         try {
           await onMechanicsUpdateProfile(mechanicsId, payload);
+          savedBaselineRef.current = JSON.stringify({
+            name: payload.name,
+            rules: payload.rules,
+            ignored_fields: payload.ignored_fields,
+          });
           setMechSuccess("Format mechanics updated.");
           advanceUploadWizard(2);
         } catch (err) {
@@ -553,7 +660,11 @@ export default function UploadScreen({ navigation }) {
   function submitRename() {
     const nextName = editName.trim();
     if (!nextName) {
-      setMechError("Enter a mechanics name.");
+      setMechError("Enter a Format Title.");
+      return;
+    }
+    if (nextName.length > FORMAT_TITLE_MAX_LENGTH) {
+      setMechError(`Format Title must be ${FORMAT_TITLE_MAX_LENGTH} characters or fewer.`);
       return;
     }
     if (
@@ -563,7 +674,7 @@ export default function UploadScreen({ navigation }) {
           String(item.name || "").toLowerCase() === nextName.toLowerCase()
       )
     ) {
-      setMechError("A mechanics document with this name already exists.");
+      setMechError("A format with this Format Title already exists.");
       return;
     }
     setMechError("");
@@ -793,7 +904,11 @@ export default function UploadScreen({ navigation }) {
     });
   }
 
-  const activeNav = showingUploadFace ? "upload" : null;
+  const activeNav = showingUploadFace
+    ? uploadFace === "mechanics"
+      ? "upload"
+      : "analyze"
+    : null;
 
   if (scanFlow.step === "analyzing") {
     return (
@@ -849,74 +964,87 @@ export default function UploadScreen({ navigation }) {
           </View>
         ) : (
           <>
-            {uploadWizardStep === 1 && (
+            {(uploadFace === "mechanics" || uploadWizardStep === 1) && (
               <View style={styles.card}>
-                <ShowStepsRow step={1} onShowSteps={() => setJourneyOpen(true)} />
-                <Text style={styles.cardTitle}>Upload Format Mechanics</Text>
+                {uploadFace === "analyze" ? (
+                  <ShowStepsRow step={1} onShowSteps={() => setJourneyOpen(true)} />
+                ) : null}
+                <Text style={styles.cardTitle}>
+                  {uploadFace === "mechanics" ? "Upload Mechanics" : "Choose a Format & Analyze"}
+                </Text>
                 <Text style={styles.cardHint}>
-                  Choose a saved format, upload a guide for extraction, or customize fields manually.
-                  Format Fields always reflect the rules inside the mechanics you select or upload.
+                  {uploadFace === "mechanics"
+                    ? "Upload a format guide or customize fields. Saved formats appear in List of Uploaded Formats under Choose a Format & Analyze."
+                    : "Select a format from your List of Uploaded Formats, then continue to upload your manuscript."}
                 </Text>
 
-                <View style={styles.sampleBanner}>
-                  <View>
-                    <Text style={styles.sampleTitle}>Don’t have a format guide yet?</Text>
-                    <Text style={styles.sampleBody}>
-                      Download a sample DOCX, then upload it here or use Customize to edit the
-                      starter rules.
-                    </Text>
+                {uploadFace === "mechanics" ? (
+                  <View style={styles.sampleBanner}>
+                    <View>
+                      <Text style={styles.sampleTitle}>Don’t have a format guide yet?</Text>
+                      <Text style={styles.sampleBody}>
+                        Download a sample DOCX, then upload it here or use Customize to edit the
+                        starter rules.
+                      </Text>
+                    </View>
+                    <Pressable
+                      style={({ pressed }) => [
+                        styles.sampleBtn,
+                        pressed && styles.sampleBtnPressed,
+                        (sampleBusy || mechBusy) && styles.disabled,
+                      ]}
+                      disabled={sampleBusy || mechBusy}
+                      onPress={onDownloadSample}
+                    >
+                      {sampleBusy ? (
+                        <>
+                          <ActivityIndicator size="small" color={colors.accentText} />
+                          <Text style={styles.sampleBtnText}>Downloading…</Text>
+                        </>
+                      ) : (
+                        <Text style={styles.sampleBtnText}>⬇ Download sample format</Text>
+                      )}
+                    </Pressable>
                   </View>
-                  <Pressable
-                    style={({ pressed }) => [
-                      styles.sampleBtn,
-                      pressed && styles.sampleBtnPressed,
-                      (sampleBusy || mechBusy) && styles.disabled,
-                    ]}
-                    disabled={sampleBusy || mechBusy}
-                    onPress={onDownloadSample}
-                  >
-                    {sampleBusy ? (
-                      <>
-                        <ActivityIndicator size="small" color={colors.accentText} />
-                        <Text style={styles.sampleBtnText}>Downloading…</Text>
-                      </>
-                    ) : (
-                      <Text style={styles.sampleBtnText}>⬇ Download sample format</Text>
-                    )}
-                  </Pressable>
-                </View>
+                ) : null}
 
-                <View style={styles.segment}>
-                  {MODES.map((item) => {
-                    const active = mode === item.id;
-                    return (
-                      <Pressable
-                        key={item.id}
-                        style={[styles.segmentBtn, active && styles.segmentBtnActive]}
-                        onPress={() => switchMode(item.id)}
-                        disabled={mechBusy}
-                      >
-                        <Text
-                          style={[styles.segmentText, active && styles.segmentTextActive]}
-                          numberOfLines={2}
+                {visibleModes.length > 1 ? (
+                  <View style={styles.segment}>
+                    {visibleModes.map((item) => {
+                      const active = mode === item.id;
+                      return (
+                        <Pressable
+                          key={item.id}
+                          style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+                          onPress={() => switchMode(item.id)}
+                          disabled={mechBusy}
                         >
-                          {item.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                          <Text
+                            style={[styles.segmentText, active && styles.segmentTextActive]}
+                            numberOfLines={2}
+                          >
+                            {item.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : (
+                  <View style={{ marginTop: 16, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <FilePenLineIcon size={14} color={colors.accentText} />
+                    <Text style={styles.label}>List of Uploaded Formats</Text>
+                  </View>
+                )}
 
                 {mode === "saved" && (
                   <View style={{ marginTop: 16 }}>
                     {mechanics.length ? (
                       <>
-                        <Text style={styles.label}>Saved mechanics</Text>
                         <SelectField
-                          title="Saved mechanics"
+                          title="List of Uploaded Formats"
                           value={selectedMechanicsId}
                           options={mechanicsOptions}
-                          placeholder="Select a mechanics document"
+                          placeholder="Select a format"
                           disabled={mechBusy}
                           onChange={(value) => {
                             setSelectedMechanicsId(value);
@@ -934,14 +1062,20 @@ export default function UploadScreen({ navigation }) {
                               width={20}
                               height={24}
                             />
-                            <Text style={styles.selectedFile} numberOfLines={1}>
-                              {selectedMechanics.source_filename || selectedMechanics.name}
+                            <Text
+                              style={styles.selectedFile}
+                              numberOfLines={1}
+                              ellipsizeMode="tail"
+                            >
+                              {selectedMechanics.name || selectedMechanics.source_filename}
                             </Text>
                             <View style={styles.rowActions}>
                               <Pressable
                                 disabled={mechBusy}
                                 onPress={() => {
-                                  setEditName(selectedMechanics.name || "");
+                                  setEditName(
+                                    String(selectedMechanics.name || "").slice(0, FORMAT_TITLE_MAX_LENGTH)
+                                  );
                                   setEditing(true);
                                 }}
                               >
@@ -959,10 +1093,13 @@ export default function UploadScreen({ navigation }) {
                             <TextInput
                               style={styles.renameInput}
                               value={editName}
-                              onChangeText={setEditName}
-                              maxLength={200}
+                              onChangeText={(v) =>
+                                setEditName(String(v || "").slice(0, FORMAT_TITLE_MAX_LENGTH))
+                              }
+                              maxLength={FORMAT_TITLE_MAX_LENGTH}
                               autoFocus
-                              placeholder="Mechanics name"
+                              placeholder="Format Title"
+                              accessibilityLabel="Format Title"
                               placeholderTextColor={colors.muted}
                             />
                             <Pressable
@@ -985,7 +1122,7 @@ export default function UploadScreen({ navigation }) {
                               <Text style={styles.savedHintName}>
                                 {selectedMechanics.name || selectedMechanics.source_filename}
                               </Text>
-                              . Edit them, then save changes or continue.
+                              . Edits save automatically and are what Analyze will use.
                             </Text>
                             <View style={{ marginTop: 14 }}>
                               <FormatMechanicsFields
@@ -1007,9 +1144,18 @@ export default function UploadScreen({ navigation }) {
                         />
                       </>
                     ) : (
-                      <Text style={styles.muted}>
-                        No saved formats yet. Download the sample, upload a guide, or customize a new format.
-                      </Text>
+                      <View style={styles.emptyFormats}>
+                        <Text style={styles.emptyFormatsTitle}>No format mechanics yet</Text>
+                        <Text style={styles.muted}>
+                          Upload a format guide or customize a new format under Upload Mechanics
+                          first. Once saved, it appears here in your List of Uploaded Formats.
+                        </Text>
+                        <PrimaryButton
+                          title="Go to Upload Mechanics"
+                          onPress={() => navigation.navigate("Upload", { face: "mechanics" })}
+                          style={{ marginTop: 14 }}
+                        />
+                      </View>
                     )}
                   </View>
                 )}
@@ -1031,12 +1177,14 @@ export default function UploadScreen({ navigation }) {
                           <View style={styles.dropIcon}>
                             <Text style={styles.dropIconText}>↑</Text>
                           </View>
-                          <Text style={styles.dropTitle}>
+                          <Text style={styles.dropTitle} numberOfLines={3}>
                             {mechFile?.name || "Drop your format guide here"}
                           </Text>
-                          <Text style={styles.dropSub}>
+                          <Text style={[styles.dropSub, mechFileStatus ? { color: "#e11d48" } : null]}>
                             {mechFile
-                              ? `${formatFileSize(mechFile.size)} · Confirm extraction to fill Format Fields below`
+                              ? mechFileStatus
+                                ? `${formatFileSize(mechFile.size)} · ${mechFileStatus}`
+                                : `${formatFileSize(mechFile.size)} · Confirm extraction to fill Format Fields below`
                               : `Tap to browse · .pdf and .docx · Max ${formatFileSize(maxBytes)}`}
                           </Text>
                           <View style={styles.browsePill}>
@@ -1076,35 +1224,10 @@ export default function UploadScreen({ navigation }) {
                           nameError={nameError}
                           nameInputRef={nameInputRef}
                         />
-                        {Array.isArray(extractMeta.assist_items) && extractMeta.assist_items.length > 0 ? (
-                          <View style={styles.assistBox}>
-                            <Text style={styles.assistLabel}>Checked with AI assist on scan</Text>
-                            <View style={styles.assistChips}>
-                              {extractMeta.assist_items.map((item) => (
-                                <View
-                                  key={item.id || item.requirement_text}
-                                  style={styles.assistChip}
-                                >
-                                  <Text style={styles.assistKind}>
-                                    {String(item.kind || "other").toUpperCase()}
-                                  </Text>
-                                  <Text style={styles.assistText} numberOfLines={2}>
-                                    {item.requirement_text}
-                                  </Text>
-                                </View>
-                              ))}
-                            </View>
-                            {extractMeta.gemini_available === false ? (
-                              <Text style={styles.assistWarn}>
-                                Gemini assist is unavailable — these items will show as unchecked on
-                                scan.
-                              </Text>
-                            ) : null}
-                          </View>
-                        ) : null}
+                        {/* assist_items still saved/used on scan; label chips hidden from UI */}
                         <View style={styles.editorActions}>
                           <PrimaryButton
-                            title={mechanicsBusy ? "Saving…" : "Save & use as-is"}
+                            title={mechanicsBusy ? "Saving…" : "Save"}
                             onPress={requestSaveProfile}
                             busy={mechanicsBusy}
                             disabled={mechBusy}
@@ -1113,13 +1236,15 @@ export default function UploadScreen({ navigation }) {
                           <Pressable
                             style={[styles.clearBtn, mechBusy && styles.disabled]}
                             disabled={mechBusy}
+                            accessibilityRole="button"
+                            accessibilityLabel="Cancel"
                             onPress={() => {
                               clearUploadDraft();
                               setMechError("");
                               setMechSuccess("");
                             }}
                           >
-                            <Text style={styles.clearBtnText}>Clear draft</Text>
+                            <Text style={styles.clearBtnText}>Cancel</Text>
                           </Pressable>
                         </View>
                       </View>
@@ -1142,7 +1267,7 @@ export default function UploadScreen({ navigation }) {
                       nameInputRef={nameInputRef}
                     />
                     <PrimaryButton
-                      title={mechanicsBusy ? "Saving…" : "Save customized format & continue"}
+                      title={mechanicsBusy ? "Saving…" : "Save"}
                       onPress={requestSaveProfile}
                       busy={mechanicsBusy}
                       disabled={mechBusy}
@@ -1165,7 +1290,7 @@ export default function UploadScreen({ navigation }) {
               </View>
             )}
 
-            {uploadWizardStep === 2 && (
+            {uploadFace === "analyze" && uploadWizardStep === 2 && (
               <View style={[styles.card, !mechanicsSelected && styles.cardDisabled]}>
                 <ShowStepsRow step={2} onShowSteps={() => setJourneyOpen(true)} />
                 <Text style={styles.cardTitle}>Upload Manuscript</Text>
@@ -1269,7 +1394,10 @@ export default function UploadScreen({ navigation }) {
               </View>
             )}
 
-            {uploadWizardStep === 3 && manuscriptReady && (currentVersion || scanFlow.file) && (
+            {uploadFace === "analyze" &&
+              uploadWizardStep === 3 &&
+              manuscriptReady &&
+              (currentVersion || scanFlow.file) && (
               <View style={[styles.card, fileDetailsNotice ? styles.cardAccent : null]}>
                 <ShowStepsRow step={3} onShowSteps={() => setJourneyOpen(true)} />
                 <View style={styles.detailsHead}>
@@ -1374,7 +1502,9 @@ export default function UploadScreen({ navigation }) {
               </View>
             )}
 
-            {uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlow.file)) && (
+            {uploadFace === "analyze" &&
+              uploadWizardStep === 3 &&
+              !(manuscriptReady && (currentVersion || scanFlow.file)) && (
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>No manuscript ready yet</Text>
                 <Text style={styles.cardHint}>Upload a manuscript in Step 2 to continue.</Text>
@@ -1720,8 +1850,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  selectedFile: { flex: 1, fontSize: 12, color: colors.slate },
-  rowActions: { flexDirection: "row", gap: 12 },
+  selectedFile: { flex: 1, minWidth: 0, fontSize: 12, color: colors.slate },
+  rowActions: { flexDirection: "row", flexShrink: 0, gap: 12, alignItems: "center" },
   rename: { fontSize: 11, fontWeight: "700", color: "#129c8a" },
   delete: { fontSize: 11, fontWeight: "700", color: colors.rose },
   renameRow: { marginTop: 8, flexDirection: "row", gap: 8, alignItems: "center" },
@@ -1752,6 +1882,20 @@ const styles = StyleSheet.create({
   },
   cancelText: { fontSize: 11, fontWeight: "600", color: colors.slate },
   muted: { fontSize: 12, color: colors.muted },
+  emptyFormats: {
+    marginTop: 8,
+    borderWidth: 1,
+    borderColor: "rgba(22,191,168,0.35)",
+    backgroundColor: "#f4fbfa",
+    borderRadius: 12,
+    padding: 16,
+  },
+  emptyFormatsTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: colors.text,
+    marginBottom: 6,
+  },
   input: {
     marginTop: 8,
     height: 42,

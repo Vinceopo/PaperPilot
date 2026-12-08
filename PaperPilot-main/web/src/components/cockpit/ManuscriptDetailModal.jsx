@@ -11,6 +11,7 @@ import {
   CATEGORY_STATUS_LABEL,
   filterScoreBreakdownByRules,
   formatCount,
+  formatOverallScore,
   formatPct,
   formatScore,
   hasValue,
@@ -406,7 +407,12 @@ export default function ManuscriptDetailModal({
                 <div className="mt-2 flex flex-wrap items-end gap-3">
                   <div className="flex items-end gap-1">
                     <span className={`text-5xl font-extrabold tabular-nums leading-none ${band.textClass}`}>
-                      {formatScore(selected.score, 0)}
+                      {formatOverallScore(selected.score, {
+                        issueCount: (selected.breakdown || []).reduce(
+                          (sum, row) => sum + Math.max(0, Number(row.issueCount) || 0),
+                          0,
+                        ),
+                      })}
                     </span>
                     <span className={`pb-1 text-2xl font-extrabold tabular-nums ${band.textClass}`}>%</span>
                   </div>

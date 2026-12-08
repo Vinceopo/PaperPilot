@@ -25,7 +25,9 @@ import AuthScreen from "./components/AuthScreen.jsx";
 import PaperPilotLogo, { PaperPilotMark } from "./components/PaperPilotLogo.jsx";
 import RegistrationSuccessScreen from "./components/auth/RegistrationSuccessScreen.jsx";
 import MechanicsPanel from "./components/cockpit/MechanicsPanel.jsx";
+import ChooseFormatPanel from "./components/cockpit/ChooseFormatPanel.jsx";
 import ManuscriptPanel from "./components/cockpit/ManuscriptPanel.jsx";
+import { FileStack, FileUp, LogOut, ScrollText, UserRound } from "./components/icons.jsx";
 import ScanResultsScreen from "./components/cockpit/ScanResultsScreen.jsx";
 import AnalysisProgress from "./components/cockpit/AnalysisProgress.jsx";
 import PaperCarryAway, { PAPER_CARRY_HOLD_MS } from "./components/cockpit/PaperCarryAway.jsx";
@@ -63,7 +65,14 @@ import { loadCachedMechanics, saveCachedMechanics } from "./lib/mechanicsCache.j
 import { latestVersion } from "./lib/scoreBand.js";
 import { formatFileSize } from "./lib/formatFileSize.js";
 import { supportedCitationStyle } from "./lib/formatMechanicsForm.js";
-import { applySuccessfulScanUsage, isPaidTier, planName, scanAllowance } from "./lib/plans.js";
+import {
+  applySuccessfulScanUsage,
+  isPaidTier,
+  normalizeTier,
+  planLimit,
+  planName,
+  scanAllowance,
+} from "./lib/plans.js";
 import {
   loadNotifications,
   saveNotifications,
@@ -91,7 +100,14 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const DASHBOARD_PAGES = new Set(["manuscripts", "upload", "account", "subscription", "notifications"]);
+const DASHBOARD_PAGES = new Set([
+  "manuscripts",
+  "upload",
+  "analyze",
+  "account",
+  "subscription",
+  "notifications",
+]);
 
 /** Raw hash segment (e.g. "results", "upload") without the leading #/. */
 function hashSegment() {
@@ -193,7 +209,7 @@ export default function App() {
   const [registrationSuccess, setRegistrationSuccess] = useState(() => pendingRegistration());
   const [activePage, setActivePage] = useState(() =>
     typeof window === "undefined" ? "manuscripts" : pageFromHash()
-  ); // "manuscripts" | "upload" | "account" | "subscription" | "notifications"
+  ); // "manuscripts" | "upload" | "analyze" | "account" | "subscription" | "notifications"
   const [manuscriptDetailOpen, setManuscriptDetailOpen] = useState(false);
   const closeManuscriptDetailRef = useRef(null);
   const [sidebarExpanded, setSidebarExpanded] = useState(() => {
@@ -281,8 +297,14 @@ export default function App() {
     // After PayMongo confirm, an in-flight GET /subscription often still returns Free.
     // That stale snapshot must not wipe the paid plan from the header / scan limits.
     // A newer Free snapshot (explicit cancel, or period ended) is still allowed through.
+    // WHY: blocking expired Free left Analyze on server Free/3 while Subscription still
+    // showed cached Premium 50/36/14 — the "all 3 scans" mismatch.
+    const nextStatus = String(next.status || "").toLowerCase();
+    const serverEndedPaid =
+      nextStatus === "expired" || nextStatus === "canceled" || nextStatus === "cancelled";
     if (
       !opts.allowDowngrade &&
+      !serverEndedPaid &&
       (isPaidTier(currentTier) || paidActivatedRef.current) &&
       !isPaidTier(nextTier)
     ) {
@@ -292,11 +314,14 @@ export default function App() {
         return false;
       }
     }
+    if (serverEndedPaid) paidActivatedRef.current = false;
 
     // After cache clear there is no paid tier in memory yet. Do not persist a Free
     // snapshot that still carries active billing fields - retry will replace it.
+    // Optimistic scan bumps pass allowUsageBump so Free remaining updates immediately.
     if (
       !opts.allowDowngrade &&
+      !opts.allowUsageBump &&
       !isPaidTier(nextTier) &&
       !isPaidTier(currentTier) &&
       subscriptionLooksStaleFree(next)
@@ -304,11 +329,30 @@ export default function App() {
       return false;
     }
 
+    // A GET /subscription that races ahead of Firebase scan credit write must not
+    // undo a fresher local used count (Free "3 of 3" flashing after a successful scan).
+    let resolved = next;
+    if (!opts.allowDowngrade && current && normalizeTier(nextTier) === normalizeTier(currentTier)) {
+      const curUsed = Math.max(0, Number(current.used ?? current.scans_used) || 0);
+      const nextUsed = Math.max(0, Number(next.used ?? next.scans_used) || 0);
+      const samePeriod =
+        String(current.period_end || current.reset_at || "") ===
+        String(next.period_end || next.reset_at || "");
+      if (samePeriod && nextUsed < curUsed) {
+        const limit = Math.max(0, Number(next.limit) || planLimit(nextTier) || 0);
+        resolved = {
+          ...next,
+          used: curUsed,
+          remaining: Math.max(0, limit - curUsed),
+        };
+      }
+    }
+
     subscriptionAppliedRef.current = Math.max(subscriptionAppliedRef.current, order);
-    subscriptionRef.current = next;
+    subscriptionRef.current = resolved;
     if (isPaidTier(nextTier)) paidActivatedRef.current = true;
-    setSubscription(next);
-    writeCachedSubscription(auth?.currentUser?.uid, next);
+    setSubscription(resolved);
+    writeCachedSubscription(auth?.currentUser?.uid, resolved);
     return true;
   }, []);
   const notificationsRef = useRef([]);
@@ -380,12 +424,12 @@ export default function App() {
     });
   }
 
-  /** Always open Upload at Format Mechanics (step 1), leaving any prior results view. */
+  /** Start a new scan from My Manuscripts → Choose a Format & Analyze. */
   function beginFreshUpload() {
     requestLeaveWhileAnalyzing(() => {
       clearUploadSession();
       closeManuscriptDetailRef.current?.();
-      setActivePage("upload");
+      setActivePage("analyze");
     });
   }
 
@@ -661,7 +705,9 @@ export default function App() {
     if (liveDone && scanKey && scanKey !== countedScanRef.current) {
       countedScanRef.current = scanKey;
       const optimistic = applySuccessfulScanUsage(subscriptionRef.current);
-      if (optimistic) storeSubscription(optimistic, nextSubscriptionTicket());
+      if (optimistic) {
+        storeSubscription(optimistic, nextSubscriptionTicket(), { allowUsageBump: true });
+      }
     }
 
     let cancelled = false;
@@ -709,10 +755,13 @@ export default function App() {
 
   // Keep the URL hash in sync so dashboard links are real destinations.
   // Compliance results use `#/results` so a hard refresh can fall back to My Manuscripts.
+  // Only mirror state → URL here. Never call leaveResultsForWizard / openFullResults
+  // (that fought the sidebar: opening Compliance Result while hash was still
+  // `#/analyze` got immediately undone).
   useEffect(() => {
     const onResults =
       Boolean(scanFlow.result) &&
-      activePage === "upload" &&
+      activePage === "analyze" &&
       (scanFlow.step === "results" || scanFlow.step === "tracing" || scanFlow.step === "summary");
     const wanted = onResults ? "#/results" : hashForPage(activePage);
     if (window.location.hash === wanted) return;
@@ -839,12 +888,12 @@ export default function App() {
           window.history.replaceState(
             {},
             "",
-            `${window.location.pathname}${window.location.search}${hashForPage("upload")}`
+            `${window.location.pathname}${window.location.search}${hashForPage("analyze")}`
           );
           setLeaveAnalyzingConfirm({
             run: () => {
               if (scanFlowRef.current?.result) {
-                setActivePage("upload");
+                setActivePage("analyze");
                 scanFlowRef.current.openFullResults?.();
               } else {
                 setActivePage("manuscripts");
@@ -854,7 +903,7 @@ export default function App() {
           return;
         }
         if (scanFlowRef.current?.result) {
-          setActivePage("upload");
+          setActivePage("analyze");
           scanFlowRef.current.openFullResults?.();
         } else {
           // Hard refresh / cold open of results with no session → dashboard.
@@ -863,16 +912,32 @@ export default function App() {
         return;
       }
       const page = pageFromHash();
-      if (analyzingRef.current && page !== "upload") {
+      if (analyzingRef.current && page !== "analyze") {
         window.history.replaceState(
           {},
           "",
-          `${window.location.pathname}${window.location.search}${hashForPage("upload")}`
+          `${window.location.pathname}${window.location.search}${hashForPage("analyze")}`
         );
         setLeaveAnalyzingConfirm({
           run: () => setActivePage(page),
         });
         return;
+      }
+      // `#/analyze` must open the Choose Format wizard from step 1 (not sticky
+      // Compliance Result or leftover File Details after a prior scan).
+      if (page === "analyze") {
+        const step = scanFlowRef.current?.step;
+        if (step === "results" || step === "tracing" || step === "summary") {
+          scanFlowRef.current?.leaveResultsForWizard?.();
+        }
+        setActivePage("analyze");
+        resetUploadWizard(1);
+        return;
+      }
+      // Leaving results for manuscripts / upload / account hides Compliance Result.
+      const step = scanFlowRef.current?.step;
+      if (step === "results" || step === "tracing" || step === "summary") {
+        scanFlowRef.current?.leaveResultsForWizard?.();
       }
       setActivePage((current) => (current === page ? current : page));
     };
@@ -1058,7 +1123,7 @@ export default function App() {
         mechanicsChange = mechanicsChangeRef.current;
         // Load each resource independently - a 503 on manuscripts/subscription
         // must not wipe a successful mechanics list (that caused "already exists"
-        // saves while Use a Saved Format looked empty).
+        // saves while List of Uploaded Formats looked empty).
         [mechanicsResult, manuscriptsResult, subscriptionResult, scansResult] =
           await Promise.allSettled([
             listMechanics(),
@@ -1311,7 +1376,7 @@ export default function App() {
 
   useEffect(() => {
     const wizard =
-      activePage === "upload" &&
+      activePage === "analyze" &&
       (scanFlow.step === "idle" || scanFlow.step === "fileSelected");
     if (!wizard || uploadJourneySeen()) return;
     setJourneyOpen(true);
@@ -1320,6 +1385,28 @@ export default function App() {
   function handleGateError(err) {
     if (err?.code === "upgrade_required" || err?.detail?.code === "upgrade_required") {
       setUpgradeMessage(err.message);
+      // Re-sync from the server so Analysis and Subscription never disagree on limit/used.
+      const detail = err?.detail && typeof err.detail === "object" ? err.detail : null;
+      if (detail && (detail.limit != null || detail.tier)) {
+        const patched = {
+          ...(subscriptionRef.current || {}),
+          tier: detail.tier || subscriptionRef.current?.tier || "free",
+          limit: detail.limit ?? subscriptionRef.current?.limit,
+          used: detail.used ?? subscriptionRef.current?.used,
+          remaining: Math.max(
+            0,
+            Number(detail.limit ?? subscriptionRef.current?.limit ?? 0) -
+              Number(detail.used ?? subscriptionRef.current?.used ?? 0)
+          ),
+          reset_at: detail.reset_at || subscriptionRef.current?.reset_at,
+          status: String(detail.tier || "").toLowerCase() === "free" ? "free" : subscriptionRef.current?.status,
+          updated_at: new Date().toISOString(),
+        };
+        storeSubscription(patched, nextSubscriptionTicket(), { allowDowngrade: true });
+      }
+      getSubscription()
+        .then((next) => storeSubscription(next, nextSubscriptionTicket(), { allowDowngrade: true }))
+        .catch(() => {});
       return true;
     }
     return false;
@@ -1327,7 +1414,7 @@ export default function App() {
 
   async function onMechanicsExtract(file) {
     setError("");
-    await warmApi();
+    // extractMechanics already warms the API — avoid a second cold-start wait.
     return extractMechanics(file);
   }
 
@@ -1345,24 +1432,35 @@ export default function App() {
         assistItems: payload.assist_items,
       });
       mechanicsChangeRef.current += 1;
-      if (created?.id) {
+      // Just-saved profile is the source of truth for Format Fields the user edited.
+      const savedProfile = created?.id
+        ? {
+            ...created,
+            rules: created.rules || payload.rules || {},
+            ignored_fields: Array.isArray(created.ignored_fields)
+              ? created.ignored_fields
+              : Array.isArray(payload.ignored_fields)
+                ? payload.ignored_fields
+                : [],
+          }
+        : null;
+      if (savedProfile?.id) {
         setMechanics((current) => {
-          const next = [created, ...current.filter((item) => item.id !== created.id)];
+          const next = [savedProfile, ...current.filter((item) => item.id !== savedProfile.id)];
           const uid = auth?.currentUser?.uid;
           if (uid) saveCachedMechanics(next, uid);
           return next;
         });
-        setSelectedMechanicsId(created.id);
+        setSelectedMechanicsId(savedProfile.id);
       }
       try {
         const data = await listMechanics();
         const listed = withoutDeletedMechanics(itemsFrom(data, "mechanics"));
-        // Keep the just-saved profile even if the list endpoint lags behind the write.
-        const merged =
-          created?.id && !listed.some((item) => item.id === created.id)
-            ? [created, ...listed]
-            : listed;
-        applyMechanicsList(merged, { allowEmpty: false, preferId: created?.id || "" });
+        // Prefer the just-saved object over a list row that may lag or omit edits.
+        const merged = savedProfile?.id
+          ? [savedProfile, ...listed.filter((item) => item.id !== savedProfile.id)]
+          : listed;
+        applyMechanicsList(merged, { allowEmpty: false, preferId: savedProfile?.id || "" });
       } catch {
         // The saved format is already on screen; the next refresh brings the full list.
       }
@@ -1381,7 +1479,7 @@ export default function App() {
           // Keep original save error.
         }
         const conflict = new Error(
-          "This format is already saved. Open “Use a Saved Format” to select it, or change the profile name."
+          "This format is already saved. Open Choose a Format & Analyze to select it from List of Uploaded Formats, or change the Format Title."
         );
         conflict.status = 409;
         throw conflict;
@@ -1392,9 +1490,9 @@ export default function App() {
     }
   }
 
-  async function onMechanicsUpdateProfile(mechanicsId, payload) {
-    setMechanicsBusy(true);
-    setError("");
+  async function onMechanicsUpdateProfile(mechanicsId, payload, { quiet = false } = {}) {
+    if (!quiet) setMechanicsBusy(true);
+    if (!quiet) setError("");
     try {
       const updated = await updateMechanicsProfile(mechanicsId, {
         name: payload.name,
@@ -1403,9 +1501,21 @@ export default function App() {
       });
       mechanicsChangeRef.current += 1;
       setMechanics((current) => {
-        const next = current.map((item) =>
-          item.id === mechanicsId ? { ...item, ...updated } : item
-        );
+        const next = current.map((item) => {
+          if (item.id !== mechanicsId) return item;
+          // Replace rules / ignored_fields entirely — never keep stale IGNORE flags
+          // from a previous extract when the user edited Format Fields.
+          return {
+            ...item,
+            ...updated,
+            rules: updated?.rules != null ? updated.rules : payload.rules || {},
+            ignored_fields: Array.isArray(updated?.ignored_fields)
+              ? updated.ignored_fields
+              : Array.isArray(payload.ignored_fields)
+                ? payload.ignored_fields
+                : [],
+          };
+        });
         const uid = auth?.currentUser?.uid;
         if (uid) saveCachedMechanics(next, uid);
         return next;
@@ -1415,7 +1525,7 @@ export default function App() {
     } catch (err) {
       throw err;
     } finally {
-      setMechanicsBusy(false);
+      if (!quiet) setMechanicsBusy(false);
     }
   }
 
@@ -1689,13 +1799,17 @@ export default function App() {
             ? manuscriptDetailOpen
               ? "Manuscript Detail"
               : "My Manuscripts"
-            : activePage === "upload" && (scanFlow.step === "results" || scanFlow.step === "tracing")
-              ? "Scan Results"
-              : activePage === "upload" && scanFlow.step === "analyzing"
-                ? "Analysing Document"
-                : activePage === "upload" && scanFlow.step === "error"
-                  ? "Analysis Failed"
-                  : "Dashboard";
+            : activePage === "upload"
+              ? "Upload Mechanics"
+              : activePage === "analyze" && (scanFlow.step === "results" || scanFlow.step === "tracing")
+                ? "Scan Results"
+                : activePage === "analyze" && scanFlow.step === "analyzing"
+                  ? "Analysing Document"
+                  : activePage === "analyze" && scanFlow.step === "error"
+                    ? "Analysis Failed"
+                    : activePage === "analyze"
+                      ? "Choose a Format & Analyze"
+                      : "Dashboard";
   const breadcrumb =
     activePage === "account"
       ? "Dashboard / Settings"
@@ -1707,66 +1821,98 @@ export default function App() {
             ? manuscriptDetailOpen
               ? "Dashboard / My Manuscripts / Detail"
               : "Dashboard / My Manuscripts"
-            : "Dashboard";
+            : activePage === "upload"
+              ? "Dashboard / Upload Mechanics"
+              : activePage === "analyze"
+                ? "Dashboard / Choose a Format & Analyze"
+                : "Dashboard";
   // Manuscript detail is a full page under My Manuscripts; its own heading covers title + back.
   const hidePageHeading =
     activePage === "subscription" ||
     (activePage === "manuscripts" && manuscriptDetailOpen) ||
-    (activePage === "upload" &&
+    activePage === "upload" ||
+    (activePage === "analyze" &&
       ["idle", "fileSelected", "analyzing"].includes(scanFlow.step));
 
   function openUploadMechanics() {
-    // Leave results / analysis / error and start (or resume) the upload wizard.
-    // Do not bounce to My Manuscripts - sidebar "Upload & Analyze" must stay on Upload.
+    requestLeaveWhileAnalyzing(() => {
+      closeManuscriptDetailRef.current?.();
+      dismissComplianceResultNav();
+      setActivePage("upload");
+    });
+  }
+
+  function setDashboardHash(hash) {
+    try {
+      if (window.location.hash === hash) return;
+      window.history.replaceState(
+        {},
+        "",
+        `${window.location.pathname}${window.location.search}${hash}`
+      );
+    } catch {
+      // Ignore environments without history/hash.
+    }
+  }
+
+  /** Leave the results viewing session so "Compliance Result" hides until opened again. */
+  function dismissComplianceResultNav() {
+    const step = scanFlowRef.current?.step;
+    if (step === "results" || step === "tracing" || step === "summary") {
+      scanFlowRef.current?.leaveResultsForWizard?.();
+    }
+  }
+
+  function openChooseFormatAnalyze() {
+    // Sidebar is source of truth: always open the Choose Format wizard from step 1.
+    // After a completed analysis, step 3 (File Details) must not stick — start over.
     requestLeaveWhileAnalyzing(() => {
       const step = scanFlowRef.current?.step;
-      if (step !== "idle" && step !== "fileSelected") {
-        clearUploadSession();
-        closeManuscriptDetailRef.current?.();
-        setActivePage("upload");
-        return;
+      const leavingResults = step === "results" || step === "tracing" || step === "summary";
+      if (leavingResults) {
+        scanFlowRef.current?.leaveResultsForWizard?.();
       }
-      setActivePage("upload");
-      if (uploadWizardStep === 3 && !(manuscriptReady && (currentVersion || scanFlowRef.current?.file))) {
-        resetUploadWizard(1);
-      }
+      setActivePage("analyze");
+      setDashboardHash(hashForPage("analyze"));
+      resetUploadWizard(1);
     });
   }
 
   function goToManuscripts() {
     requestLeaveWhileAnalyzing(() => {
       closeManuscriptDetailRef.current?.();
+      dismissComplianceResultNav();
       setActivePage("manuscripts");
     });
   }
 
   function goToAccount() {
-    requestLeaveWhileAnalyzing(() => setActivePage("account"));
+    requestLeaveWhileAnalyzing(() => {
+      dismissComplianceResultNav();
+      setActivePage("account");
+    });
   }
 
-  const showingUploadFace =
-    activePage === "upload" && (scanFlow.step === "idle" || scanFlow.step === "fileSelected");
-  // After analysis (or opening a saved version), offer a sidebar jump back to results.
-  const hasComplianceResult = Boolean(scanFlow.result);
+  // Only while viewing a result (just finished analyze, or opened a version).
+  // Leaving Dashboard elsewhere hides this until a result is opened again.
   const viewingComplianceResult =
-    hasComplianceResult &&
-    activePage === "upload" &&
+    Boolean(scanFlow.result) &&
+    activePage === "analyze" &&
     (scanFlow.step === "results" || scanFlow.step === "tracing" || scanFlow.step === "summary");
-  // Only light Upload & Analyze while that pageface is open - not on Manuscripts/Account.
-  const uploadNavActive = activePage === "upload" && !viewingComplianceResult;
+  const hasComplianceResult = viewingComplianceResult;
+  const uploadNavActive = activePage === "upload";
+  const analyzeNavActive = activePage === "analyze" && !viewingComplianceResult;
 
   function openComplianceResult() {
-    if (!scanFlow.result) return;
+    if (!scanFlow.result && !scanFlowRef.current?.result) return;
     // If the API finished while the analyzing screen is still up, open results
     // instead of asking the user to abort a completed scan.
-    if (scanFlow.step === "analyzing") {
+    if (scanFlow.step === "analyzing" || analyzingRef.current) {
       setLeaveAnalyzingConfirm(null);
-      setActivePage("upload");
-      scanFlow.openFullResults();
-      return;
     }
-    setActivePage("upload");
-    scanFlow.openFullResults();
+    setActivePage("analyze");
+    scanFlowRef.current?.openFullResults?.();
+    setDashboardHash("#/results");
   }
 
   const navLabelClass = sidebarExpanded ? "" : "md:hidden";
@@ -1885,8 +2031,8 @@ export default function App() {
             }}
             className={`mt-2 ${navItemClass(activePage === "manuscripts")}`}
           >
-            <span className="grid h-5 w-5 shrink-0 place-items-center text-base leading-none" aria-hidden>
-              ▣
+            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
+              <FileStack className="h-4 w-4" strokeWidth={2} />
             </span>
             <span className={navLabelClass}>My Manuscripts</span>
           </a>
@@ -1908,7 +2054,7 @@ export default function App() {
           ) : null}
           <a
             href="#/upload"
-            title="Upload & Analyze"
+            title="Upload Mechanics"
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
               e.preventDefault();
@@ -1917,14 +2063,24 @@ export default function App() {
             className={`mt-1 ${navItemClass(uploadNavActive)}`}
           >
             <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
-              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M14 2v6h6" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 18v-6" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="m9 15 3-3 3 3" />
-              </svg>
+              <FileUp className="h-4 w-4" strokeWidth={2} />
             </span>
-            <span className={navLabelClass}>Upload &amp; Analyze</span>
+            <span className={navLabelClass}>Upload Mechanics</span>
+          </a>
+          <a
+            href="#/analyze"
+            title="Choose a Format & Analyze"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              openChooseFormatAnalyze();
+            }}
+            className={`mt-1 ${navItemClass(analyzeNavActive)}`}
+          >
+            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
+              <ScrollText className="h-4 w-4" strokeWidth={2} />
+            </span>
+            <span className={navLabelClass}>Choose a Format &amp; Analyze</span>
           </a>
         </nav>
 
@@ -1942,8 +2098,8 @@ export default function App() {
             }}
             className={`mt-2 ${navItemClass(activePage === "account" || activePage === "subscription")}`}
           >
-            <span className="grid h-5 w-5 shrink-0 place-items-center text-base leading-none" aria-hidden>
-              ♟
+            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
+              <UserRound className="h-4 w-4" strokeWidth={2} />
             </span>
             <span className={navLabelClass}>Account</span>
           </a>
@@ -1955,7 +2111,9 @@ export default function App() {
             }`}
             onClick={requestSignOut}
           >
-            <span aria-hidden>↪</span>
+            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden>
+              <LogOut className="h-4 w-4" strokeWidth={2} />
+            </span>
             <span className={navLabelClass}>Log out</span>
           </button>
         </nav>
@@ -1993,7 +2151,7 @@ export default function App() {
                 </span>
               )}
             </div>
-            {activePage === "upload" &&
+            {activePage === "analyze" &&
             (scanFlow.step === "results" || scanFlow.step === "tracing") ? (
               <BackToDashboardButton onClick={handleBackToDashboard} className="mt-1" />
             ) : null}
@@ -2125,7 +2283,7 @@ export default function App() {
             onOpenSavedResult={async (manuscript, version) => {
               const saved = await resolveSavedResult(manuscript, version);
               if (!saved) return;
-              setActivePage("upload");
+              setActivePage("analyze");
               scanFlow.showSavedResult(saved, version?.versionNumber);
               if (saved.cloudinaryUrl || !isServerId(saved.scanId)) return;
               getScanDocument(saved.scanId)
@@ -2183,8 +2341,20 @@ export default function App() {
         {/* ══════════════════════════════════════════════════════════════════
             SCAN FLOW - takes over the main area; sidebar + header stay visible
         ═══════════════════════════════════════════════════════════════════ */}
-        {/* Kept mounted while on other pages so an in-progress upload (step, picked file, title) survives. */}
+        {/* Upload Mechanics — keep mounted so unsaved extract/customize drafts survive
+            navigation; only Cancel (or a successful Save) clears them. */}
         <div hidden={activePage !== "upload"}>
+          <MechanicsPanel
+            items={mechanics}
+            onExtract={onMechanicsExtract}
+            onSaveProfile={onMechanicsSaveProfile}
+            busy={mechanicsBusy}
+            tier={tier}
+          />
+        </div>
+
+        {/* Kept mounted while on other pages so an in-progress upload (step, picked file, title) survives. */}
+        <div hidden={activePage !== "analyze"}>
 
         {/* ── Results screen (opened directly when analysis completes) ────── */}
         {(scanFlow.step === "results" || scanFlow.step === "tracing") && (
@@ -2242,23 +2412,22 @@ export default function App() {
           </div>
         )}
 
-        {/* ── Upload flow (idle / fileSelected) ──────────────────────────── */}
+        {/* ── Analyze flow (idle / fileSelected) ─────────────────────────── */}
         {(scanFlow.step === "idle" || scanFlow.step === "fileSelected") && (
           <>
                 {uploadWizardStep === 1 && (
-                  <MechanicsPanel
+                  <ChooseFormatPanel
                     items={mechanics}
                     selectedId={selectedMechanicsId}
                     onSelect={(id) => {
                       setSelectedMechanicsId(id);
                       setCurrentVersion(null);
                     }}
-                    onExtract={onMechanicsExtract}
-                    onSaveProfile={onMechanicsSaveProfile}
                     onUpdateProfile={onMechanicsUpdateProfile}
                     onRename={onMechanicsRename}
                     onDelete={onMechanicsDelete}
                     onContinue={() => advanceUploadWizard(2)}
+                    onGoUploadMechanics={openUploadMechanics}
                     onShowSteps={() => setJourneyOpen(true)}
                     busy={mechanicsBusy}
                     tier={tier}
@@ -2453,7 +2622,24 @@ export default function App() {
                         );
                         return;
                       }
-                      setFileDetailsConfirm("analyse");
+                      // Refresh server allowance before starting so cached Premium cannot
+                      // disagree with check_scan_eligibility (Free/3 vs Premium/50).
+                      getSubscription()
+                        .then((next) => {
+                          storeSubscription(next, nextSubscriptionTicket(), { allowDowngrade: true });
+                          const live = scanAllowance(next, next?.tier || tier);
+                          if (live.remaining <= 0) {
+                            setUpgradeMessage(
+                              `You have used all ${live.limit} scans included in your ${planName(live.tier)} plan this ${live.window}.` +
+                                (next?.reset_at
+                                  ? ` Your scans reset on ${new Date(next.reset_at).toLocaleDateString()}.`
+                                  : "")
+                            );
+                            return;
+                          }
+                          setFileDetailsConfirm("analyse");
+                        })
+                        .catch(() => setFileDetailsConfirm("analyse"));
                     }}
                     disabled={!scanReady || !selectedMechanicsId}
                     className="inline-flex min-w-48 items-center justify-center gap-2 rounded-lg bg-[#16bfa8] px-8 py-3.5 text-sm font-bold text-white shadow-sm hover:bg-[#12ae99] disabled:cursor-not-allowed disabled:opacity-40"

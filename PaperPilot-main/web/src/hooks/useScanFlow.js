@@ -12,6 +12,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import { analyzeDocument, downloadReport as downloadReportFn } from "../lib/mockAnalysis";
+import { stageRank } from "../lib/analysisProgress.js";
 import { MANUSCRIPT_ACCEPTED_EXTENSIONS, maxUploadBytesForPlan } from "../lib/uploadLimits.js";
 import { oversizeFileMessage } from "../lib/formatFileSize.js";
 import { isServerId } from "../lib/scanMapper";
@@ -28,6 +29,26 @@ function validateFile(file, tier) {
 
 function titleFromFile(file) {
   return file?.name?.replace(/\.(pdf|docx)$/i, "") || "";
+}
+
+/** Turn raw backend KeyError / exception strings into something a user can act on. */
+export function friendlyScanError(raw) {
+  const text = String(raw || "").trim();
+  if (!text) {
+    return "The analysis could not finish. No scan was used. Check your connection, then run the scan again.";
+  }
+  const keyError = text.match(/Analysis failed:\s*'([^']+)'/i) || text.match(/^'([^']+)'$/);
+  if (keyError) {
+    const key = keyError[1];
+    if (/^(Line )?Spacing$/i.test(key) || /Captions|Indentation|Fonts|Margins/i.test(key)) {
+      return `Analysis failed while scoring “${key}”. The format checker hit an internal category mismatch — try again after the latest update, or re-save your format mechanics and re-run.`;
+    }
+    return `Analysis failed due to a missing internal field (“${key}”). Try again, or re-upload the manuscript.`;
+  }
+  if (/Analysis failed:/i.test(text) && text.length < 80) {
+    return `${text} Try again, or re-save your format mechanics and re-run the scan.`;
+  }
+  return text;
 }
 
 const INITIAL_PROGRESS = { percent: 0, stage: "queued", message: "Starting analysis…" };
@@ -128,11 +149,25 @@ export function useScanFlow({
         documentName: target.sourceFilename,
         onProgress: (payload) => {
           if (run !== runRef.current) return;
-          setScanProgress((prev) => ({
-            percent: payload?.percent == null ? prev.percent : Number(payload.percent),
-            stage: String(payload?.stage || "queued"),
-            message: String(payload?.message || ""),
-          }));
+          setScanProgress((prev) => {
+            const nextStage = String(payload?.stage || "queued");
+            const nextRank = stageRank(nextStage);
+            const prevRank = stageRank(prev.stage);
+            // Hold stages (e.g. reconnecting) and transient regress keep the highest stage seen.
+            const stage =
+              nextRank < 0 || (nextRank < prevRank && nextRank < 100)
+                ? prev.stage
+                : nextStage;
+            const incoming =
+              payload?.percent == null ? null : Math.min(100, Math.max(0, Number(payload.percent) || 0));
+            const percent =
+              incoming == null ? prev.percent : Math.max(Number(prev.percent) || 0, incoming);
+            return {
+              percent,
+              stage,
+              message: String(payload?.message || prev.message || ""),
+            };
+          });
         },
       });
       if (run !== runRef.current) return;
@@ -155,13 +190,13 @@ export function useScanFlow({
     } catch (err) {
       if (run !== runRef.current) return;
       const raw = err?.message || err?.detail?.message || err?.detail;
-      const message =
+      const extracted =
         typeof raw === "string" && raw.trim()
           ? raw.trim()
           : Array.isArray(raw) && raw[0]?.msg
             ? String(raw[0].msg)
-            : "The analysis could not finish. No scan was used. Check your connection, then run the scan again.";
-      setError(message);
+            : "";
+      setError(friendlyScanError(extracted));
       setStep("error");
     }
   }, [file, fileError, step, mechanicsId, documentId, resolveManuscript, getActiveManuscript, getScanTarget]);
@@ -177,12 +212,12 @@ export function useScanFlow({
   }, [result]);
 
   const openFullResults = useCallback(() => {
-    if (result) setStep("results");
-  }, [result]);
+    if (resultRef.current) setStep("results");
+  }, []);
 
   const backToSummary = useCallback(() => {
-    if (result) setStep("results");
-  }, [result]);
+    if (resultRef.current) setStep("results");
+  }, []);
 
   const retry = useCallback(() => {
     setError("");
@@ -255,6 +290,14 @@ export function useScanFlow({
     setStep("idle");
   }, []);
 
+  /** Leave Compliance Result / tracing for the Choose Format wizard without clearing the saved result. */
+  const leaveResultsForWizard = useCallback(() => {
+    setError("");
+    setDownloadError("");
+    setScanProgress(INITIAL_PROGRESS);
+    setStep(file ? "fileSelected" : "idle");
+  }, [file]);
+
   return {
     step,
     file,
@@ -273,6 +316,7 @@ export function useScanFlow({
     downloadReport,
     uploadNewVersion,
     backToDashboard,
+    leaveResultsForWizard,
     showSavedResult,
     patchResult,
     syncVersionNumber,

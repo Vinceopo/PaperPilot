@@ -213,6 +213,80 @@ class PaginationTests(unittest.TestCase):
         )
         self.assertEqual(_issue_types(shown_title, "pagination"), set())
 
+
+    def test_chapter_heading_roman_not_treated_as_folio_when_hidden(self):
+        """CHAPTER I in the header band must not flag chapter-first 'no number' pages."""
+        def page(index, lines, number=None, number_y=40, number_x=540):
+            out = []
+            for line_index, (text, y0, role, bold) in enumerate(lines):
+                out.append({
+                    "text": text,
+                    "bbox": [72, y0, 400, y0 + 14],
+                    "spans": [{"text": text, "size": 14 if bold else 12, "font": "Times", "bold": bold}],
+                    "page_index": index,
+                    "line_index": line_index,
+                    "role": role,
+                    "source": "body",
+                })
+            if number is not None:
+                out.append({
+                    "text": number,
+                    "bbox": [number_x, number_y, number_x + 12, number_y + 12],
+                    "spans": [{"text": number, "size": 12, "font": "Times"}],
+                    "page_index": index,
+                    "line_index": len(out),
+                    "role": "pagination",
+                    "source": "body",
+                })
+            return {"page_index": index, "width_points": 612, "height_points": 792, "lines": out}
+
+        pages = [
+            page(0, [("A STUDY OF FORMATTING COMPLIANCE", 80, "heading1", True)]),
+            page(1, [("ABSTRACT", 80, "heading1", True), (BODY[:90], 120, "body", False)], number="ii"),
+            page(
+                2,
+                [
+                    ("CHAPTER I", 60, "heading1", True),
+                    ("INTRODUCTION", 90, "heading1", True),
+                    (BODY[:100], 140, "body", False),
+                ],
+                number=None,
+            ),
+            page(3, [("Body continues with enough words for a real paragraph here.", 120, "body", False)], number="2"),
+        ]
+        parsed = {"text": "", "metadata": {"format": "pdf"}, "pages": pages}
+        rules = {
+            "pagination": {
+                "position": "Top right",
+                "title_page": "Hidden but counted",
+                "first_page_of_chapter": "No page number shown",
+                "preliminary_style": "Lowercase Roman (i, ii, iii)",
+                "body_numbering": "Arabic, restart at 1 on Chapter 1",
+                "chapter_markers": ["chapter_roman", "chapter_arabic"],
+            }
+        }
+        result = self.scan(parsed, rules)
+        self.assertNotIn("pagination_chapter_first", _issue_types(result, "pagination"))
+
+    def test_chapter_first_position_options_include_main_positions(self):
+        from app.mechanics_options import (
+            CHAPTER_FIRST_PAGE_OPTIONS,
+            PAGE_NO_NUMBERS,
+            PAGE_POSITIONS,
+            canonical_chapter_first_page,
+            chapter_first_page_rule,
+        )
+
+        for position in PAGE_POSITIONS:
+            if position == PAGE_NO_NUMBERS:
+                continue
+            self.assertIn(position, CHAPTER_FIRST_PAGE_OPTIONS)
+        self.assertEqual(canonical_chapter_first_page("Top right"), "Top right")
+        self.assertEqual(chapter_first_page_rule("Top right"), "top_right")
+        self.assertEqual(chapter_first_page_rule("No page number shown"), "hidden")
+        self.assertEqual(chapter_first_page_rule("Same position as other pages"), "same")
+        self.assertEqual(chapter_first_page_rule("Bottom center"), "bottom_center")
+
     def test_page_tokens(self):
         self.assertEqual(_page_token("iv"), (4, "roman_lower"))
         self.assertEqual(_page_token("Page 12 of 40"), (12, "arabic"))
