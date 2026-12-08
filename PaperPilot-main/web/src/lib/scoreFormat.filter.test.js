@@ -4,9 +4,30 @@ import {
   displayScoreCategory,
   filterIssuesByActiveRules,
   filterScoreBreakdownByRules,
+  formatCategoryIssuesDetail,
   formatOverallScore,
   resolveScoreCategory,
 } from "./scoreFormat.js";
+
+describe("formatCategoryIssuesDetail", () => {
+  it("shows traced finding counts (can differ from failed units)", () => {
+    expect(formatCategoryIssuesDetail(285, 287)).toBe(
+      "285 issues found on 287 total units checked"
+    );
+    expect(formatCategoryIssuesDetail(40, 10)).toBe(
+      "40 issues found on 10 total units checked"
+    );
+    expect(formatCategoryIssuesDetail(0, 50)).toBe(
+      "0 issues found on 50 total units checked"
+    );
+  });
+
+  it("appends undetermined lines when present", () => {
+    expect(formatCategoryIssuesDetail(3, 10, 2)).toBe(
+      "3 issues found on 10 total units checked · 2 lines not evaluated"
+    );
+  });
+});
 
 describe("formatOverallScore", () => {
   it("never rounds up to 100 when issues remain", () => {

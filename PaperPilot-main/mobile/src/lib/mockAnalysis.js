@@ -9,10 +9,8 @@ import * as Sharing from "expo-sharing";
 import { runComplianceScan, uploadManuscriptVersion } from "../api";
 import { isServerId, mapComplianceScanToResult } from "./scanMapper";
 import { scanNeedsPolling, waitForScanResult } from "./scanPoll";
-import { normalizeDetectedIssues } from "../components/cockpit/IssuesDetectedPanel";
 import {
   CATEGORY_STATUS_LABEL,
-  alignHeaderTilesToTracedIssues,
   formatCategoryIssuesDetail,
   formatCount,
   formatOverallScore,
@@ -133,16 +131,11 @@ export async function downloadReport(result, opts = {}) {
 
   const issueRows = (formatChecks || []).filter((c) => c && c.result !== "PASS");
   const issueTypes = issueRows.length;
-  const unitTiles = resolveUnitCounts({ unitsChecked, unitsPassed, unitsFailed });
-  const tracedIssueTotal = normalizeDetectedIssues(
-    formatChecks,
-    result?.pageCount || 0,
-  ).entries.length;
   const {
     total: totalUnits,
     compliant: compliantUnits,
     nonCompliant: nonCompliantUnits,
-  } = alignHeaderTilesToTracedIssues(unitTiles, tracedIssueTotal);
+  } = resolveUnitCounts({ unitsChecked, unitsPassed, unitsFailed });
 
   function scoreBandLabel(score) {
     if (score == null) return "NOT EVALUATED";
@@ -370,9 +363,6 @@ export async function downloadReport(result, opts = {}) {
       doc.setDrawColor(226, 232, 240);
       doc.roundedRect(x, y, cardW, cardH, 2.5, 2.5, "FD");
 
-      const issueCount = hasValue(item.displayIssueCount)
-        ? item.displayIssueCount
-        : item.displayNonCompliant;
       const pct = hasValue(item.displayScore)
         ? Number(item.displayScore)
         : hasValue(item.score)
@@ -397,7 +387,10 @@ export async function downloadReport(result, opts = {}) {
       const textX = x + 20;
       const name = String(item.metric || item.section || "Category").trim() || "Category";
       const detail =
-        formatCategoryIssuesDetail(issueCount, item.displayTotal) ||
+        formatCategoryIssuesDetail(
+          hasValue(item.displayIssueCount) ? item.displayIssueCount : item.displayNonCompliant,
+          item.displayTotal,
+        ) ||
         (evaluated ? null : CATEGORY_STATUS_LABEL[item.status] || "Not evaluated") ||
         "";
       doc.setFontSize(7.5).setFont("helvetica", "bold").setTextColor(30, 41, 59);

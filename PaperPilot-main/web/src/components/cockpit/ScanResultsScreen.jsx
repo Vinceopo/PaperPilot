@@ -17,7 +17,6 @@ import {
   formatOverallScore,
   formatScore,
   hasValue,
-  alignHeaderTilesToTracedIssues,
   reconcileDisplayedUnits,
   resolveCategoryUnitDisplays,
   roundSharesToTotal,
@@ -102,7 +101,7 @@ function CategoryScoreCard({
 }) {
   const unreliable = String(status || "").toLowerCase() === "could_not_check_reliably";
   const zeroUnits = hasValue(displayTotal) && Number(displayTotal) === 0;
-  // Ring % uses failed units. Subtitle “issues found” uses traced Issue Tracing cards only.
+  // Ring % uses failed units. Subtitle “issues found” uses traced Issue Tracing cards.
   const fromUnits = unreliable || zeroUnits
     ? null
     : compliancePercentFromUnits(displayTotal, displayNonCompliant);
@@ -123,7 +122,6 @@ function CategoryScoreCard({
   const circumference = 2 * Math.PI * radius;
   const offset = circumference - (safe / 100) * circumference;
   const stroke = ringStroke(evaluated ? safe : null);
-  // Never fall back to unitsFailed — that caused Fonts 16 vs tracing 8.
   const findingCount = hasValue(issuesFound) ? Math.max(0, Math.round(Number(issuesFound))) : 0;
   const detail = unreliable
     ? String(notice || CATEGORY_STATUS_LABEL.could_not_check_reliably)
@@ -217,17 +215,16 @@ export default function ScanResultsScreen({
     };
   });
 
-  // Non-Compliant always = Issue Tracing total (same expand+filter) for any file/rules.
-  // Total = checked units; Compliant = Total − Non-Compliant.
-  const unitTiles = reconcileDisplayedUnits(
-    { unitsChecked, unitsPassed, unitsFailed },
-    categoryCards,
-  );
+  // Header tiles use failed units (same basis as category rings). Issue Tracing
+  // keeps its own card count — mixing those made leftover units look "compliant".
   const {
     total: totalUnits,
     compliant: compliantUnits,
     nonCompliant: nonCompliantUnits,
-  } = alignHeaderTilesToTracedIssues(unitTiles, traced.total);
+  } = reconcileDisplayedUnits(
+    { unitsChecked, unitsPassed, unitsFailed },
+    categoryCards,
+  );
   // Format Mechanics profile name only — never fall back to citation style (e.g. APA).
   const formatLabel = String(formatMechanicsName || "").trim() || "Format mechanics";
   // Bar shares only - percent numbers are not shown in the public results UI.

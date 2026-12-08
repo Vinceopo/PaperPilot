@@ -455,8 +455,8 @@ export function sumCategoryNonCompliant(rows = []) {
 /**
  * Header Total / Compliant / Non-Compliant must equal the sum of category cards.
  * Prefer category sums whenever any category reports units; otherwise use overall.
- * Returns formatting-unit counts only — pair with alignHeaderTilesToTracedIssues
- * so Non-Compliant matches Issue Tracing for any manuscript / mechanics rules.
+ * These are formatting-unit counts (same basis as category rings). Issue Tracing
+ * card totals stay separate so leftover issue-card gaps never look "compliant".
  */
 export function reconcileDisplayedUnits(overall = {}, categoryDisplays = []) {
   const fromOverall = resolveUnitCounts(overall);
@@ -487,31 +487,30 @@ export function reconcileDisplayedUnits(overall = {}, categoryDisplays = []) {
 }
 
 /**
- * Public results header tiles for any manuscript and any mechanics profile.
- * Non-Compliant always equals the Issue Tracing card total (same expand + filter
- * pipeline) — never a separate failed-unit counter that can drift by file size.
- * Total Units stays the checked formatting-unit total from scoring/category cards.
- * Compliant = Total − Non-Compliant so the three tiles always add up.
- * If issue cards exceed checked units (multi-finding / unit-less checks), Total
- * rises to the issue count so Compliant stays ≥ 0.
+ * @deprecated Public results use reconcileDisplayedUnits (failed units) so
+ * Compliant/Non-Compliant match category rings. Kept for older callers/tests.
  */
 export function alignHeaderTilesToTracedIssues(unitTiles = {}, issueTotal = 0) {
-  const nonCompliant = Math.max(0, Math.round(Number(issueTotal) || 0));
   const checked = hasValue(unitTiles?.total)
     ? Math.max(0, Math.round(Number(unitTiles.total)))
     : 0;
-  const total = Math.max(checked, nonCompliant);
+  const failed = hasValue(unitTiles?.nonCompliant)
+    ? Math.min(checked, Math.max(0, Math.round(Number(unitTiles.nonCompliant))))
+    : 0;
+  // Ignore issueTotal for display math — issue cards are listed in Issue Tracing.
+  void issueTotal;
   return {
-    total,
-    compliant: Math.max(0, total - nonCompliant),
-    nonCompliant,
+    total: checked,
+    compliant: Math.max(0, checked - failed),
+    nonCompliant: failed,
   };
 }
 
 /**
  * Category card subtitle for findings vs units checked.
- * `issueCount` should be traced Issue Tracing cards for that category so both
- * UIs stay in sync; the ring % still uses failed units separately.
+ * `issueCount` must be the same traced Issue Tracing cards for that category
+ * (Score Breakdown and Issue tracing & XAI stay in sync). Ring % still uses
+ * failed units separately.
  */
 export function formatCategoryIssuesDetail(issueCount, total, undetermined) {
   if (!hasValue(total)) return null;

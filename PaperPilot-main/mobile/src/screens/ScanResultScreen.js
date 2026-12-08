@@ -21,7 +21,6 @@ import {
   formatScore,
   hasValue,
   plural,
-  alignHeaderTilesToTracedIssues,
   reconcileDisplayedUnits,
   resolveCategoryUnitDisplays,
   roundSharesToTotal,
@@ -56,7 +55,7 @@ function CategoryScoreCard({
   displayIssueCount,
   displayScore,
 }) {
-  // Ring % follows failed units; issue findings are subtitle-only (may exceed units).
+  // Ring % uses failed units. Subtitle “issues found” uses traced Issue Tracing cards.
   const fromUnits = compliancePercentFromUnits(displayTotal, displayNonCompliant);
   const pct =
     fromUnits != null
@@ -252,20 +251,16 @@ function ScanResultBody({ navigation }) {
       displayIssueCount,
     };
   });
-  // Non-Compliant = Issue Tracing; Total = checked units; Compliant = Total − Non-Compliant.
-  const tracedIssueTotal = Object.values(tracedByCategory).reduce(
-    (sum, n) => sum + Math.max(0, Number(n) || 0),
-    0,
-  );
-  const unitTiles = reconcileDisplayedUnits(
-    { unitsChecked, unitsPassed, unitsFailed },
-    categoryCards,
-  );
+  // Header tiles use failed units (same basis as category rings). Issue Tracing
+  // keeps its own card count — mixing those made leftover units look "compliant".
   const {
     total: totalUnits,
     compliant: compliantUnits,
     nonCompliant: nonCompliantUnits,
-  } = alignHeaderTilesToTracedIssues(unitTiles, tracedIssueTotal);
+  } = reconcileDisplayedUnits(
+    { unitsChecked, unitsPassed, unitsFailed },
+    categoryCards,
+  );
   // Bar shares only - percent numbers are not shown in the public results UI.
   const fromOverallUnits =
     hasValue(totalUnits) && totalUnits > 0 && hasValue(nonCompliantUnits)

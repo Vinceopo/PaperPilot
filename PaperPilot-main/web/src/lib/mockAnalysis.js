@@ -16,7 +16,6 @@ import {
   formatPct,
   formatScore,
   hasValue,
-  alignHeaderTilesToTracedIssues,
   reconcileDisplayedUnits,
   resolveCategoryUnitDisplays,
 } from "./scoreFormat.js";
@@ -159,16 +158,15 @@ export async function downloadReport(result, opts = {}) {
   // ── Derived stats ─────────────────────────────────────────────────────────
   const issueRows = formatChecks.filter((c) => c && c.result !== "PASS");
   const issueTypes = issueRows.length;
-  // Non-Compliant = Issue Tracing; Total = checked units; Compliant = Total − Non-Compliant.
-  const unitTiles = reconcileDisplayedUnits(
-    { unitsChecked, unitsPassed, unitsFailed },
-    categoryCards,
-  );
+  // Header tiles use failed units (same basis as category rings / Issue Tracing separate).
   const {
     total: totalUnits,
     compliant: compliantUnits,
     nonCompliant: nonCompliantUnits,
-  } = alignHeaderTilesToTracedIssues(unitTiles, traced.total);
+  } = reconcileDisplayedUnits(
+    { unitsChecked, unitsPassed, unitsFailed },
+    categoryCards,
+  );
 
   async function loadBrandLogo() {
     try {
@@ -438,11 +436,6 @@ export async function downloadReport(result, opts = {}) {
       doc.setDrawColor(226, 232, 240);
       doc.roundedRect(x, y, cardW, cardH, 2.5, 2.5, "FD");
 
-      const issueCount = hasValue(item.issuesFound)
-        ? item.issuesFound
-        : hasValue(item.displayIssueCount)
-          ? item.displayIssueCount
-          : 0;
       const pct = hasValue(item.displayScore)
         ? Number(item.displayScore)
         : hasValue(item.score)
@@ -467,7 +460,14 @@ export async function downloadReport(result, opts = {}) {
       const textX = x + 20;
       const name = String(item.metric || item.section || "Category").trim() || "Category";
       const detail =
-        formatCategoryIssuesDetail(issueCount, item.displayTotal) ||
+        formatCategoryIssuesDetail(
+          hasValue(item.issuesFound)
+            ? item.issuesFound
+            : hasValue(item.displayIssueCount)
+              ? item.displayIssueCount
+              : 0,
+          item.displayTotal,
+        ) ||
         (evaluated ? null : CATEGORY_STATUS_LABEL[item.status] || "Not evaluated") ||
         "";
       doc.setFontSize(7.5).setFont("helvetica", "bold").setTextColor(30, 41, 59);
@@ -492,8 +492,8 @@ export async function downloadReport(result, opts = {}) {
   doc.text("Format Checks", ML, Y);
   doc.setFontSize(7.5).setFont("helvetica", "normal").setTextColor(...SLATE);
   doc.text(
-    traced.total > 0 || hasValue(nonCompliantUnits)
-      ? `${formatCount(traced.total)} issue${traced.total === 1 ? "" : "s"} found (matches Non-Compliant Units / Issue Tracing)`
+    traced.total > 0
+      ? `${formatCount(traced.total)} issue${traced.total === 1 ? "" : "s"} found`
       : `${issueTypes} issue type${issueTypes === 1 ? "" : "s"} found`,
     ML, Y + 5
   );
