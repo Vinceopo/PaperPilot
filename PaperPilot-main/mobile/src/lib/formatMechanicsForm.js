@@ -6,6 +6,7 @@
 import {
   canonicalChapterFirstPage,
   canonicalLandscapePages,
+  canonicalLineSpacing,
   canonicalPagePosition,
   canonicalPreliminaryStyle,
   canonicalTitlePage,
@@ -323,8 +324,9 @@ export function formToRules(form) {
 
   const spacingText = formText(form.spacing);
   if (spacingText) {
-    rules.spacing = spacingText;
-    const spacingNum = parseLineSpacing(spacingText);
+    const cleaned = canonicalLineSpacing(spacingText);
+    rules.spacing = cleaned || spacingText;
+    const spacingNum = parseLineSpacing(cleaned || spacingText);
     if (spacingNum != null) rules.line_spacing = spacingNum;
   }
   const wordSpacing = formText(form.wordSpacing);

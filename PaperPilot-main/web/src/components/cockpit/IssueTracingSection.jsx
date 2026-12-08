@@ -302,7 +302,7 @@ export default function IssueTracingSection({
       </div>
 
       <div className="grid gap-0 lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
-        <div className="min-h-[20rem] border-b border-slate-100 bg-[#e8ecf1] p-3 lg:border-b-0 lg:border-r">
+        <div className="max-h-[50vh] min-h-0 overflow-hidden border-b border-slate-100 bg-[#e8ecf1] p-3 max-md:max-h-[42vh] lg:max-h-none lg:min-h-[20rem] lg:border-b-0 lg:border-r">
           {hasPreview ? (
             <DocumentPagePreview
               file={file}
@@ -317,13 +317,13 @@ export default function IssueTracingSection({
               pageCountHint={pageCount}
             />
           ) : (
-            <div className="grid h-full min-h-[16rem] place-items-center rounded-xl border border-dashed border-slate-300 bg-white/60 px-6 text-center text-sm text-slate-500">
+            <div className="grid h-full min-h-[12rem] place-items-center rounded-xl border border-dashed border-slate-300 bg-white/60 px-6 text-center text-sm text-slate-500 lg:min-h-[16rem]">
               Document preview will appear when the manuscript file or document URL is available.
             </div>
           )}
         </div>
 
-        <aside className="flex max-h-[min(42rem,78vh)] flex-col bg-white">
+        <aside className="flex max-h-[min(42rem,78vh)] flex-col bg-white max-md:max-h-none">
           <div className="shrink-0 space-y-2.5 border-b border-slate-100 px-4 py-3">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">

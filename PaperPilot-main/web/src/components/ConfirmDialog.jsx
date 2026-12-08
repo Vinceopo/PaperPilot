@@ -28,13 +28,13 @@ export default function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[60] grid place-items-center bg-slate-900/50 p-5 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] grid place-items-end bg-slate-900/50 p-0 backdrop-blur-sm sm:place-items-center sm:p-5"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
       aria-describedby="confirm-dialog-message"
     >
-      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-2xl">
+      <div className="w-full max-w-md rounded-t-xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-xl sm:p-6 sm:pb-6">
         {icon ? <div className="mb-3">{icon}</div> : null}
         <h3 id="confirm-dialog-title" className="text-lg font-bold text-[#172033]">
           {title}
@@ -47,13 +47,13 @@ export default function ConfirmDialog({
             {message}
           </p>
         ) : null}
-        <div className="mt-6 flex flex-wrap justify-end gap-3">
+        <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:flex-wrap sm:justify-end">
           {cancelLabel ? (
             <button
               type="button"
               disabled={busy}
               onClick={onCancel}
-              className={`${btnBase} border border-slate-200 bg-white text-slate-600 shadow-[0_4px_12px_rgba(15,23,41,0.08)] hover:bg-slate-50`}
+              className={`${btnBase} w-full border border-slate-200 bg-white text-slate-600 shadow-[0_4px_12px_rgba(15,23,41,0.08)] hover:bg-slate-50 sm:w-auto`}
             >
               {cancelLabel}
             </button>
@@ -62,7 +62,7 @@ export default function ConfirmDialog({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`${btnBase} gap-2 ${confirmClass}`}
+            className={`${btnBase} w-full gap-2 sm:w-auto ${confirmClass}`}
           >
             {busy ? (
               <>

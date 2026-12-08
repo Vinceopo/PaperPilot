@@ -4021,6 +4021,40 @@ def _pdf_typical_gaps(units: list[dict]) -> dict[int, float]:
     return {page: sorted(gaps)[len(gaps) // 2] for page, gaps in by_page.items() if gaps}
 
 
+def _line_looks_like_paragraph_end(text: str) -> bool:
+    """True when a line ends like a finished sentence / citation (not mid-wrap wording)."""
+    raw = " ".join(str(text or "").split()).strip()
+    if not raw:
+        return False
+    # Sentence end, optional closing quotes/brackets, optional trailing [n] / (Author, year).
+    return bool(
+        re.search(
+            r"[.?!][\"'`”’)\]]*(?:\s*(?:\[[^\]]{1,12}\]|\([^)]{3,80}\)))?\s*$",
+            raw,
+        )
+    )
+
+
+def _line_placement_signature(unit: dict) -> str | None:
+    """Weak left/center/right placement for one line from its own column geometry.
+
+    Uses only this unit's bbox + column (Rule #1). ``None`` means ambiguous —
+    never invent a break or highlight split from weak evidence. Does not encode
+    any expected mechanics rule.
+    """
+    if not _has_box(unit):
+        return None
+    column = unit.get("column")
+    if not column or len(column) < 2:
+        width = float(unit.get("page_width") or 612)
+        column = (0.0, width)
+    return _pdf_alignment(
+        unit["bbox"],
+        (float(column[0]), float(column[1])),
+        font_size=_dominant_size(unit) or _unit_font_pt(unit),
+    )
+
+
 def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]) -> bool:
     if unit.get("paragraph_index") is not None and previous.get("paragraph_index") is not None:
         return unit["paragraph_index"] != previous["paragraph_index"]
@@ -4034,10 +4068,19 @@ def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]
     tol = _alignment_geom_tol(size, span)
     prev_tol = _alignment_geom_tol(_dominant_size(previous), prev_span)
     right_flush = right_gap <= tol
-    prev_right_flush = prev_right_gap <= prev_tol
     centered = (
         abs(left_gap - right_gap) <= tol
         and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * span)
+    )
+    # Distinct horizontal placements (e.g. flush-left body then centered body) are
+    # separate paragraphs even when the vertical gap looks like normal leading.
+    # Only fire when both lines have a definite signature — never on None.
+    prev_placement = _line_placement_signature(previous)
+    curr_placement = _line_placement_signature(unit)
+    placement_changed = (
+        prev_placement in {"left", "center", "right"}
+        and curr_placement in {"left", "center", "right"}
+        and prev_placement != curr_placement
     )
     # Real first-line indents are ~0.3"+. A 9pt nudge is normal PDF wrap jitter and
     # must not open a new paragraph (that false-flags mid-paragraph indent).
@@ -4047,11 +4090,12 @@ def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]
     max_first_indent = max(0.75 * PT_PER_INCH, 0.22 * span)
     prev_short = prev_right_gap > max(3.0 * prev_tol, 0.12 * prev_span)
     prev_at_body_left = prev_left_gap <= max(prev_tol, 0.08 * prev_span)
-    # Ragged-right deep inset starts a paragraph. Right-flush modest inset alone
-    # does not — that would shred right-aligned blocks into single-line fragments.
-    indented = deep_left and not right_flush and not centered
+    prev_ended = _line_looks_like_paragraph_end(previous.get("text") or "")
+    # Do NOT start a paragraph from deep_left alone — PDF left-edge jitter mid-line
+    # (e.g. "correction…") was shredding real body paragraphs into single-line shards.
+    indented = False
     # Justified/left body: previous row ended short on the body left edge, and this
-    # line opens with a modest first-line indent (right-flush when justified).
+    # line opens with a first-line indent (right-flush when justified).
     if (
         prev_short
         and prev_at_body_left
@@ -4060,20 +4104,32 @@ def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]
         and not centered
     ):
         indented = True
-    # Continuing a right-aligned block: both lines meet the column right.
-    if deep_left and right_flush and prev_right_flush and not (
-        prev_short and prev_at_body_left and left_gap <= max_first_indent
+    # Full-width previous line that still ends a sentence/citation, then a real indent.
+    elif (
+        prev_ended
+        and deep_left
+        and left_gap <= max_first_indent
+        and not centered
+        and left_gap > max(0.35 * PT_PER_INCH, 0.05 * span)
     ):
-        indented = False
+        indented = True
+    # Short previous sentence at the body left, next line flush (some paras omit indent).
+    elif prev_short and prev_at_body_left and prev_ended and not centered:
+        indented = True
     typical = typical_gaps.get(unit["page_index"])
     gap = unit["bbox"][1] - previous["bbox"][1] if unit["page_index"] == previous["page_index"] else None
-    # Large vertical gap is a real paragraph break. A short previous line alone is not —
-    # soft wraps and ragged last visual rows often leave a right gap without ending the para.
-    large_gap = bool(typical and gap is not None and gap > 1.3 * typical)
+    # Blank-line / section gaps only. ~1.3× median often is just looser body leading on
+    # the same page (Rule #1: derive from page pitch, do not treat mild stretch as a break).
+    size_pt = float(size or 12.0) or 12.0
+    large_gap = bool(
+        typical
+        and gap is not None
+        and gap > max(1.55 * float(typical), float(typical) + 0.55 * size_pt)
+    )
     if unit["page_index"] != previous["page_index"]:
         # Soft wraps across a page break sit at the body edge; only a real indent starts a para.
-        return indented
-    if indented or large_gap:
+        return indented or placement_changed
+    if indented or large_gap or placement_changed:
         return True
     return False
 
@@ -5218,6 +5274,8 @@ def _alignment_contiguous_highlight_units(
     """Keep the highlight on one contiguous text cluster containing ``anchor``.
 
     Never bridge a large vertical gap (figures/pictures between wrapped text).
+    Never bridge a definite left/center/right placement change — that paints two
+    visual paragraphs as one issue box even when mechanics rules differ per file.
     """
     if not text_units:
         return []
@@ -5233,6 +5291,15 @@ def _alignment_contiguous_highlight_units(
     for prev, nxt in zip(ordered, ordered[1:]):
         same_page = int(prev.get("page_index") or 0) == int(nxt.get("page_index") or 0)
         if not same_page:
+            clusters.append([nxt])
+            continue
+        prev_sig = _line_placement_signature(prev)
+        nxt_sig = _line_placement_signature(nxt)
+        if (
+            prev_sig in {"left", "center", "right"}
+            and nxt_sig in {"left", "center", "right"}
+            and prev_sig != nxt_sig
+        ):
             clusters.append([nxt])
             continue
         gap = float(nxt["bbox"][1]) - float(prev["bbox"][3])
@@ -7391,6 +7458,51 @@ def _citation_marker_families(text: str) -> set[str]:
     return found
 
 
+def _citation_family_phrase(family: str) -> str:
+    """Human label for a marker family — describes markers, not the whole paper."""
+    key = str(family or "").strip().lower()
+    if key == "mla":
+        return "MLA-style"
+    if key == "numeric":
+        return "numeric (IEEE-style)"
+    if key == "apa":
+        return "author-year (APA-style)"
+    return key or "unknown"
+
+
+def _citation_format_why(style: str, wrong_families: set[str]) -> tuple[str, str, str]:
+    """summary, explanation, measured_value for a citation_format hit.
+
+    Wording names marker families only (no 'this paper is MLA' overclaim).
+    """
+    style_name = str(style or "").strip().upper() or "required"
+    ordered = sorted(wrong_families)
+    phrases = [_citation_family_phrase(item) for item in ordered]
+    if not phrases:
+        measured = ""
+        explanation = (
+            f"In-text marker syntax does not match the uploaded {style_name} format. "
+            "This check compares citation marker syntax only; it does not validate sources."
+        )
+    elif len(phrases) == 1:
+        measured = ordered[0]
+        explanation = (
+            f"This line uses a {phrases[0]} in-text marker, which does not match "
+            f"the uploaded {style_name} format. "
+            "This check compares citation marker syntax only; it does not validate sources."
+        )
+    else:
+        measured = ", ".join(ordered)
+        joined = ", ".join(phrases[:-1]) + f" and {phrases[-1]}"
+        explanation = (
+            f"This line uses {joined} in-text markers, which do not match "
+            f"the uploaded {style_name} format. "
+            "This check compares citation marker syntax only; it does not validate sources."
+        )
+    summary = f"In-text markers do not follow the uploaded {style_name} format."
+    return summary, explanation, measured
+
+
 def _check_citations(
     units: list[dict],
     text: str,
@@ -7447,14 +7559,20 @@ def _check_citations(
             stats.observe(not wrong)
         if not wrong:
             continue
+        summary, explanation, measured = _citation_format_why(style, wrong)
         collector.add(
             "citation_format",
             "moderate",
             "Citation format does not match the uploaded style",
-            f"In-text markers do not follow the uploaded {style} format.",
-            "This check compares citation marker syntax only; it does not validate sources or citation content.",
+            summary,
+            explanation,
             f"Reformat in-text citations using {style} conventions.",
-            _unit_location(unit, "Citations"),
+            _unit_location(
+                unit,
+                "Citations",
+                measured=measured or None,
+                expected=style,
+            ),
         )
 
     format_pins = {

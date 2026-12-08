@@ -51,13 +51,13 @@ export default function AuthFeatureCard({
 
   const card = (
     <div
-      className={`flex max-h-[min(92dvh,40rem)] w-full ${maxWidth} flex-col overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl ${
-        square ? "min-h-[min(28rem,85dvh)]" : ""
-      }`}
+      className={`flex max-h-[min(92dvh,40rem)] w-full ${maxWidth} flex-col overflow-y-auto border border-slate-200 bg-white shadow-2xl ${
+        mode === "overlay" ? "rounded-t-2xl sm:rounded-2xl" : "rounded-2xl"
+      } ${square ? "min-h-0 sm:min-h-[min(28rem,85dvh)]" : ""}`}
       role={mode === "overlay" ? undefined : "region"}
       aria-label={title}
     >
-      <div className="relative overflow-hidden border-b border-slate-100 bg-gradient-to-br from-[#101a30] via-[#15243d] to-[#1a3a5c] px-8 py-8 text-white">
+      <div className="relative overflow-hidden border-b border-slate-100 bg-gradient-to-br from-[#101a30] via-[#15243d] to-[#1a3a5c] px-5 py-6 text-white sm:px-8 sm:py-8">
         <div
           className="pointer-events-none absolute -right-8 -top-8 h-36 w-36 rounded-full bg-[#16bfa8]/15 blur-2xl"
           aria-hidden
@@ -68,12 +68,12 @@ export default function AuthFeatureCard({
         />
         <div className="relative flex flex-col items-center gap-3 text-center">
           {iconNode ? (
-            <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-[#16bfa8]/20 text-[#16bfa8] ring-1 ring-[#16bfa8]/30">
+            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[#16bfa8]/20 text-[#16bfa8] ring-1 ring-[#16bfa8]/30 sm:h-14 sm:w-14">
               {iconNode}
             </span>
           ) : null}
           <div className="min-w-0">
-            <h2 className="text-2xl font-bold tracking-tight">{title}</h2>
+            <h2 className="text-xl font-bold tracking-tight sm:text-2xl">{title}</h2>
             {subtitle ? (
               <p className="mt-2 text-sm leading-relaxed text-slate-300">{subtitle}</p>
             ) : null}
@@ -81,7 +81,7 @@ export default function AuthFeatureCard({
         </div>
       </div>
 
-      <div className="flex flex-1 flex-col justify-center px-8 py-8">
+      <div className="flex flex-1 flex-col justify-center px-5 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-8 sm:py-8 sm:pb-8">
         {children}
         {footer}
       </div>
@@ -102,7 +102,7 @@ export default function AuthFeatureCard({
 
   return (
     <div
-      className={`fixed inset-0 ${zIndex} flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-sm sm:p-6`}
+      className={`fixed inset-0 ${zIndex} flex items-end justify-center bg-slate-900/55 p-0 backdrop-blur-sm sm:items-center sm:p-6`}
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -110,7 +110,7 @@ export default function AuthFeatureCard({
         if (e.target === e.currentTarget && onBackdrop) onBackdrop();
       }}
     >
-      <div className="flex w-full justify-center">{card}</div>
+      <div className="flex w-full justify-center sm:px-0">{card}</div>
     </div>
   );
 }

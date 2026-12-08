@@ -10,6 +10,7 @@ import unittest
 from app.compliance import (
     CategoryStats,
     IssueCollector,
+    _alignment_contiguous_highlight_units,
     _alignment_issue_anchor_and_location,
     _alignment_split_on_objects,
     _block_first_line_indent_signal,
@@ -17,6 +18,7 @@ from app.compliance import (
     _check_fonts,
     _classify_block_alignment,
     _classify_paragraph_block_alignment,
+    _line_placement_signature,
     _paragraph_alignment_evidence_lines,
     _paragraph_line_alignment_geometry,
     _pdf_alignment,
@@ -2484,6 +2486,299 @@ class RoleBasedAlignmentEligibilityTests(unittest.TestCase):
         self.assertGreaterEqual(stats.checked, 1)
         self.assertEqual(stats.failed, 0)
         self.assertNotIn("alignment", collector.items)
+
+    def test_mid_paragraph_left_jitter_does_not_start_paragraph(self):
+        """Deep left alone mid-sentence must not shred a body paragraph."""
+        column = (72.0, 540.0)
+        prev = _pdf_body_line(
+            "research coordinators. Although existing writing applications can assist with",
+            line=0,
+            x0=72.0,
+            x1=520.0,
+            y0=120.0,
+            column=column,
+            spacing="left",
+        )
+        nxt = _pdf_body_line(
+            "correction, they provide limited support for verifying compliance with rules.",
+            line=1,
+            x0=97.5,
+            x1=500.0,
+            y0=139.0,
+            column=column,
+            spacing="left",
+        )
+        prev.pop("paragraph_index", None)
+        nxt.pop("paragraph_index", None)
+        self.assertFalse(_starts_paragraph(nxt, prev, {0: 19.0}))
+
+    def test_looser_leading_near_median_is_not_paragraph_break(self):
+        """~1.3× page median pitch is still body leading, not a blank-line break."""
+        column = (72.0, 540.0)
+        prev = _pdf_body_line(
+            "Maintaining proper document structure, formatting consistency, and clear writing is",
+            line=0,
+            x0=108.0,
+            x1=540.0,
+            y0=120.0,
+            column=column,
+            spacing="justify",
+        )
+        nxt = _pdf_body_line(
+            "essential because these elements contribute to the quality of scholarly work.",
+            line=1,
+            x0=72.0,
+            x1=540.0,
+            y0=145.3,
+            column=column,
+            spacing="justify",
+        )
+        prev.pop("paragraph_index", None)
+        nxt.pop("paragraph_index", None)
+        self.assertFalse(_starts_paragraph(nxt, prev, {0: 19.0}))
+
+    def test_short_sentence_end_then_flush_starts_paragraph(self):
+        """Short previous sentence can open the next paragraph even without indent."""
+        column = (72.0, 540.0)
+        prev = _pdf_body_line(
+            "approach to ensuring compliance before submission (Rezeki, 2018).",
+            line=0,
+            x0=72.0,
+            x1=380.0,
+            y0=120.0,
+            column=column,
+            spacing="left",
+        )
+        nxt = _pdf_body_line(
+            "In response to these challenges, there is a growing need for an intelligent system.",
+            line=1,
+            x0=72.0,
+            x1=540.0,
+            y0=139.0,
+            column=column,
+            spacing="justify",
+        )
+        prev.pop("paragraph_index", None)
+        nxt.pop("paragraph_index", None)
+        self.assertTrue(_starts_paragraph(nxt, prev, {0: 19.0}))
+
+    def test_sentence_end_full_line_then_indent_starts_paragraph(self):
+        """Full-width sentence/citation end + first-line indent starts a new paragraph."""
+        column = (72.0, 540.0)
+        prev = _pdf_body_line(
+            "the workload of both students and evaluators while prolonging the review process (Bulqiyah et al., 2021).",
+            line=0,
+            x0=72.0,
+            x1=540.0,
+            y0=120.0,
+            column=column,
+            spacing="justify",
+        )
+        nxt = _pdf_body_line(
+            "Maintaining proper document structure, formatting consistency, and clear writing is",
+            line=1,
+            x0=108.0,
+            x1=540.0,
+            y0=139.0,
+            column=column,
+            spacing="justify",
+        )
+        prev.pop("paragraph_index", None)
+        nxt.pop("paragraph_index", None)
+        self.assertTrue(_starts_paragraph(nxt, prev, {0: 19.0}))
+
+    def test_definite_placement_change_starts_paragraph_for_any_pair(self):
+        """Any definite left/center/right change starts a paragraph (geometry only)."""
+        column = (72.0, 540.0)
+        left = _pdf_body_line(
+            "Flush left body line with a ragged right edge for placement evidence.",
+            line=0,
+            x0=72.0,
+            y0=120.0,
+            column=column,
+            spacing="left",
+        )
+        center = _pdf_body_line(
+            "Centered body line with symmetric insets inside the text column.",
+            line=1,
+            x0=186.0,
+            x1=426.0,
+            y0=138.0,
+            column=column,
+        )
+        right = _pdf_body_line(
+            "Right packed body line flush to the column right edge here.",
+            line=2,
+            x0=220.0,
+            x1=540.0,
+            y0=156.0,
+            column=column,
+        )
+        for unit in (left, center, right):
+            unit.pop("paragraph_index", None)
+        self.assertEqual(_line_placement_signature(left), "left")
+        self.assertEqual(_line_placement_signature(center), "center")
+        self.assertEqual(_line_placement_signature(right), "right")
+        # Direction-agnostic: every definite pair change is a break.
+        self.assertTrue(_starts_paragraph(center, left, {0: 18.0}))
+        self.assertTrue(_starts_paragraph(left, center, {0: 18.0}))
+        self.assertTrue(_starts_paragraph(right, left, {0: 18.0}))
+        self.assertTrue(_starts_paragraph(center, right, {0: 18.0}))
+        # Same placement + normal leading must not invent a break.
+        # Keep previous mid-wrap (no sentence end) so only placement is tested.
+        left_mid = _pdf_body_line(
+            "Flush left body line continuing without a terminal sentence mark yet",
+            line=0,
+            x0=72.0,
+            y0=120.0,
+            column=column,
+            spacing="left",
+        )
+        left2 = _pdf_body_line(
+            "and another flush left continuation with a ragged right edge as well",
+            line=3,
+            x0=72.0,
+            y0=138.0,
+            column=column,
+            spacing="left",
+        )
+        left_mid.pop("paragraph_index", None)
+        left2.pop("paragraph_index", None)
+        self.assertFalse(_starts_paragraph(left2, left_mid, {0: 18.0}))
+
+    def test_adjacent_distinct_placements_keep_separate_issues_and_bboxes(self):
+        """Tight-gap left then centered blocks stay separate; highlights must not overlap.
+
+        Uses synthetic geometry only (no manuscript literals). Expected mechanics rule
+        is an arbitrary fixture so both blocks fail — not a product assumption.
+        """
+        column = (72.0, 540.0)
+        # Mid-wrap wording inside each block so sentence-end splits are not the signal.
+        left_block = [
+            _pdf_body_line(
+                "Left block opener with enough words for left placement evidence on",
+                line=0,
+                x0=72.0,
+                y0=100.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "this page while the continuation stays flush left ending unevenly and",
+                line=1,
+                x0=72.0,
+                y0=118.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "the third line also stays ragged on the right for left geometry here",
+                line=2,
+                x0=72.0,
+                y0=136.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        center_block = [
+            _pdf_body_line(
+                "Center block opener keeps symmetric insets inside the measure while",
+                line=3,
+                x0=186.0,
+                x1=426.0,
+                y0=154.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "the continuation also stays balanced from both column edges and then",
+                line=4,
+                x0=190.0,
+                x1=422.0,
+                y0=172.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "the third line remains inset left and right alike across the band",
+                line=5,
+                x0=188.0,
+                x1=424.0,
+                y0=190.0,
+                column=column,
+            ),
+        ]
+        units = left_block + center_block
+        for unit in units:
+            unit.pop("paragraph_index", None)
+
+        paragraphs = _prose_paragraphs(units)
+        self.assertEqual(len(paragraphs), 2)
+
+        # Fixture rule only — any expected value both blocks miss works.
+        for expected in ("justify", "right"):
+            stats = CategoryStats()
+            collector = IssueCollector()
+            _check_alignment(units, {"alignment": expected}, stats, collector)
+            self.assertIn("alignment", collector.items)
+            locations = collector.items["alignment"]["locations"]
+            self.assertEqual(len(locations), 2, expected)
+            self.assertEqual(len({loc.get("paragraph_id") for loc in locations}), 2, expected)
+            tops = sorted(float(loc["bbox"][1]) for loc in locations)
+            bottoms = sorted(float(loc["bbox"][3]) for loc in locations)
+            self.assertLess(bottoms[0], tops[1], expected)
+            measured = {loc.get("measured_value") for loc in locations}
+            self.assertEqual(measured, {"left", "center"}, expected)
+
+    def test_highlight_cluster_does_not_bridge_placement_change(self):
+        """Even a wrongly merged line list must not union left+center into one bbox."""
+        column = (72.0, 540.0)
+        left_lines = [
+            _pdf_body_line(
+                "Upper left line one with enough words for left placement evidence.",
+                line=0,
+                x0=72.0,
+                y0=100.0,
+                column=column,
+                spacing="left",
+            ),
+            _pdf_body_line(
+                "Upper left line two also flush left with a ragged right edge.",
+                line=1,
+                x0=72.0,
+                y0=118.0,
+                column=column,
+                spacing="left",
+            ),
+        ]
+        center_lines = [
+            _pdf_body_line(
+                "Lower center line one with symmetric insets inside the column.",
+                line=2,
+                x0=186.0,
+                x1=426.0,
+                y0=136.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "Lower center line two also balanced from both column edges.",
+                line=3,
+                x0=190.0,
+                x1=422.0,
+                y0=154.0,
+                column=column,
+            ),
+        ]
+        merged = left_lines + center_lines
+        for unit in merged:
+            unit.pop("paragraph_index", None)
+        # Contiguous clustering is the safety net when reconstruction still merges.
+        center_cluster = _alignment_contiguous_highlight_units(merged, center_lines[0])
+        left_ids = {id(row) for row in left_lines}
+        center_ids = {id(row) for row in center_lines}
+        self.assertTrue(all(id(unit) in center_ids for unit in center_cluster))
+        self.assertFalse(any(id(unit) in left_ids for unit in center_cluster))
+        left_cluster = _alignment_contiguous_highlight_units(merged, left_lines[0])
+        self.assertTrue(all(id(unit) in left_ids for unit in left_cluster))
+        self.assertFalse(any(id(unit) in center_ids for unit in left_cluster))
 
 
 if __name__ == "__main__":

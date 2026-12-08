@@ -9,6 +9,7 @@ from app.compliance import (
     IN_TEXT_MLA_RE,
     IssueCollector,
     _check_citations,
+    _citation_format_why,
     _citation_marker_families,
     _expected_citation_families,
 )
@@ -89,7 +90,20 @@ class CitationCheckTests(unittest.TestCase):
         citation = [item for item in issues if item["issue_type"] == "citation_format"]
         self.assertEqual(len(citation), 1)
         self.assertEqual(citation[0]["count"], 1)
-        self.assertEqual(citation[0]["locations"][0]["line"], 3)
+        loc = citation[0]["locations"][0]
+        self.assertEqual(loc["line"], 3)
+        self.assertEqual(loc.get("measured_value"), "numeric")
+        self.assertEqual(loc.get("expected_value"), "APA")
+        self.assertIn("numeric (IEEE-style)", loc.get("explanation") or "")
+        self.assertIn("APA", loc.get("explanation") or "")
+
+    def test_citation_format_why_names_marker_family_not_whole_paper(self):
+        summary, explanation, measured = _citation_format_why("APA", {"mla"})
+        self.assertIn("MLA-style", explanation)
+        self.assertIn("APA", explanation)
+        self.assertNotIn("this paper is MLA", explanation.lower())
+        self.assertEqual(measured, "mla")
+        self.assertIn("APA", summary)
 
     def test_mla_only_vs_apa_flags(self):
         units = [
@@ -100,6 +114,9 @@ class CitationCheckTests(unittest.TestCase):
         citation = [item for item in issues if item["issue_type"] == "citation_format"]
         self.assertEqual(len(citation), 1)
         self.assertEqual(citation[0]["count"], 2)
+        for loc in citation[0]["locations"]:
+            self.assertEqual(loc.get("measured_value"), "mla")
+            self.assertIn("MLA-style", loc.get("explanation") or "")
 
     def test_apa_markers_in_mla_doc_flags(self):
         units = [

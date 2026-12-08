@@ -220,6 +220,41 @@ export function canonicalWordSpacing(value) {
   return "";
 }
 
+/** Preset line-spacing multiples shown in Format Fields (not in/pt/cm — those are lengths). */
+export const LINE_SPACING_OPTIONS = [
+  { value: "1", label: "1" },
+  { value: "1.15", label: "1.15" },
+  { value: "1.5", label: "1.5" },
+  { value: "2", label: "2" },
+];
+
+/** True while the user is mid-typing a number (e.g. "2." or "."). Do not snap these. */
+export function isIncompleteNumericEntry(value) {
+  const text = String(value ?? "").trim().replace(/,/g, ".");
+  if (!text) return false;
+  return text === "." || /^-?\d+\.$/.test(text) || /^-?\.$/.test(text);
+}
+
+/** Map Double / 2.0 / 1.304≈… onto a preset when close; else a clean multiple string. */
+export function canonicalLineSpacing(value) {
+  const raw = clean(value);
+  if (!raw || raw === "IGNORE") return raw;
+  // Never rewrite in-progress decimals — Format Fields must stay typeable (2. → 2.4, not 24).
+  if (isIncompleteNumericEntry(raw)) return raw;
+  const text = lower(raw);
+  if (/\bdouble\b/.test(text)) return "2";
+  if (/\bsingle\b/.test(text)) return "1";
+  if (/one[\s-]+and[\s-]+a[\s-]+half|1\s*½/.test(text)) return "1.5";
+  const match = text.replace(/,/g, ".").match(/\d+(?:\.\d+)?/);
+  if (!match) return raw;
+  const number = Number(match[0]);
+  if (!(number >= 0.8 && number <= 3)) return raw;
+  for (const option of LINE_SPACING_OPTIONS) {
+    if (Math.abs(Number(option.value) - number) < 0.05) return option.value;
+  }
+  return String(Number(number.toFixed(3)));
+}
+
 export function canonicalLandscapePages(value) {
   const text = lower(value);
   if (!text) return "";

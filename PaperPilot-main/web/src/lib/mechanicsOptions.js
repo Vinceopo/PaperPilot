@@ -236,10 +236,19 @@ export const LINE_SPACING_OPTIONS = [
   { value: "2", label: "2" },
 ];
 
+/** True while the user is mid-typing a number (e.g. "2." or "."). Do not snap these. */
+export function isIncompleteNumericEntry(value) {
+  const text = String(value ?? "").trim().replace(/,/g, ".");
+  if (!text) return false;
+  return text === "." || /^-?\d+\.$/.test(text) || /^-?\.$/.test(text);
+}
+
 /** Map Double / 2.0 / 1.304≈… onto a preset value when close; else a clean multiple string. */
 export function canonicalLineSpacing(value) {
   const raw = clean(value);
   if (!raw || raw === "IGNORE") return raw;
+  // Never rewrite in-progress decimals — Format Fields must stay typeable (2. → 2.4, not 24).
+  if (isIncompleteNumericEntry(raw)) return raw;
   const text = lower(raw);
   if (/\bdouble\b/.test(text)) return "2";
   if (/\bsingle\b/.test(text)) return "1";

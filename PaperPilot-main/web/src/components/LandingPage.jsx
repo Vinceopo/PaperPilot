@@ -154,22 +154,22 @@ function CompliancePreview() {
 
   return (
     <div className="lp-preview relative mx-auto w-full max-w-[440px]">
-      <div className="lp-sheet lp-sheet--back absolute inset-x-6 -bottom-3 top-8 rotate-[-4deg] rounded-[1.25rem] border border-white/10 bg-navy-mid/80" aria-hidden="true" />
-      <div className="lp-sheet lp-sheet--mid absolute inset-x-3 -bottom-1.5 top-4 rotate-[2.5deg] rounded-[1.25rem] border border-accent/20 bg-gradient-to-br from-accent/20 to-navy-mid/90" aria-hidden="true" />
+      <div className="lp-sheet lp-sheet--back absolute inset-x-6 -bottom-3 top-8 hidden rotate-[-4deg] rounded-[1.25rem] border border-white/10 bg-navy-mid/80 sm:block" aria-hidden="true" />
+      <div className="lp-sheet lp-sheet--mid absolute inset-x-3 -bottom-1.5 top-4 hidden rotate-[2.5deg] rounded-[1.25rem] border border-accent/20 bg-gradient-to-br from-accent/20 to-navy-mid/90 sm:block" aria-hidden="true" />
 
-      <div className="relative overflow-hidden rounded-[1.4rem] border border-white/15 bg-[#fbfcfd] text-navy shadow-[0_36px_70px_-30px_rgba(0,0,0,0.65)]">
-        <div className="flex items-center gap-2 border-b border-slate-100 bg-navy px-5 py-3.5 sm:px-6">
-          <span className="h-2 w-2 rounded-full bg-accent" />
-          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-300">
+      <div className="relative overflow-hidden rounded-[1.25rem] border border-white/15 bg-[#fbfcfd] text-navy shadow-[0_36px_70px_-30px_rgba(0,0,0,0.65)] sm:rounded-[1.4rem]">
+        <div className="flex items-center gap-2 border-b border-slate-100 bg-navy px-4 py-3 sm:px-6 sm:py-3.5">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-accent" />
+          <p className="truncate text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-300 sm:tracking-[0.18em]">
             Compliance Report
           </p>
-          <span className="ml-auto rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-300">
+          <span className="ml-auto shrink-0 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-300">
             Good Standing
           </span>
         </div>
 
-        <div className="grid grid-cols-[auto_1fr] items-center gap-5 px-5 py-5 sm:gap-6 sm:px-6">
-          <div className="relative h-[118px] w-[118px]">
+        <div className="grid grid-cols-[auto_1fr] items-center gap-4 px-4 py-4 sm:gap-6 sm:px-6 sm:py-5">
+          <div className="relative h-[96px] w-[96px] sm:h-[118px] sm:w-[118px]">
             <svg viewBox="0 0 112 112" className="h-full w-full -rotate-90" aria-hidden="true">
               <circle cx="56" cy="56" r={radius} fill="none" stroke="#e5edf5" strokeWidth="9" />
               <circle
@@ -256,13 +256,13 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
   return (
     <div className="min-h-screen bg-[#eef3f6] text-navy antialiased">
       <header
-        className={`fixed inset-x-0 top-0 z-50 transition-[background-color,box-shadow,backdrop-filter] duration-300 ${
+        className={`pp-lp-header fixed inset-x-0 top-0 z-50 transition-[background-color,box-shadow,backdrop-filter] duration-300 ${
           scrolled
             ? "border-b border-white/10 bg-navy-deep/92 shadow-[0_10px_40px_-24px_rgba(0,0,0,0.55)] backdrop-blur-md"
             : "bg-transparent"
         }`}
       >
-        <div className="mx-auto flex h-[4.25rem] max-w-6xl items-center justify-between px-5 sm:px-8">
+        <div className="mx-auto flex h-[4.25rem] max-w-6xl items-center justify-between px-4 sm:px-8">
           <a
             href="#top"
             className="flex items-center gap-2.5"
@@ -310,7 +310,7 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
 
           <button
             type="button"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-white lg:hidden"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-white lg:hidden"
             aria-label={menuOpen ? "Close menu" : "Open menu"}
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((v) => !v)}
@@ -326,12 +326,12 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
         </div>
 
         {menuOpen ? (
-          <div className="border-t border-white/10 bg-navy-deep px-5 py-4 lg:hidden">
+          <div className="border-t border-white/10 bg-navy-deep px-4 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] lg:hidden">
             <div className="flex flex-col gap-1">
               <button
                 type="button"
                 onClick={() => goSection("top")}
-                className="rounded-lg px-3 py-2.5 text-left text-sm font-medium text-slate-200 hover:bg-white/5"
+                className="rounded-lg px-3 py-3 text-left text-sm font-medium text-slate-200 hover:bg-white/5"
               >
                 Home
               </button>
@@ -340,7 +340,7 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
                   key={item.id}
                   type="button"
                   onClick={() => goSection(item.id)}
-                  className="rounded-lg px-3 py-2.5 text-left text-sm font-medium text-slate-200 hover:bg-white/5"
+                  className="rounded-lg px-3 py-3 text-left text-sm font-medium text-slate-200 hover:bg-white/5"
                 >
                   {item.label}
                 </button>
@@ -350,7 +350,7 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
               <button
                 type="button"
                 onClick={onSignIn}
-                className="w-full rounded-full border border-accent/70 px-3 py-2.5 text-sm font-semibold text-accent"
+                className="w-full rounded-full border border-accent/70 px-3 py-3 text-sm font-semibold text-accent"
               >
                 Sign In
               </button>
@@ -375,33 +375,33 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
             <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-b from-transparent to-[#eef3f6]" />
           </div>
 
-          <div className="relative mx-auto grid max-w-6xl gap-14 px-5 pb-28 pt-28 sm:px-8 lg:grid-cols-[1.08fr_0.92fr] lg:items-end lg:gap-8 lg:pb-32 lg:pt-36">
+          <div className="relative mx-auto grid max-w-6xl gap-10 px-4 pb-20 pt-[calc(5.5rem+env(safe-area-inset-top,0px))] sm:gap-14 sm:px-8 sm:pb-28 sm:pt-28 lg:grid-cols-[1.08fr_0.92fr] lg:items-end lg:gap-8 lg:pb-32 lg:pt-36">
             <div className="lp-hero-copy max-w-xl pb-2">
-              <div className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
-                <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-                Academic Document Analysis
+              <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-accent/30 bg-accent/10 px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-accent sm:text-[11px] sm:tracking-[0.18em]">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                <span className="truncate">Academic Document Analysis</span>
               </div>
-              <h1 className="mt-5 font-semibold tracking-tight text-[2.45rem] leading-[1.08] sm:text-[3.15rem] lg:text-[3.4rem]">
+              <h1 className="mt-4 font-semibold tracking-tight text-[2.05rem] leading-[1.1] sm:mt-5 sm:text-[3.15rem] sm:leading-[1.08] lg:text-[3.4rem]">
                 Format Compliance
                 <span className="mt-1 block text-accent">Made Simple.</span>
               </h1>
-              <p className="mt-5 max-w-md text-[15px] leading-relaxed text-slate-300 sm:text-base">
+              <p className="mt-4 max-w-md text-[15px] leading-relaxed text-slate-300 sm:mt-5 sm:text-base">
                 Set format mechanics, upload a PDF manuscript, and get a compliance score with traced
                 issues and recommendations - focused on formatting, not grammar or content.
               </p>
 
-              <div className="mt-8 flex flex-wrap items-center gap-3">
+              <div className="mt-7 flex flex-col gap-3 sm:mt-8 sm:flex-row sm:flex-wrap sm:items-center">
                 <button
                   type="button"
                   onClick={onGetStarted}
-                  className="rounded-full bg-accent px-6 py-3 text-sm font-semibold text-navy-deep shadow-[0_12px_30px_-12px_rgba(27,201,160,0.85)] transition hover:bg-accent-hover"
+                  className="w-full rounded-full bg-accent px-6 py-3.5 text-sm font-semibold text-navy-deep shadow-[0_12px_30px_-12px_rgba(27,201,160,0.85)] transition hover:bg-accent-hover sm:w-auto sm:py-3"
                 >
                   Get Started
                 </button>
                 <button
                   type="button"
                   onClick={() => goSection("features")}
-                  className="rounded-full border border-white/20 bg-white/[0.04] px-6 py-3 text-sm font-semibold text-white transition hover:border-white/40 hover:bg-white/[0.07]"
+                  className="w-full rounded-full border border-white/20 bg-white/[0.04] px-6 py-3.5 text-sm font-semibold text-white transition hover:border-white/40 hover:bg-white/[0.07] sm:w-auto sm:py-3"
                 >
                   Explore Features
                 </button>
@@ -433,13 +433,13 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
           </div>
         </section>
 
-        <section id="features" className="relative scroll-mt-24 -mt-10 pb-20 sm:pb-24">
-          <div className="mx-auto max-w-6xl px-5 sm:px-8">
-            <div className="overflow-hidden rounded-[1.75rem] border border-slate-200/80 bg-white shadow-[0_30px_60px_-40px_rgba(15,27,45,0.35)]">
+        <section id="features" className="relative scroll-mt-24 -mt-8 pb-16 sm:-mt-10 sm:pb-24">
+          <div className="mx-auto max-w-6xl px-4 sm:px-8">
+            <div className="overflow-hidden rounded-[1.35rem] border border-slate-200/80 bg-white shadow-[0_30px_60px_-40px_rgba(15,27,45,0.35)] sm:rounded-[1.75rem]">
               <div className="grid gap-0 lg:grid-cols-[0.9fr_1.1fr]">
-                <div className="border-b border-slate-100 bg-[linear-gradient(160deg,#0F1B2D_0%,#16233A_55%,#12353A_100%)] px-7 py-10 text-white sm:px-10 lg:border-b-0 lg:border-r lg:border-white/10">
+                <div className="border-b border-slate-100 bg-[linear-gradient(160deg,#0F1B2D_0%,#16233A_55%,#12353A_100%)] px-5 py-8 text-white sm:px-10 sm:py-10 lg:border-b-0 lg:border-r lg:border-white/10">
                   <p className="text-[12px] font-semibold uppercase tracking-[0.18em] text-accent">Features</p>
-                  <h2 className="mt-3 text-[1.85rem] font-semibold tracking-tight sm:text-[2.15rem]">
+                  <h2 className="mt-3 text-[1.55rem] font-semibold tracking-tight sm:text-[2.15rem]">
                     What PaperPilot offers
                   </h2>
                   <p className="mt-4 max-w-sm text-sm leading-relaxed text-slate-300">
@@ -477,7 +477,7 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
         </section>
 
         <section id="how-it-works" className="scroll-mt-24 pb-20 sm:pb-24">
-          <div className="mx-auto max-w-6xl px-5 sm:px-8">
+          <div className="mx-auto max-w-6xl px-4 sm:px-8">
             <div className="max-w-2xl">
               <p className="text-[12px] font-semibold uppercase tracking-[0.18em] text-accent">How It Works</p>
               <h2 className="mt-3 text-[1.85rem] font-semibold tracking-tight text-navy sm:text-[2.25rem]">
@@ -507,7 +507,7 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
         </section>
 
         <section id="pricing" className="scroll-mt-24 pb-20 sm:pb-24">
-          <div className="mx-auto max-w-6xl px-5 sm:px-8">
+          <div className="mx-auto max-w-6xl px-4 sm:px-8">
             <div className="mx-auto max-w-2xl text-center">
               <p className="text-[12px] font-semibold uppercase tracking-[0.18em] text-accent">Pricing</p>
               <h2 className="mt-3 text-[1.85rem] font-semibold tracking-tight text-navy sm:text-[2.25rem]">
@@ -594,7 +594,7 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
         </section>
 
         <section id="about" className="scroll-mt-24 pb-20 sm:pb-24">
-          <div className="mx-auto max-w-6xl px-5 sm:px-8">
+          <div className="mx-auto max-w-6xl px-4 sm:px-8">
             <div className="overflow-hidden rounded-[1.75rem] bg-navy text-white">
               <div className="grid lg:grid-cols-[1.05fr_0.95fr]">
                 <div className="relative px-7 py-12 sm:px-10 sm:py-14">
@@ -632,7 +632,7 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
         </section>
 
         <section className="pb-20 sm:pb-24">
-          <div className="mx-auto max-w-6xl px-5 sm:px-8">
+          <div className="mx-auto max-w-6xl px-4 sm:px-8">
             <div className="relative overflow-hidden rounded-[1.75rem] border border-accent/25 bg-[linear-gradient(120deg,#0B1422_0%,#0F1B2D_45%,#13443C_100%)] px-7 py-12 text-white sm:px-10 sm:py-14">
               <div className="pointer-events-none absolute -right-8 top-0 h-48 w-48 rounded-full bg-accent/20 blur-3xl" aria-hidden="true" />
               <div className="relative flex flex-col items-start justify-between gap-8 lg:flex-row lg:items-center">
@@ -668,7 +668,7 @@ export default function LandingPage({ onSignIn, onGetStarted }) {
       </main>
 
       <footer className="border-t border-slate-200/80 bg-white/70">
-        <div className="mx-auto flex max-w-6xl flex-col gap-6 px-5 py-8 sm:px-8 lg:flex-row lg:items-center lg:justify-between">
+        <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 sm:px-8 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-2.5">
             <PaperPilotMark className="h-8 w-8" />
             <div>

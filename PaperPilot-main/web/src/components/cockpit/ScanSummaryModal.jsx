@@ -67,12 +67,12 @@ export default function ScanSummaryModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] grid place-items-center bg-slate-900/55 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[70] grid place-items-end bg-slate-900/55 p-0 backdrop-blur-sm sm:place-items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="scan-summary-title"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+      <div className="w-full max-w-lg rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-6 sm:pb-6">
         <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#16bfa8]">Scan complete</p>
         <h2 id="scan-summary-title" className="mt-1 text-xl font-bold text-[#172033]">
           {result.documentTitle || "Your manuscript"}
@@ -82,7 +82,7 @@ export default function ScanSummaryModal({
           {issueCount > 0 ? ` ${issueCount} issue type${issueCount === 1 ? "" : "s"} flagged.` : " No format issues flagged."}
         </p>
 
-        <div className="mt-5 grid grid-cols-3 gap-2">
+        <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-3">
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-center">
             <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Overall</p>
             <p className="mt-1 text-2xl font-extrabold text-[#172033]">
@@ -126,7 +126,7 @@ export default function ScanSummaryModal({
             <ul className="mt-2 space-y-2">
               {categories.map((row) => (
                 <li key={row.section} className="flex items-center gap-3 text-sm">
-                  <span className="w-28 shrink-0 font-semibold text-slate-700">{row.section}</span>
+                  <span className="min-w-0 max-w-[9rem] shrink-0 truncate font-semibold text-slate-700 sm:w-28 sm:max-w-none">{row.section}</span>
                   <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-100">
                     <div
                       className="h-full rounded-full bg-rose-400"

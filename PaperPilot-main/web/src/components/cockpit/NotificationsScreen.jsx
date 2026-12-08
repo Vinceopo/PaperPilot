@@ -107,7 +107,7 @@ function NotificationRow({ item, open, onToggle, onDelete }) {
       <button
         type="button"
         onClick={() => onDelete(item.id)}
-        className="mt-1 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+        className="mt-1 grid h-11 w-11 shrink-0 place-items-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 sm:h-7 sm:w-7"
         aria-label="Delete notification"
         title="Delete"
       >

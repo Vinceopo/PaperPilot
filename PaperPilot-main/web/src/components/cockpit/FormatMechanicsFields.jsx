@@ -57,13 +57,22 @@ function measureUnitLabel(unit) {
   return raw;
 }
 
-/** Number input with a fixed unit badge (Inches, pt, cm, …) so measures aren’t ambiguous. */
-function MeasureInput({ unit, disabled, className = inputClass, ...props }) {
+/** Measure input with a fixed unit badge. Text + decimal pad so values stay typeable (1. → 1.25). */
+function MeasureInput({ unit, disabled, className = inputClass, type, inputMode, ...props }) {
   const badge = measureUnitLabel(unit);
   const wide = badge.length > 2;
+  // Prefer text/decimal over type=number so intermediate decimals are not eaten by the browser.
+  const resolvedType = type === "number" ? "text" : type || "text";
+  const resolvedMode = inputMode || (type === "number" ? "decimal" : undefined);
   return (
     <div className="relative">
-      <input disabled={disabled} className={`${className} ${wide ? "pr-14" : "pr-9"}`} {...props} />
+      <input
+        disabled={disabled}
+        type={resolvedType}
+        inputMode={resolvedMode}
+        className={`${className} ${wide ? "pr-14" : "pr-9"}`}
+        {...props}
+      />
       <span
         className="pointer-events-none absolute inset-y-0 right-0 mt-1.5 flex h-9 items-center pr-2.5 text-[10px] font-semibold tracking-wide text-slate-400"
         aria-hidden="true"
@@ -74,13 +83,19 @@ function MeasureInput({ unit, disabled, className = inputClass, ...props }) {
   );
 }
 
-function optionMatchesValue(option, currentRaw) {
+/** Exact match only — fuzzy numeric snap must not rewrite the controlled input while typing. */
+function optionExactMatch(option, currentRaw) {
   const optionValue = String(option?.value ?? "").trim();
   const current = String(currentRaw ?? "").trim();
   if (!optionValue || !current) return false;
-  if (optionValue.toLowerCase() === current.toLowerCase()) return true;
-  const optionN = parseLineSpacing(optionValue);
-  const currentN = parseLineSpacing(current);
+  return optionValue.toLowerCase() === current.toLowerCase();
+}
+
+/** Near-match for suggestion lists / presets (safe; never used as the input display value). */
+function optionNearMatch(option, currentRaw) {
+  if (optionExactMatch(option, currentRaw)) return true;
+  const optionN = parseLineSpacing(option?.value);
+  const currentN = parseLineSpacing(currentRaw);
   return optionN != null && currentN != null && Math.abs(optionN - currentN) < 0.05;
 }
 
@@ -201,6 +216,7 @@ function Field({ label, children, hint }) {
 function ComboInput({
   value,
   onChange,
+  onBlurNormalize,
   options,
   disabled,
   includeIgnore = false,
@@ -229,15 +245,12 @@ function ComboInput({
     if (
       currentRaw &&
       currentRaw !== "IGNORE" &&
-      !list.some((entry) => optionMatchesValue(entry, currentRaw))
+      !list.some((entry) => optionNearMatch(entry, currentRaw))
     ) {
       list.push({ value: currentRaw, label: currentRaw });
     }
     return list;
   })();
-
-  const matched = items.find((o) => optionMatchesValue(o, currentRaw));
-  const displayValue = matched?.label || matched?.value || currentRaw;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -264,7 +277,15 @@ function ComboInput({
     const byLabel = items.find(
       (o) => (o.label || o.value).toLowerCase() === trimmed
     );
+    // Exact label match only — never snap mid-keystroke via near-numeric match.
     onChange(byLabel ? byLabel.value : typed);
+  }
+
+  function finishEdit() {
+    if (typeof onBlurNormalize === "function") {
+      const next = onBlurNormalize(currentRaw);
+      if (next !== currentRaw) onChange(next);
+    }
   }
 
   function onKeyDown(e) {
@@ -287,9 +308,10 @@ function ComboInput({
       <input
         ref={inputRef}
         disabled={disabled}
-        value={displayValue}
+        value={currentRaw}
         placeholder={placeholder}
         onChange={(e) => commitTyped(e.target.value)}
+        onBlur={finishEdit}
         onKeyDown={onKeyDown}
         role="combobox"
         aria-expanded={open}
@@ -470,15 +492,17 @@ export default function FormatMechanicsFields({
           </Field>
           <Field
             label="Line Spacing"
-            hint="Line multiple (not Inches/pt/cm) — 1, 1.15, 1.5, 2, or type a value"
+            hint="Line multiple (not Inches/pt/cm) — presets or type any multiple (e.g. 2.4)"
           >
             <div className="relative">
               <ComboInput
                 disabled={disabled}
-                value={canonicalLineSpacing(form.spacing)}
-                onChange={(next) => setValue("spacing")(canonicalLineSpacing(next))}
+                value={form.spacing ?? ""}
+                onChange={setValue("spacing")}
+                onBlurNormalize={canonicalLineSpacing}
                 options={LINE_SPACING_OPTIONS}
                 includeIgnore
+                placeholder="Type any multiple…"
               />
               <span
                 className="pointer-events-none absolute inset-y-0 right-8 mt-1.5 flex h-9 items-center pr-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400"
@@ -541,7 +565,7 @@ export default function FormatMechanicsFields({
 
       <Section title="Margins">
         <p className="mb-2 text-[10px] text-slate-400">Values are in inches</p>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {[
             ["marginTop", "Top"],
             ["marginLeft", "Left"],
@@ -626,7 +650,7 @@ export default function FormatMechanicsFields({
                   <button
                     type="button"
                     onClick={() => removeHeading(index)}
-                    className="grid h-6 w-6 place-items-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    className="grid h-11 w-11 place-items-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600 sm:h-6 sm:w-6"
                     aria-label={`Remove ${label}`}
                     title={`Remove ${label}`}
                   >
@@ -635,7 +659,7 @@ export default function FormatMechanicsFields({
                 )}
               </div>
               {shown.length ? (
-                <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-4">
+                <div className="mt-1 grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-4">
                   {shown.map((field) => (
                     <div key={field.key}>
                       <div className="flex items-center justify-between gap-1">
@@ -644,7 +668,7 @@ export default function FormatMechanicsFields({
                           <button
                             type="button"
                             onClick={() => removeHeadingRule(index, field.key)}
-                            className="grid h-4 w-4 place-items-center rounded text-slate-400 hover:text-rose-600"
+                            className="grid h-11 w-11 place-items-center rounded text-slate-400 hover:text-rose-600 sm:h-4 sm:w-4"
                             aria-label={`Remove ${field.label} from ${label}`}
                             title="Remove rule"
                           >

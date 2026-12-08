@@ -329,9 +329,9 @@ export default function ChooseFormatPanel({
 
   if (!items.length) {
     return (
-      <section className="relative flex min-h-[calc(100dvh-7.5rem)] w-full flex-col rounded-xl border border-slate-200 bg-white p-8 shadow-sm md:p-10">
+      <section className="pp-panel-pad relative flex min-h-[calc(100dvh-7.5rem)] w-full flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8 md:p-10">
         <ShowStepsRow step={1} onShowSteps={onShowSteps} />
-        <h2 className="mt-2 text-2xl font-bold text-[#172033]">Choose a Format &amp; Analyze</h2>
+        <h2 className="mt-2 text-xl font-bold text-[#172033] sm:text-2xl">Choose a Format &amp; Analyze</h2>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-500">
           Select a saved format from your List of Uploaded Formats, then upload a manuscript to
           analyze.
@@ -378,7 +378,7 @@ export default function ChooseFormatPanel({
 
       <div className="mb-4">
         <ShowStepsRow step={1} onShowSteps={onShowSteps} />
-        <h2 className="mt-2 text-2xl font-bold text-[#172033]">Choose a Format &amp; Analyze</h2>
+        <h2 className="mt-2 text-xl font-bold text-[#172033] sm:text-2xl">Choose a Format &amp; Analyze</h2>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-500">
           Pick a format from your List of Uploaded Formats, edit fields if needed (edits save
           automatically), then continue to upload your manuscript.
@@ -474,50 +474,52 @@ export default function ChooseFormatPanel({
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
           {selected ? (
             <>
-              <div className="flex flex-nowrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                 <div className="min-w-0 flex-1 overflow-hidden">
                   <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
                     Selected format
                   </p>
                   {!editing ? (
                     <p
-                      className="mt-1 truncate text-lg font-bold text-[#172033]"
+                      className="mt-1 truncate text-base font-bold text-[#172033] sm:text-lg"
                       title={selected.name || selected.source_filename || ""}
                     >
                       {selected.name || selected.source_filename}
                     </p>
                   ) : (
-                    <form onSubmit={requestRename} className="mt-2 flex min-w-0 flex-nowrap items-center gap-2">
+                    <form onSubmit={requestRename} className="mt-2 flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
                       <input
                         autoFocus
                         maxLength={FORMAT_TITLE_MAX_LENGTH}
                         value={editName}
                         disabled={panelBusy}
                         onChange={(e) => setEditName(e.target.value.slice(0, FORMAT_TITLE_MAX_LENGTH))}
-                        className="h-9 min-w-0 flex-1 rounded-lg border border-[#16bfa8] bg-white px-3 text-sm text-slate-700 outline-none disabled:opacity-40"
+                        className="h-11 min-w-0 flex-1 rounded-lg border border-[#16bfa8] bg-white px-3 text-sm text-slate-700 outline-none disabled:opacity-40 sm:h-9"
                         aria-label="Format Title"
                         placeholder="Format Title"
                       />
-                      <button
-                        type="submit"
-                        disabled={panelBusy || !editName.trim()}
-                        className="shrink-0 rounded-lg bg-[#16bfa8] px-3 text-xs font-bold text-white disabled:opacity-40"
-                      >
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        disabled={panelBusy}
-                        onClick={() => setEditing(false)}
-                        className="shrink-0 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-500 disabled:opacity-40"
-                      >
-                        Cancel
-                      </button>
+                      <div className="flex gap-2">
+                        <button
+                          type="submit"
+                          disabled={panelBusy || !editName.trim()}
+                          className="min-h-11 flex-1 rounded-lg bg-[#16bfa8] px-3 text-xs font-bold text-white disabled:opacity-40 sm:min-h-0 sm:flex-none"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          disabled={panelBusy}
+                          onClick={() => setEditing(false)}
+                          className="min-h-11 flex-1 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-500 disabled:opacity-40 sm:min-h-0 sm:flex-none"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </form>
                   )}
                 </div>
                 {!editing && (
-                  <div className="flex shrink-0 items-center gap-1 self-center">
+                  <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:gap-1 sm:self-center">
                     <button
                       type="button"
                       disabled={panelBusy}
@@ -525,7 +527,7 @@ export default function ChooseFormatPanel({
                         setEditName(String(selected.name || "").slice(0, FORMAT_TITLE_MAX_LENGTH));
                         setEditing(true);
                       }}
-                      className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#129c8a] hover:bg-emerald-50 disabled:opacity-40"
+                      className="min-h-11 flex-1 rounded-lg px-3 text-sm font-semibold text-[#129c8a] hover:bg-emerald-50 disabled:opacity-40 sm:min-h-0 sm:flex-none sm:rounded-md sm:px-2.5 sm:py-1.5 sm:text-[11px]"
                     >
                       Rename
                     </button>
@@ -533,9 +535,9 @@ export default function ChooseFormatPanel({
                       type="button"
                       disabled={panelBusy}
                       onClick={requestDelete}
-                      className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-rose-500 hover:bg-rose-50 disabled:opacity-40"
+                      className="inline-flex min-h-11 flex-1 items-center justify-center gap-1 rounded-lg px-3 text-sm font-semibold text-rose-500 hover:bg-rose-50 disabled:opacity-40 sm:min-h-0 sm:flex-none sm:rounded-md sm:px-2.5 sm:py-1.5 sm:text-[11px]"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                       Delete
                     </button>
                   </div>

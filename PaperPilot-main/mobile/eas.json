@@ -16,14 +16,18 @@
         "buildType": "apk"
       },
       "env": {
-        "PAPERPILOT_API_URL": "https://paperpilotphh.vercel.app/api"
+        "PAPERPILOT_API_URL": "https://paperpilotphh.vercel.app/api",
+        "PAPERPILOT_WEB_URL": "https://paperpilotphh.vercel.app",
+        "PAPERPILOT_USE_WEB_WRAPPER": "1"
       },
       "channel": "preview"
     },
     "production": {
       "autoIncrement": true,
       "env": {
-        "PAPERPILOT_API_URL": "https://paperpilotphh.vercel.app/api"
+        "PAPERPILOT_API_URL": "https://paperpilotphh.vercel.app/api",
+        "PAPERPILOT_WEB_URL": "https://paperpilotphh.vercel.app",
+        "PAPERPILOT_USE_WEB_WRAPPER": "1"
       },
       "channel": "production"
     }

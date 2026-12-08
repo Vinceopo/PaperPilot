@@ -79,7 +79,7 @@ export default function UploadJourneyModal({ open, current = 1, onClose }) {
 
   return (
     <div
-      className="fixed inset-0 z-[60] grid place-items-center bg-slate-900/50 p-5 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] grid place-items-end bg-slate-900/50 p-0 backdrop-blur-sm sm:place-items-center sm:p-5"
       role="presentation"
       onClick={onClose}
     >
@@ -87,11 +87,11 @@ export default function UploadJourneyModal({ open, current = 1, onClose }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="upload-journey-title"
-        className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-7 shadow-2xl md:p-9"
+        className="w-full max-w-xl rounded-t-2xl border border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-7 sm:pb-7 md:p-9"
         onClick={(event) => event.stopPropagation()}
       >
         <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#16bfa8]">How a scan works</p>
-        <h2 id="upload-journey-title" className="mt-2 text-3xl font-bold tracking-tight text-[#172033]">
+        <h2 id="upload-journey-title" className="mt-2 text-2xl font-bold tracking-tight text-[#172033] sm:text-3xl">
           Three steps
         </h2>
         <p className="mt-2 text-base leading-relaxed text-slate-500">

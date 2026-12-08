@@ -294,7 +294,7 @@ export default function ManuscriptPanel({
 
   return (
     <section
-      className={`relative flex w-full flex-col rounded-xl border p-8 shadow-sm transition md:p-10 ${
+      className={`pp-panel-pad relative flex w-full flex-col rounded-xl border p-5 shadow-sm transition sm:p-8 md:p-10 ${
         mechanicsSelected
           ? "border-slate-200 bg-white"
           : "border-slate-200 bg-white opacity-50 grayscale"
@@ -516,14 +516,14 @@ export default function ManuscriptPanel({
                 : "This name must be unique. You can still change the file before you confirm the upload."}
             </p>
             {manuscripts.length > 0 && (
-              <div className="mt-4 grid grid-cols-2 gap-2">
+              <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button
                   type="button"
                   onClick={() => {
                     setTitleMode("new");
                     setTitleError("");
                   }}
-                  className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                  className={`min-h-11 rounded-lg px-3 py-2.5 text-sm font-semibold sm:min-h-0 sm:py-2 sm:text-xs ${
                     titleMode === "new"
                       ? "bg-[#e7f8f5] text-[#0f766e] ring-1 ring-[#16bfa8]"
                       : "bg-slate-50 text-slate-500 hover:bg-slate-100"
@@ -538,7 +538,7 @@ export default function ManuscriptPanel({
                     setTitleError("");
                     if (!existingId) setExistingId(manuscripts[0]?.id || "");
                   }}
-                  className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                  className={`min-h-11 rounded-lg px-3 py-2.5 text-sm font-semibold sm:min-h-0 sm:py-2 sm:text-xs ${
                     titleMode === "existing"
                       ? "bg-[#e7f8f5] text-[#0f766e] ring-1 ring-[#16bfa8]"
                       : "bg-slate-50 text-slate-500 hover:bg-slate-100"

@@ -14,6 +14,7 @@ import {
   FONT_FAMILIES,
   HEADING_RULE_FIELDS,
   LANDSCAPE_OPTIONS,
+  LINE_SPACING_OPTIONS,
   MAX_HEADING_LEVELS,
   PAGE_NO_NUMBERS,
   PAGE_POSITIONS,
@@ -22,6 +23,7 @@ import {
   WORD_SPACING_OPTIONS,
   canonicalHeadingItalic,
   canonicalHeadingWeight,
+  canonicalLineSpacing,
   emptyHeading,
   headingLabel,
 } from "../../lib/mechanicsOptions";
@@ -49,12 +51,6 @@ const CITATION_OPTIONS = [
   { value: "APA", label: "APA" },
   { value: "MLA", label: "MLA" },
   { value: "IEEE", label: "IEEE" },
-];
-const LINE_SPACING_OPTIONS = [
-  { value: "1", label: "1" },
-  { value: "1.15", label: "1.15" },
-  { value: "1.5", label: "1.5" },
-  { value: "2", label: "2" },
 ];
 const FONT_FAMILY_OPTIONS = FONT_FAMILIES.map((value) => ({ value }));
 const FONT_COLOR_OPTIONS = ["Black/Automatic", "Black", "Automatic"].map((value) => ({ value }));
@@ -116,13 +112,39 @@ function Section({ title, children }) {
 }
 
 /** Free-text input with a dropdown that always lists every preset, whatever is typed. */
-function ComboInput({ value, onChange, options, disabled }) {
+function ComboInput({
+  value,
+  onChange,
+  onBlurNormalize,
+  options,
+  disabled,
+  includeIgnore = false,
+  keyboardType,
+}) {
   const [open, setOpen] = useState(false);
-  const current = String(value ?? "").trim().toLowerCase();
+  const currentRaw = value == null ? "" : String(value);
+  const current = currentRaw.trim().toLowerCase();
+  const items = (() => {
+    const list = [];
+    if (includeIgnore) list.push({ value: "IGNORE", label: "IGNORE" });
+    for (const option of options || []) {
+      if (!list.some((entry) => entry.value === option.value)) list.push(option);
+    }
+    if (currentRaw && currentRaw !== "IGNORE" && !list.some((entry) => entry.value === currentRaw)) {
+      list.push({ value: currentRaw, label: currentRaw });
+    }
+    return list;
+  })();
 
   function choose(option) {
     onChange(option.value);
     setOpen(false);
+  }
+
+  function finishEdit() {
+    if (typeof onBlurNormalize !== "function") return;
+    const next = onBlurNormalize(currentRaw);
+    if (next !== currentRaw) onChange(next);
   }
 
   return (
@@ -131,9 +153,11 @@ function ComboInput({ value, onChange, options, disabled }) {
         <TextInput
           editable={!disabled}
           style={[styles.input, styles.comboInput, disabled && styles.inputDisabled]}
-          value={value == null ? "" : String(value)}
+          value={currentRaw}
           onChangeText={onChange}
+          onBlur={finishEdit}
           placeholderTextColor={colors.muted}
+          {...(keyboardType ? { keyboardType } : {})}
         />
         <Pressable
           style={[styles.comboToggle, disabled && styles.comboToggleDisabled]}
@@ -150,7 +174,7 @@ function ComboInput({ value, onChange, options, disabled }) {
       </View>
       {open ? (
         <View style={styles.comboList} accessibilityRole="menu">
-          {options.map((option) => {
+          {items.map((option) => {
             const selected = option.value.toLowerCase() === current;
             return (
               <Pressable
@@ -307,12 +331,15 @@ export default function FormatMechanicsFields({
           <Field label="Substance" hint="Paper weight">
             {input("paperSubstance", { keyboardType: "decimal-pad" })}
           </Field>
-          <Field label="Spacing" hint="Line multiple — 1, 1.15, 1.5, 2, or type a value">
+          <Field label="Line Spacing" hint="Line multiple — presets or type any multiple (e.g. 2.4)">
             <ComboInput
               disabled={disabled}
               value={form.spacing}
               onChange={(v) => set("spacing", v)}
+              onBlurNormalize={canonicalLineSpacing}
               options={LINE_SPACING_OPTIONS}
+              includeIgnore
+              keyboardType="decimal-pad"
             />
           </Field>
           <Field label="Word spacing" hint="Spaces between words and after periods">

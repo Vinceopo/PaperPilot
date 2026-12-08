@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   PaperPilot - standalone Android build (APK / AAB) for the Expo app in this folder.
@@ -529,7 +529,7 @@ for (const f of files) {
   }
 }
 for (const [k, v] of Object.entries(process.env)) {
-  if (k.startsWith("EXPO_PUBLIC_") || k === "PAPERPILOT_API_URL") env[k] = v;
+  if (k.startsWith("EXPO_PUBLIC_") || k === "PAPERPILOT_API_URL" || k === "PAPERPILOT_WEB_URL" || k === "PAPERPILOT_USE_WEB_WRAPPER") env[k] = v;
 }
 
 const extra = JSON.parse(process.env.CONFIG_JSON).extra || {};
@@ -537,6 +537,9 @@ const out = [];
 out.push("INFO env files: " + (loaded.join(", ") || "(none)"));
 
 const api = (env.PAPERPILOT_API_URL || env.EXPO_PUBLIC_API_URL || env.EXPO_PUBLIC_APP_URL || extra.apiUrl || "").trim();
+const web = (env.PAPERPILOT_WEB_URL || extra.webUrl || (api && api.endsWith("/api") ? api.slice(0, -4) : api) || "").trim();
+const useWrapper = String(env.PAPERPILOT_USE_WEB_WRAPPER ?? extra.useWebWrapper ?? "1").toLowerCase();
+const wrapperOn = !["0", "false", "no", "off"].includes(useWrapper);
 const allowLocal = process.env.ALLOW_LOCAL_API === "1";
 if (!api) {
   out.push("ERR PAPERPILOT_API_URL / apiUrl is not set - set it in mobile/.env or the environment (https://paperpilotphh.vercel.app/api).");
@@ -552,6 +555,17 @@ if (!api) {
     else if (url.protocol === "http:" && !allowLocal) out.push("ERR API URL uses http:// - release APKs block cleartext HTTP. Use https:// (or pass -AllowLocalApi).");
     else if (lan) out.push("WARN API URL is a LAN address (" + host + "); the APK only works on that Wi-Fi.");
     else out.push("OK API base baked into the APK: " + api);
+  }
+}
+out.push(wrapperOn ? "OK Web wrapper enabled — APK loads: " + (web || "(missing PAPERPILOT_WEB_URL)") : "OK Native UI mode (PAPERPILOT_USE_WEB_WRAPPER off)");
+if (wrapperOn) {
+  if (!web) out.push("ERR PAPERPILOT_WEB_URL / webUrl is not set (https://paperpilotphh.vercel.app).");
+  else {
+    let wurl;
+    try { wurl = new URL(web); } catch (e) {}
+    if (!wurl) out.push("ERR WEB URL is not valid: " + web);
+    else if (wurl.protocol === "http:" && !allowLocal) out.push("ERR WEB URL uses http:// - use https:// for release APKs.");
+    else out.push("OK Web cockpit URL: " + web);
   }
 }
 

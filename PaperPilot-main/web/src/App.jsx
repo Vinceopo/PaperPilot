@@ -1949,8 +1949,8 @@ export default function App() {
 
       {/* ── Sidebar ──────────────────────────────────────────────────────── */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex flex-col bg-[#101a30] py-6 text-white transition-all duration-300 ${
-          sidebarExpanded ? "w-80 px-5" : "w-80 px-5 md:w-[4.75rem] md:px-2"
+        className={`pp-mobile-drawer fixed inset-y-0 left-0 z-40 flex w-[min(20rem,calc(100vw-2.5rem))] flex-col bg-[#101a30] py-6 text-white transition-all duration-300 ${
+          sidebarExpanded ? "px-5 md:w-80" : "px-5 md:w-[4.75rem] md:px-2"
         } ${mobileNavOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}
         onClick={(e) => {
           // On phones the sidebar covers the page, so close it after navigating.
@@ -2007,7 +2007,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
-            className="absolute right-0 top-0 grid h-8 w-8 place-items-center rounded-lg border border-slate-600/60 bg-[#1a2943] text-slate-300 transition hover:bg-[#243552] hover:text-white md:hidden"
+            className="pp-mobile-tap absolute right-0 top-0 grid place-items-center rounded-lg border border-slate-600/60 bg-[#1a2943] text-slate-300 transition hover:bg-[#243552] hover:text-white md:hidden"
             aria-label="Hide sidebar"
             title="Hide sidebar"
           >
@@ -2120,12 +2120,12 @@ export default function App() {
       </aside>
 
       {/* ── Header ───────────────────────────────────────────────────────── */}
-      <header className={`sticky top-0 z-30 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-3 md:px-8 ${hidePageHeading ? "min-h-16" : ""}`}>
-        <div className="flex items-center gap-3">
+      <header className={`pp-mobile-header sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3 sm:px-5 md:px-8 ${hidePageHeading ? "min-h-16" : ""}`}>
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={() => setMobileNavOpen(true)}
-            className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 hover:text-[#172033] md:hidden"
+            className="pp-mobile-tap grid shrink-0 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 hover:text-[#172033] md:hidden"
             aria-label="Show sidebar"
             title="Show sidebar"
           >
@@ -2138,14 +2138,14 @@ export default function App() {
               onClick={() => closeManuscriptDetailRef.current?.()}
             />
           ) : !hidePageHeading ? (
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">{breadcrumb}</p>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div>
-                <h1 className="text-xl font-bold tracking-tight text-[#172033]">{pageTitle}</h1>
+          <div className="min-w-0">
+            <p className="truncate text-[11px] font-semibold uppercase tracking-wide text-slate-400 sm:text-xs">{breadcrumb}</p>
+            <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-2.5">
+              <div className="min-w-0">
+                <h1 className="truncate text-lg font-bold tracking-tight text-[#172033] sm:text-xl">{pageTitle}</h1>
               </div>
               {activePage === "notifications" && notificationUnread > 0 && (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#e8f3ff] px-3 py-1 text-xs font-bold uppercase tracking-wide text-[#2f6fed]">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#e8f3ff] px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-[#2f6fed] sm:px-3 sm:text-xs">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#16bfa8]" />
                   {notificationUnread} new
                 </span>
@@ -2158,9 +2158,9 @@ export default function App() {
           </div>
           ) : null}
         </div>
-        <div className="flex items-center gap-3 sm:gap-4">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-4">
           {activePage !== "notifications" && activePage !== "subscription" ? (
-            <div className="text-right">
+            <div className="hidden text-right md:block">
               <p className="text-sm font-semibold capitalize text-slate-700">
                 {planReady ? `${tier} plan` : "Checking plan…"}
               </p>
@@ -2171,11 +2171,21 @@ export default function App() {
               </p>
             </div>
           ) : null}
+          {activePage !== "notifications" && activePage !== "subscription" ? (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-center md:hidden" title={planReady ? `${remaining} of ${limit} scans remaining` : "Loading plan"}>
+              <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                {planReady ? tier : "…"}
+              </p>
+              <p className="text-xs font-semibold tabular-nums text-slate-700">
+                {planReady ? `${remaining}/${limit}` : "—"}
+              </p>
+            </div>
+          ) : null}
           <div className="relative" ref={notificationsRootRef}>
           <button
             type="button"
             onClick={() => setNotificationsOpen((open) => !open)}
-            className={`relative grid h-9 w-9 place-items-center rounded-full transition ${
+            className={`pp-mobile-tap relative grid place-items-center rounded-full transition ${
               notificationsOpen
                 ? "bg-amber-100 text-amber-600"
                 : "bg-slate-100 text-slate-600 hover:bg-slate-200"
@@ -2201,7 +2211,7 @@ export default function App() {
             )}
           </button>
           {notificationsOpen && (
-            <div className="absolute right-0 top-12 z-50 w-[min(24rem,calc(100vw-1.5rem))]">
+            <div className="absolute right-0 top-12 z-50 w-[min(24rem,calc(100vw-1rem))] max-md:fixed max-md:left-3 max-md:right-3 max-md:top-[4.75rem] max-md:w-auto">
               <NotificationsScreen
                 items={notifications}
                 unread={notificationUnread}
@@ -2212,13 +2222,17 @@ export default function App() {
             </div>
           )}
           </div>
-          <button className="text-sm text-slate-500 md:hidden" onClick={requestSignOut}>
+          <button
+            type="button"
+            className="pp-mobile-tap grid place-items-center rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-600 md:hidden"
+            onClick={requestSignOut}
+          >
             Log out
           </button>
         </div>
       </header>
 
-      <main className="w-full p-5 md:p-8">
+      <main className="pp-mobile-main w-full p-4 sm:p-5 md:p-8">
 
         {/* ── Global API error dialog ─────────────────────────────────────── */}
         <ConfirmDialog
@@ -2464,7 +2478,7 @@ export default function App() {
               <section
                 ref={fileDetailsRef}
                 id="file-details"
-                className={`flex min-h-[calc(100dvh-7.5rem)] w-full scroll-mt-6 flex-col rounded-xl border bg-white p-8 shadow-sm transition md:p-10 ${
+                className={`pp-panel-pad flex min-h-[calc(100dvh-7.5rem)] w-full scroll-mt-6 flex-col rounded-xl border bg-white p-5 shadow-sm transition sm:p-8 md:p-10 ${
                   fileDetailsNotice
                     ? "border-[#16bfa8] ring-2 ring-[#16bfa8]/25"
                     : "border-slate-200"
@@ -2494,27 +2508,29 @@ export default function App() {
                   {/* Format Mechanics */}
                   <div>
                     <p className="mb-2 text-sm font-semibold text-slate-600">Format Mechanics</p>
-                    <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-[#fafbfc] p-5">
-                      <FileTypeIcon
-                        fileType={selectedMechanics?.file_type}
-                        filename={
-                          selectedMechanics?.source_filename ||
-                          selectedMechanics?.filename ||
-                          selectedMechanics?.name
-                        }
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-base font-semibold text-slate-700">
-                          {selectedMechanics?.source_filename || selectedMechanics?.filename || selectedMechanics?.name || "No format guide selected"}
-                        </p>
-                        <p className="mt-0.5 text-sm text-slate-500">
-                          {selectedMechanics?.name ? selectedMechanics.name : "Format guide"}
-                        </p>
+                    <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-[#fafbfc] p-4 sm:flex-row sm:items-center sm:gap-4 sm:p-5">
+                      <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
+                        <FileTypeIcon
+                          fileType={selectedMechanics?.file_type}
+                          filename={
+                            selectedMechanics?.source_filename ||
+                            selectedMechanics?.filename ||
+                            selectedMechanics?.name
+                          }
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-base font-semibold text-slate-700">
+                            {selectedMechanics?.source_filename || selectedMechanics?.filename || selectedMechanics?.name || "No format guide selected"}
+                          </p>
+                          <p className="mt-0.5 text-sm text-slate-500">
+                            {selectedMechanics?.name ? selectedMechanics.name : "Format guide"}
+                          </p>
+                        </div>
                       </div>
                       {selectedMechanics ? (
-                        <span className="rounded-full bg-emerald-100 px-3.5 py-1.5 text-xs font-semibold text-emerald-700">✓ Ready</span>
+                        <span className="self-start rounded-full bg-emerald-100 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 sm:self-auto">✓ Ready</span>
                       ) : (
-                        <span className="rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-semibold text-slate-400">Needed</span>
+                        <span className="self-start rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-semibold text-slate-400 sm:self-auto">Needed</span>
                       )}
                     </div>
                   </div>
@@ -2522,33 +2538,35 @@ export default function App() {
                   {/* Academic Document */}
                   <div>
                     <p className="mb-2 text-sm font-semibold text-slate-600">Academic Document</p>
-                    <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-[#fafbfc] p-5">
-                      <FileTypeIcon
-                        fileType={currentVersion?.file_type}
-                        filename={
-                          scanFlow.file?.name ||
-                          currentVersion?.source_filename ||
-                          currentVersion?.filename
-                        }
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-base font-semibold text-slate-700">
-                          {scanFlow.file?.name ||
+                    <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-[#fafbfc] p-4 sm:flex-row sm:items-center sm:gap-4 sm:p-5">
+                      <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
+                        <FileTypeIcon
+                          fileType={currentVersion?.file_type}
+                          filename={
+                            scanFlow.file?.name ||
                             currentVersion?.source_filename ||
-                            currentVersion?.filename ||
-                            "No manuscript uploaded"}
-                        </p>
-                        <p className="mt-0.5 text-sm text-slate-500">
-                          {scanFlow.file?.size ? `${formatFileSize(scanFlow.file.size)} · ` : ""}
-                          {currentManuscript?.title || "Manuscript"}
-                        </p>
+                            currentVersion?.filename
+                          }
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-base font-semibold text-slate-700">
+                            {scanFlow.file?.name ||
+                              currentVersion?.source_filename ||
+                              currentVersion?.filename ||
+                              "No manuscript uploaded"}
+                          </p>
+                          <p className="mt-0.5 text-sm text-slate-500">
+                            {scanFlow.file?.size ? `${formatFileSize(scanFlow.file.size)} · ` : ""}
+                            {currentManuscript?.title || "Manuscript"}
+                          </p>
+                        </div>
                       </div>
                       {scanReady ? (
-                        <span className="rounded-full bg-emerald-100 px-3.5 py-1.5 text-xs font-semibold text-emerald-700">
+                        <span className="self-start rounded-full bg-emerald-100 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 sm:self-auto">
                           ✓ Ready to scan
                         </span>
                       ) : (
-                        <span className="rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-semibold text-slate-400">
+                        <span className="self-start rounded-full bg-slate-100 px-3.5 py-1.5 text-xs font-semibold text-slate-400 sm:self-auto">
                           Needed
                         </span>
                       )}

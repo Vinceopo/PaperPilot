@@ -106,7 +106,31 @@ export function MyManuscriptsSkeleton() {
         </div>
       </div>
 
-      <div className="mt-4 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      {/* Mobile card skeletons */}
+      <div className="mt-4 space-y-3 md:hidden">
+        {Array.from({ length: 4 }, (_, i) => (
+          <div key={i} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <SkeletonPulse className="h-4 w-[min(100%,14rem)]" />
+                <SkeletonPulse className="mt-2 h-3 w-[min(100%,10rem)]" />
+              </div>
+              <SkeletonPulse className="h-6 w-12 shrink-0 rounded-full" />
+            </div>
+            <div className="mt-3 flex gap-2">
+              <SkeletonPulse className="h-5 w-24 rounded-full" />
+              <SkeletonPulse className="h-5 w-20 rounded-full" />
+            </div>
+            <div className="mt-3 flex gap-2 border-t border-slate-100 pt-3">
+              <SkeletonPulse className="h-11 flex-1 rounded-lg" />
+              <SkeletonPulse className="h-11 w-11 rounded-lg" />
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Desktop table skeleton */}
+      <div className="mt-4 hidden min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm md:flex">
         <div className="border-b border-slate-100 bg-[#F8FAFC] px-5 py-3">
           <div className="flex gap-8">
             <SkeletonPulse className="h-3 w-16" />
@@ -123,9 +147,9 @@ export function MyManuscriptsSkeleton() {
                 <SkeletonPulse className="h-4 w-[min(100%,14rem)]" />
                 <SkeletonPulse className="mt-2 h-3 w-[min(100%,10rem)]" />
               </div>
-              <SkeletonPulse className="hidden h-3 w-20 shrink-0 sm:block" />
+              <SkeletonPulse className="h-3 w-20 shrink-0" />
               <SkeletonPulse className="h-6 w-12 shrink-0 rounded-full" />
-              <SkeletonPulse className="hidden h-6 w-24 shrink-0 rounded-full md:block" />
+              <SkeletonPulse className="h-6 w-24 shrink-0 rounded-full" />
               <div className="flex shrink-0 gap-2">
                 <SkeletonPulse className="h-8 w-12 rounded-lg" />
                 <SkeletonPulse className="h-8 w-8 rounded-lg" />
@@ -330,16 +354,16 @@ export default function MyManuscriptsScreen({
               setPage(1);
             }}
             placeholder="Search manuscripts..."
-            className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-700 outline-none transition focus:border-[#16bfa8] focus:ring-2 focus:ring-[#16bfa8]/20"
+            className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-10 pr-3 text-sm text-slate-700 outline-none transition focus:border-[#16bfa8] focus:ring-2 focus:ring-[#16bfa8]/20 md:py-2.5"
           />
         </label>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <div className="flex flex-wrap items-stretch gap-2 sm:items-center">
+          <div className="relative min-w-0 flex-1 sm:flex-none">
             <button
               type="button"
               onClick={() => setFilterOpen((o) => !o)}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 shadow-sm hover:bg-slate-50"
+              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 shadow-sm hover:bg-slate-50 sm:h-auto sm:w-auto sm:justify-start sm:py-2.5"
             >
               <Filter className="h-4 w-4" />
               {STATUS_FILTERS.find((f) => f.id === statusFilter)?.label || "All"}
@@ -373,7 +397,7 @@ export default function MyManuscriptsScreen({
           <button
             type="button"
             onClick={onUploadNew}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#0F1729] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#1E293B]"
+            className="inline-flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl bg-[#0F1729] px-4 text-sm font-bold text-white shadow-sm transition hover:bg-[#1E293B] sm:h-auto sm:flex-none sm:py-2.5"
           >
             <Upload className="h-4 w-4" />
             Upload New
@@ -381,9 +405,72 @@ export default function MyManuscriptsScreen({
         </div>
       </div>
 
-      {/* Table fills remaining viewport; pagination (8/page) — no inner scrollbar */}
-      <div className="mt-4 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="min-h-0 flex-1 overflow-hidden">
+      {/* Mobile: stacked cards. Desktop (md+): table unchanged. */}
+      <div className="mt-4 flex min-h-0 flex-1 flex-col md:overflow-hidden md:rounded-xl md:border md:border-slate-200 md:bg-white md:shadow-sm">
+        {/* Mobile card list */}
+        <div className="space-y-3 md:hidden">
+          {pageRows.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-14 text-center text-sm text-slate-400 shadow-sm">
+              {items.length === 0
+                ? "No manuscripts yet. Upload and analyse a document to see it here."
+                : "No manuscripts match your search or filter."}
+            </div>
+          ) : (
+            pageRows.map((row) => {
+              const meta = formatMeta(row);
+              return (
+                <article
+                  key={row.id}
+                  className="relative overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+                >
+                  <span className={`absolute inset-y-3 left-0 w-1 rounded-r ${row.band.barClass}`} />
+                  <div className="pl-2">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold leading-snug text-[#0F1729]">{row.title}</p>
+                        {meta ? <p className="mt-1 text-xs leading-relaxed text-slate-500">{meta}</p> : null}
+                      </div>
+                      <span className={`inline-flex shrink-0 rounded-full border px-2.5 py-0.5 text-sm font-bold tabular-nums ${row.band.pillClass}`}>
+                        {formatScore(row.latestScore, 0)}
+                      </span>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${row.band.pillClass}`}>
+                        {row.band.label}
+                      </span>
+                      <span className="text-xs text-slate-500">{formatDate(row.scannedDate)}</span>
+                    </div>
+                    <div className="mt-3 flex items-center gap-2 border-t border-slate-100 pt-3">
+                      <button
+                        type="button"
+                        onClick={() => setViewId(row.id)}
+                        className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg bg-[#0F1729] px-3 text-sm font-semibold text-white"
+                        aria-label={`View ${row.title}`}
+                      >
+                        View
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteError("");
+                          setDeleteId(row.id);
+                        }}
+                        className="grid h-11 w-11 place-items-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600"
+                        aria-label={`Delete ${row.title}`}
+                        title="Delete"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop table */}
+        <div className="hidden min-h-0 flex-1 overflow-hidden md:block">
           <table className="min-w-full text-left text-sm">
             <thead className="border-b border-slate-100 bg-[#F8FAFC] text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
@@ -456,14 +543,38 @@ export default function MyManuscriptsScreen({
           </table>
         </div>
 
-        {/* Footer stays pinned to the bottom of the filled card */}
-        <div className="flex shrink-0 flex-col gap-3 border-t border-slate-100 bg-[#F8FAFC] px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+        {/* Footer */}
+        <div className="mt-3 flex shrink-0 flex-col gap-3 rounded-xl border border-slate-200 bg-[#F8FAFC] px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:mt-0 md:rounded-none md:border-0 md:border-t md:border-slate-100 md:px-5">
           <p className="text-sm text-slate-500">
             Showing {pageRows.length} of {filtered.length} manuscripts
             {filtered.length !== items.length ? ` (filtered from ${items.length})` : ""}
           </p>
 
-          <div className="flex items-center gap-1">
+          {/* Mobile: compact prev / Page X of Y / next. Desktop: full numeric pager. */}
+          <div className="flex items-center justify-center gap-2 sm:justify-end md:hidden">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="grid h-11 w-11 place-items-center rounded-lg border border-slate-200 bg-white text-slate-500 disabled:opacity-40"
+              aria-label="Previous page"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <p className="min-w-[7rem] text-center text-sm font-semibold tabular-nums text-slate-600">
+              {safePage} / {pageCount}
+            </p>
+            <button
+              type="button"
+              disabled={safePage >= pageCount}
+              onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
+              className="grid h-11 w-11 place-items-center rounded-lg border border-slate-200 bg-white text-slate-500 disabled:opacity-40"
+              aria-label="Next page"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="hidden items-center gap-1 md:flex">
             <button
               type="button"
               disabled={safePage <= 1}

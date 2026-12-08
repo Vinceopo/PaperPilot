@@ -276,14 +276,14 @@ export default function ManuscriptDetailModal({
   ).trim();
 
   return (
-    <div className="flex h-[calc(100dvh-7.5rem)] max-h-[calc(100dvh-7.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_1px_3px_rgba(15,23,41,0.05)]">
-      <div className="shrink-0 border-b border-slate-100 px-6 py-5 sm:px-8">
+    <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_1px_3px_rgba(15,23,41,0.05)] lg:h-[calc(100dvh-7.5rem)] lg:max-h-[calc(100dvh-7.5rem)]">
+      <div className="shrink-0 border-b border-slate-100 px-4 py-4 sm:px-8 sm:py-5">
         <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Manuscript detail</p>
         <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-          <h2 id="ms-detail-title" className="max-w-full truncate text-xl font-bold text-[#0F1729]">
+          <h2 id="ms-detail-title" className="max-w-full truncate text-lg font-bold text-[#0F1729] sm:text-xl">
             {manuscript.title}
           </h2>
-          <p className="shrink-0 text-sm text-slate-500">
+          <p className="min-w-0 max-w-full break-words text-sm text-slate-500 sm:shrink-0">
             {[manuscript.institution, formatLabel]
               .map((part) => String(part || "").trim())
               .filter((part) => part && part !== "-" && part !== "—")
@@ -300,7 +300,7 @@ export default function ManuscriptDetailModal({
 
       {/* Independent panes: Versions stays put while Short result scrolls (and vice versa). */}
       <div className="grid min-h-0 flex-1 gap-0 overflow-hidden lg:grid-cols-[240px_1fr]">
-        <aside className="flex max-h-64 min-h-0 flex-col border-b border-slate-100 bg-[#F8FAFC] lg:max-h-none lg:border-b-0 lg:border-r">
+        <aside className="flex max-h-48 min-h-0 flex-col border-b border-slate-100 bg-[#F8FAFC] sm:max-h-64 lg:max-h-none lg:border-b-0 lg:border-r">
           <p className="flex shrink-0 items-center gap-1.5 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
             <Clock className="h-4 w-4" /> Versions
           </p>
@@ -358,7 +358,7 @@ export default function ManuscriptDetailModal({
           ) : null}
         </aside>
 
-        <div className="pp-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-6 sm:px-8">
+        <div className="pp-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-8 sm:py-6">
           {!selected ? (
             <p className="text-sm text-slate-400">No versions available.</p>
           ) : (

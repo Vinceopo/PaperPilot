@@ -84,7 +84,7 @@ function PaidPlanCard({ plan, selected, isCurrent, billingPeriod, features, badg
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") onSelect();
       }}
-      className={`flex h-full min-h-[22rem] cursor-pointer flex-col rounded-2xl border bg-white p-5 text-left shadow-sm transition ${
+      className={`flex h-full min-h-0 cursor-pointer flex-col rounded-2xl border bg-white p-5 text-left shadow-sm transition md:min-h-[22rem] ${
         selected ? "border-[#3b82f6] ring-2 ring-[#3b82f6]/20" : "border-slate-200 hover:border-slate-300"
       }`}
     >
@@ -412,7 +412,7 @@ export default function SubscriptionScreen({
           <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400">
             Settings / Subscription
           </p>
-          <h2 className="mt-1 text-2xl font-bold text-[#172033]">
+          <h2 className="mt-1 text-xl font-bold text-[#172033] sm:text-2xl">
             {showManage ? "Manage Subscription" : "Upgrade your plan"}
           </h2>
           <p className="mt-1 text-sm text-slate-500">
@@ -624,7 +624,7 @@ export default function SubscriptionScreen({
       {checkoutOpen && (
         <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
           <section className="space-y-5">
-            <div className="inline-flex rounded-full border border-slate-200 bg-white p-1 shadow-sm">
+            <div className="flex w-full flex-col gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm sm:inline-flex sm:w-auto sm:flex-row sm:rounded-full">
               {[
                 { id: "monthly", label: "Monthly" },
                 { id: "annual", label: "Annual" },
@@ -633,7 +633,7 @@ export default function SubscriptionScreen({
                   key={opt.id}
                   type="button"
                   onClick={() => setBillingPeriod(opt.id)}
-                  className={`rounded-full px-5 py-2 text-xs font-bold transition ${
+                  className={`min-h-11 rounded-lg px-5 py-2.5 text-xs font-bold transition sm:min-h-0 sm:rounded-full sm:py-2 ${
                     billingPeriod === opt.id
                       ? "bg-[#16bfa8] text-white"
                       : "text-slate-500 hover:text-slate-800"
@@ -642,7 +642,7 @@ export default function SubscriptionScreen({
                   {opt.label}
                   {opt.id === "annual" && (
                     <span
-                      className={`ml-2 rounded-full px-2 py-0.5 text-[10px] ${
+                      className={`ml-0 mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] sm:ml-2 sm:mt-0 ${
                         billingPeriod === "annual" ? "bg-white/25 text-white" : "bg-emerald-50 text-emerald-700"
                       }`}
                     >
@@ -661,7 +661,7 @@ export default function SubscriptionScreen({
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") setSelectedPlan("free");
                 }}
-                className={`flex h-full min-h-[22rem] cursor-pointer flex-col rounded-2xl border bg-white p-5 text-left shadow-sm transition ${
+                className={`flex h-full min-h-0 cursor-pointer flex-col rounded-2xl border bg-white p-5 text-left shadow-sm transition md:min-h-[22rem] ${
                   selectedPlan === "free"
                     ? "border-[#3b82f6] ring-2 ring-[#3b82f6]/20"
                     : "border-slate-200 hover:border-slate-300"

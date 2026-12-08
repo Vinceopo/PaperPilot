@@ -149,15 +149,15 @@ function ProScanUsageCard({ subscription, tier }) {
 
 function InfoRow({ label, value, badge }) {
   return (
-    <div className="flex items-start justify-between gap-4 border-b border-slate-100 py-4 last:border-0">
-      <span className="w-36 shrink-0 text-xs font-semibold uppercase tracking-wide text-slate-400">
+    <div className="flex flex-col gap-1 border-b border-slate-100 py-4 last:border-0 md:flex-row md:items-start md:justify-between md:gap-4">
+      <span className="w-auto shrink-0 text-xs font-semibold uppercase tracking-wide text-slate-400 md:w-36">
         {label}
       </span>
       <span className="min-w-0 flex-1 break-words text-base font-medium text-slate-700">
         {value || <span className="italic font-normal text-slate-400">Not provided</span>}
       </span>
       {badge && (
-        <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+        <span className="mt-1 self-start rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 md:mt-0 md:shrink-0">
           ✓ Verified
         </span>
       )}
@@ -704,11 +704,11 @@ export default function AccountSettingsScreen({
   // ══ SUMMARY + centered modals ══════════════════════════════════════════════
   return (
     <>
-    <div className="mx-auto mt-[6vh] w-full max-w-7xl px-2 sm:px-3">
+    <div className="mx-auto mt-2 w-full max-w-7xl sm:px-3 md:mt-[6vh]">
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_16px_44px_rgba(15,23,42,0.14)] md:flex">
 
         {/* ── LEFT PANEL ───────────────────────────────────────────────── */}
-        <div className="relative flex flex-col items-center overflow-hidden bg-[#101a30] px-8 py-10 text-white md:w-[19rem] md:shrink-0">
+        <div className="relative flex flex-col items-center overflow-hidden bg-[#101a30] px-5 py-8 text-white sm:px-8 sm:py-10 md:w-[19rem] md:shrink-0">
           <div
             className="pointer-events-none absolute -left-12 top-0 h-40 w-40 rounded-full bg-[#16bfa8]/10 blur-3xl"
             aria-hidden
@@ -770,8 +770,8 @@ export default function AccountSettingsScreen({
         </div>
 
         {/* ── RIGHT PANEL ──────────────────────────────────────────────── */}
-        <div className="flex flex-1 flex-col bg-white px-7 py-10 md:px-9">
-          <h2 className="text-2xl font-bold tracking-tight text-slate-800">Account details</h2>
+        <div className="flex flex-1 flex-col bg-white px-5 py-7 sm:px-7 sm:py-10 md:px-9">
+          <h2 className="text-xl font-bold tracking-tight text-slate-800 sm:text-2xl">Account details</h2>
           <p className="mt-1.5 text-sm text-slate-500">Review your information and manage security settings.</p>
 
           <div className="mt-6 rounded-xl border border-slate-100 bg-[#f8f9fb] px-5">

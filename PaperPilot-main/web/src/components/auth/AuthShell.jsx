@@ -41,7 +41,10 @@ export default function AuthShell({
   return (
     <div
       className={`flex bg-white text-slate-800 ${
-        compact ? "h-dvh max-h-dvh overflow-hidden" : "min-h-screen"
+        /* Keep registration scrollable on phones; lock height only on lg+ */
+        compact
+          ? "min-h-dvh lg:h-dvh lg:max-h-dvh lg:overflow-hidden"
+          : "min-h-screen"
       }`}
     >
       <aside
@@ -105,8 +108,8 @@ export default function AuthShell({
       <section
         className={`flex w-full flex-1 items-center justify-center bg-[#EEF1F5] lg:w-[55%] ${
           compact
-            ? "pp-scroll min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4 sm:px-8 lg:py-5"
-            : "px-5 py-10 sm:px-10"
+            ? "pp-scroll min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-8 lg:py-5"
+            : "px-4 py-8 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-10 sm:py-10"
         }`}
       >
         <div
@@ -114,7 +117,7 @@ export default function AuthShell({
             compact ? "max-w-[520px] sm:px-4" : "max-w-[500px] sm:px-9 sm:py-10"
           }`}
         >
-          <div className={`flex justify-center lg:hidden ${compact ? "mb-5" : "mb-8"}`}>
+          <div className={`flex justify-center lg:hidden ${compact ? "mb-4" : "mb-6"}`}>
             <PaperPilotLogo markClassName={compact ? "h-10 w-10" : "h-11 w-11"} />
           </div>
 
@@ -126,8 +129,8 @@ export default function AuthShell({
               <h2
                 className={`font-semibold tracking-tight text-navy ${
                   compact
-                    ? "text-[1.55rem] leading-snug"
-                    : "text-[1.85rem] leading-snug"
+                    ? "text-[1.45rem] leading-snug sm:text-[1.55rem]"
+                    : "text-[1.65rem] leading-snug sm:text-[1.85rem]"
                 }`}
               >
                 {title}

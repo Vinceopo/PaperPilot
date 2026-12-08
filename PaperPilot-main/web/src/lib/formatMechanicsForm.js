@@ -463,8 +463,10 @@ export function formToRules(form, tier) {
 
   const spacingText = formText(form.spacing);
   if (spacingText) {
-    rules.spacing = spacingText;
-    const spacingNum = parseLineSpacing(spacingText);
+    // Tidy complete values on save; incomplete mid-edit strings stay as typed.
+    const cleaned = canonicalLineSpacing(spacingText);
+    rules.spacing = cleaned || spacingText;
+    const spacingNum = parseLineSpacing(cleaned || spacingText);
     if (spacingNum != null) rules.line_spacing = spacingNum;
   }
   const wordSpacing = formText(form.wordSpacing);

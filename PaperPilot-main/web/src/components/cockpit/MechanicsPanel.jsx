@@ -347,7 +347,7 @@ export default function MechanicsPanel({
   }
 
   return (
-    <section className="relative flex min-h-[calc(100dvh-7.5rem)] w-full flex-col rounded-xl border border-slate-200 bg-white p-8 shadow-sm md:p-10">
+    <section className="pp-panel-pad relative flex min-h-[calc(100dvh-7.5rem)] w-full flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8 md:p-10">
       {(busy) && !confirmBusy && (
         <div className="absolute inset-0 z-10 grid place-items-center rounded-xl bg-white/70 backdrop-blur-[1px]">
           <div className="flex flex-col items-center gap-3 text-[#16bfa8]">

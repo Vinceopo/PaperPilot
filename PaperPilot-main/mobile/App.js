@@ -2,15 +2,21 @@ import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
+import Constants from "expo-constants";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import AuthScreen from "./src/components/AuthScreen";
 import RegistrationSuccessScreen from "./src/components/auth/RegistrationSuccessScreen";
+import WebAppShell from "./src/components/WebAppShell";
 import { AppDataProvider, useAppData } from "./src/context/AppDataContext";
 import MainNavigator from "./src/navigation/MainNavigator";
 import { colors } from "./src/theme";
 
 const REGISTRATION_SUCCESS_KEY = "paperpilot.registrationSuccess";
 const THIRTY_MIN = 30 * 60 * 1000;
+
+const extra = Constants.expoConfig?.extra ?? Constants.manifest?.extra ?? {};
+const useWebWrapper = extra.useWebWrapper !== false;
+const webUrl = extra.webUrl || "https://paperpilotphh.vercel.app";
 
 async function pendingRegistration(user) {
   try {
@@ -97,6 +103,14 @@ function Root() {
 }
 
 export default function App() {
+  if (useWebWrapper) {
+    return (
+      <SafeAreaProvider>
+        <WebAppShell url={webUrl} />
+      </SafeAreaProvider>
+    );
+  }
+
   return (
     <SafeAreaProvider>
       <AppDataProvider>

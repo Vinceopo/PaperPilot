@@ -384,11 +384,63 @@ export default function IssuesDetectedPanel({
       </div>
 
       <div className="grid lg:grid-cols-[200px_minmax(0,1fr)]">
-        <aside className="flex max-h-[min(40rem,78vh)] flex-col border-b border-slate-100 bg-[#fafbfc] lg:border-b-0 lg:border-r">
+        <aside className="flex flex-col border-b border-slate-100 bg-[#fafbfc] md:max-h-[min(40rem,78vh)] lg:border-b-0 lg:border-r">
           <p className="shrink-0 px-4 py-3 text-[10px] font-bold uppercase tracking-[0.15em] text-slate-400">
             Pages
           </p>
-          <nav className="pp-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3" aria-label="Issue pages">
+          {/* Mobile: horizontal chips. md+: vertical list. */}
+          <nav className="pp-mobile-chip-scroll px-3 pb-3 md:hidden" aria-label="Issue pages">
+            <button
+              type="button"
+              onClick={() => setSelectedPage("all")}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm transition ${
+                selectedPage === "all"
+                  ? "bg-slate-800 font-bold text-white"
+                  : "border border-slate-200 bg-white font-medium text-slate-600"
+              }`}
+            >
+              All
+              {totalVisible > 0 ? (
+                <span
+                  className={`grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[10px] font-bold ${
+                    selectedPage === "all"
+                      ? "bg-white/20 text-white"
+                      : SEVERITY[worstSeverity(visibleEntries.length ? visibleEntries : entries)].badge
+                  }`}
+                >
+                  {totalVisible}
+                </span>
+              ) : null}
+            </button>
+            {pages.map((page) => {
+              const pageEntries = entriesByPage.get(page) || [];
+              const count = pageEntries.length;
+              return (
+                <button
+                  key={`m-${page}`}
+                  type="button"
+                  onClick={() => setSelectedPage(page)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm transition ${
+                    selectedPage === page
+                      ? "bg-slate-800 font-bold text-white"
+                      : "border border-slate-200 bg-white font-medium text-slate-600"
+                  }`}
+                >
+                  p.{page}
+                  {count > 0 ? (
+                    <span
+                      className={`grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[10px] font-bold ${
+                        selectedPage === page ? "bg-white/20 text-white" : SEVERITY[worstSeverity(pageEntries)].badge
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </nav>
+          <nav className="pp-scroll hidden min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3 md:block" aria-label="Issue pages">
             <button
               type="button"
               onClick={() => setSelectedPage("all")}
