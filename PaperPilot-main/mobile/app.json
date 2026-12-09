@@ -19,7 +19,7 @@
     "extra": {
       "apiUrl": "https://paperpilotphh.vercel.app/api",
       "webUrl": "https://paperpilotphh.vercel.app",
-      "useWebWrapper": true,
+      "useWebWrapper": false,
       "googleWebClientId": "226823540820-kqbhpbdn5d77qvmev717amvo08v6nv7s.apps.googleusercontent.com",
       "googleIosClientId": "",
       "googleAuthBridgeUrl": "https://paperpilotphh.vercel.app/mobile-auth.html",

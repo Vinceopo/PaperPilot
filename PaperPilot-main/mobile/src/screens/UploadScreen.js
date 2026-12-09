@@ -55,6 +55,7 @@ import {
 import { isScanReady } from "../lib/scanMapper";
 import { normalizeTitle } from "../lib/scannedLibrary";
 import { isPaidTier, planName, resetWindow } from "../lib/plans";
+import { formatLongDate } from "../lib/timeZone";
 import AnalyzeProgressBar from "../components/cockpit/AnalyzeProgressBar";
 import DocumentLoader from "../components/ui/DocumentLoader";
 import PaperPlaneLoader from "../components/ui/PaperPlaneLoader";
@@ -878,7 +879,7 @@ export default function UploadScreen({ navigation }) {
       setUpgradeMessage(
         `You have used all ${limit} scans included in your ${planName(tier)} plan this ${resetWindow(tier)}.` +
           (subscription?.reset_at
-            ? ` Your scans reset on ${new Date(subscription.reset_at).toLocaleDateString()}.`
+            ? ` Your scans reset on ${formatLongDate(subscription.reset_at)}.`
             : "")
       );
       return;

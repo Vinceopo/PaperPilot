@@ -62,6 +62,7 @@ markers = [
     r"^def _pdf_alignment\(",
     r"^PROSE_REFERENCE_RE = ",
     r"^_CAPTION_NARRATIVE_VERB_RE = ",
+    r"^_CAPTION_LABEL_HEAD_RE = ",
     r"^def _is_caption_prose_reference\(",
     r"^def _pdf_spacing_multiple\(",
     r"^REFERENCE_HEADER_RE = ",

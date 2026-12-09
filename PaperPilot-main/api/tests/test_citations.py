@@ -160,6 +160,68 @@ class CitationCheckTests(unittest.TestCase):
         issues = _run(units, "APA")
         self.assertEqual([item for item in issues if item["issue_type"] == "citation_format"], [])
 
+    def test_reference_list_not_checked_under_mla(self):
+        """Bibliography / References entries are ignored; only body in-text markers count."""
+        units = [
+            _unit("Body prose stays MLA (Smith 45)."),
+            _unit("References", line_index=1, role="heading1"),
+            _unit(
+                "Smith, A. (2020). An APA-shaped bibliography entry that must not be scored.",
+                line_index=2,
+            ),
+            _unit(
+                "Lee, B. (2019). Another APA-shaped list entry under a References heading.",
+                line_index=3,
+            ),
+        ]
+        issues = _run(units, "MLA")
+        self.assertEqual(issues, [])
+
+    def test_reference_list_numeric_markers_ignored_under_apa(self):
+        """IEEE-style [n] numbering inside References must not flag an APA body."""
+        units = [
+            _unit("Prior work shows gains (Smith, 2020)."),
+            _unit("References", line_index=1, role="heading1"),
+            _unit("[1] Smith, A., Title of the paper, Journal Name, 2020.", line_index=2),
+            _unit("[2] Lee, B., Another listed work, Conf. Proc., 2019.", line_index=3),
+        ]
+        issues = _run(units, "APA")
+        self.assertEqual(issues, [])
+
+    def test_body_wrong_marker_still_flags_with_references_present(self):
+        """Skipping the list must not hide a real wrong in-text marker in the body."""
+        units = [
+            _unit("Body wrongly uses brackets [1]."),
+            _unit("References", line_index=1, role="heading1"),
+            _unit("Smith, A. (2020). Bibliography entry ignored by citation checks.", line_index=2),
+        ]
+        issues = _run(units, "APA")
+        citation = [item for item in issues if item["issue_type"] == "citation_format"]
+        self.assertEqual(len(citation), 1)
+        self.assertEqual(citation[0]["count"], 1)
+        self.assertEqual(citation[0]["locations"][0]["line"], 1)
+
+    def test_references_only_document_not_scored(self):
+        """A References section with no body in-text markers leaves Citations inactive."""
+        from app.compliance import CategoryStats
+
+        units = [
+            _unit("References", role="heading1"),
+            _unit("Smith, A. (2020). Only a bibliography entry appears here.", line_index=1),
+        ]
+        collector = IssueCollector()
+        stats = CategoryStats()
+        with patch("app.citation_ml.classify_citation", return_value=None):
+            _check_citations(
+                units,
+                "\n".join(u["text"] for u in units),
+                {"citation_style": "APA"},
+                collector,
+                stats,
+            )
+        self.assertEqual(collector.result(), [])
+        self.assertFalse(stats.applicable)
+
 
 if __name__ == "__main__":
     unittest.main()

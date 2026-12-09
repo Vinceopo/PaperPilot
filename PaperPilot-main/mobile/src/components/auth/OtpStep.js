@@ -179,7 +179,7 @@ export default function OtpStep({
 }
 
 const styles = StyleSheet.create({
-  wrap: { marginTop: 20 },
+  wrap: { marginTop: 4 },
   statusWrap: { minHeight: 140, alignItems: "center", justifyContent: "center", gap: 18 },
   successTitle: { fontSize: 24, fontWeight: "700", color: colors.navy, textAlign: "center" },
   checkCircle: {

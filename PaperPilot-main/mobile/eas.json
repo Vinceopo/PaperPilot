@@ -18,7 +18,7 @@
       "env": {
         "PAPERPILOT_API_URL": "https://paperpilotphh.vercel.app/api",
         "PAPERPILOT_WEB_URL": "https://paperpilotphh.vercel.app",
-        "PAPERPILOT_USE_WEB_WRAPPER": "1"
+        "PAPERPILOT_USE_WEB_WRAPPER": "0"
       },
       "channel": "preview"
     },
@@ -27,7 +27,7 @@
       "env": {
         "PAPERPILOT_API_URL": "https://paperpilotphh.vercel.app/api",
         "PAPERPILOT_WEB_URL": "https://paperpilotphh.vercel.app",
-        "PAPERPILOT_USE_WEB_WRAPPER": "1"
+        "PAPERPILOT_USE_WEB_WRAPPER": "0"
       },
       "channel": "production"
     }

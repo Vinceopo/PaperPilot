@@ -21,6 +21,7 @@ import { emailError, nameError, phoneError, usernameError } from "../lib/validat
 import { isPaidTier, planName, scanAllowance, scanResetLabel } from "../lib/plans";
 import { colors } from "../theme";
 import AppShell from "../components/shell/AppShell";
+import AuthFeatureCard from "../components/auth/AuthFeatureCard";
 import OtpStep from "../components/auth/OtpStep";
 import BackToDashboardButton from "../components/ui/BackToDashboardButton";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
@@ -530,13 +531,13 @@ export default function AccountScreen({ navigation }) {
       };
       return (
         <>
-          <BackLink onPress={back} />
-          <View style={styles.formCard}>
-            <Text style={styles.formTitle}>Confirm your email</Text>
-            <Text style={styles.formSubtitle}>
-              Enter the email you use to sign in. We will send a 6-digit code there.
-            </Text>
-            <View style={styles.formFields}>
+          <AuthFeatureCard
+            mode="card"
+            icon="mail"
+            title="Confirm your email"
+            subtitle="Enter the email you use to sign in. We will send a 6-digit verification code there before you can set a new password."
+          >
+            <View style={styles.confirmFields}>
               <Field
                 label="Email address"
                 value={confirmEmail}
@@ -554,18 +555,26 @@ export default function AccountScreen({ navigation }) {
 
             {sendOtpError ? <Text style={styles.errorText}>{sendOtpError}</Text> : null}
 
-            <Pressable
-              onPress={handleConfirmChangePasswordEmail}
-              disabled={sendingOtp || !confirmEmail.trim()}
-              style={({ pressed }) => [
-                styles.setPwBtn,
-                pressed && styles.saveBtnPressed,
-                (sendingOtp || !confirmEmail.trim()) && styles.btnDisabled,
-              ]}
-            >
-              <Text style={styles.saveText}>{sendingOtp ? "Sending code…" : "Send verification code"}</Text>
-            </Pressable>
-          </View>
+            <View style={styles.confirmActions}>
+              <Pressable
+                onPress={back}
+                style={({ pressed }) => [styles.cancelBtn, pressed && styles.cancelBtnPressed]}
+              >
+                <Text style={styles.cancelText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleConfirmChangePasswordEmail}
+                disabled={sendingOtp || !confirmEmail.trim()}
+                style={({ pressed }) => [
+                  styles.confirmSendBtn,
+                  pressed && styles.saveBtnPressed,
+                  (sendingOtp || !confirmEmail.trim()) && styles.btnDisabled,
+                ]}
+              >
+                <Text style={styles.saveText}>{sendingOtp ? "Sending code…" : "Send verification code"}</Text>
+              </Pressable>
+            </View>
+          </AuthFeatureCard>
 
           <ConfirmDialog
             open={emailMismatchOpen}
@@ -586,25 +595,23 @@ export default function AccountScreen({ navigation }) {
         setSendOtpError("");
       };
       return (
-        <>
-          <BackLink onPress={back} />
-          <View style={styles.formCard}>
-            <Text style={styles.formTitle}>Verify your identity</Text>
-            <Text style={styles.formSubtitle}>
-              Enter the 6-digit code we sent to your email before setting a new password.
-            </Text>
-            <OtpStep
-              email={email}
-              purpose="reset_password"
-              expiresIn={otpMeta?.expires_in || 300}
-              resendIn={otpMeta?.resend_in || 30}
-              devCode={otpMeta?.dev_code || ""}
-              onVerified={handleOtpVerified}
-              onBack={back}
-              backLabel="Use a different email"
-            />
-          </View>
-        </>
+        <AuthFeatureCard
+          mode="page"
+          icon="shield"
+          title="Verify your identity"
+          subtitle="Enter the 6-digit code we sent to your email before setting a new password."
+        >
+          <OtpStep
+            email={email}
+            purpose="reset_password"
+            expiresIn={otpMeta?.expires_in || 300}
+            resendIn={otpMeta?.resend_in || 30}
+            devCode={otpMeta?.dev_code || ""}
+            onVerified={handleOtpVerified}
+            onBack={back}
+            backLabel="Use a different email"
+          />
+        </AuthFeatureCard>
       );
     }
 
@@ -805,14 +812,14 @@ const styles = StyleSheet.create({
   leftPanel: {
     alignItems: "center",
     backgroundColor: "#101a30",
-    paddingHorizontal: 32,
-    paddingVertical: 36,
+    paddingHorizontal: 20,
+    paddingVertical: 28,
   },
   avatarWrap: { position: "relative" },
   avatar: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
+    width: 84,
+    height: 84,
+    borderRadius: 42,
     overflow: "hidden",
     backgroundColor: "#1a3a5c",
     alignItems: "center",
@@ -860,18 +867,18 @@ const styles = StyleSheet.create({
   photoBtnBusy: { opacity: 0.6 },
   photoBtnText: { fontSize: 12, fontWeight: "600", color: "#e2e8f0" },
   photoError: { marginTop: 8, fontSize: 11, color: "#fb7185", textAlign: "center" },
-  rightPanel: { backgroundColor: colors.white, paddingHorizontal: 20, paddingVertical: 28 },
-  detailsTitle: { fontSize: 20, fontWeight: "700", color: "#1e293b" },
-  detailsSubtitle: { marginTop: 2, fontSize: 12, lineHeight: 17, color: colors.muted },
+  rightPanel: { backgroundColor: colors.white, paddingHorizontal: 16, paddingVertical: 22 },
+  detailsTitle: { fontSize: 18, fontWeight: "700", color: "#1e293b" },
+  detailsSubtitle: { marginTop: 2, fontSize: 12, lineHeight: 16, color: colors.muted },
   infoCard: {
-    marginTop: 24,
+    marginTop: 14,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: "#f1f5f9",
     backgroundColor: "#f8f9fb",
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
   },
-  infoRow: { borderBottomWidth: 1, borderBottomColor: "#f1f5f9", paddingVertical: 14 },
+  infoRow: { borderBottomWidth: 1, borderBottomColor: "#f1f5f9", paddingVertical: 10 },
   infoRowLast: { borderBottomWidth: 0 },
   infoLabel: {
     fontSize: 12,
@@ -886,13 +893,13 @@ const styles = StyleSheet.create({
   verifiedBadge: { borderRadius: 999, backgroundColor: "#d1fae5", paddingHorizontal: 10, paddingVertical: 2 },
   verifiedText: { fontSize: 10, fontWeight: "600", color: "#047857" },
   usageCard: {
-    marginTop: 16,
+    marginTop: 12,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: "#f1f5f9",
     backgroundColor: "#f8f9fb",
-    paddingHorizontal: 16,
-    paddingVertical: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
   usageEyebrow: {
     fontSize: 11,
@@ -969,6 +976,21 @@ const styles = StyleSheet.create({
   formTitle: { fontSize: 18, fontWeight: "700", color: "#1e293b" },
   formSubtitle: { marginTop: 2, fontSize: 12, lineHeight: 17, color: colors.muted },
   formFields: { marginTop: 24, gap: 16 },
+  confirmFields: { gap: 12 },
+  confirmActions: {
+    marginTop: 20,
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 10,
+  },
+  confirmSendBtn: {
+    flex: 1,
+    borderRadius: 12,
+    backgroundColor: colors.accent,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    ...cardShadow,
+  },
   field: {},
   fieldLabel: { marginBottom: 6, fontSize: 12, fontWeight: "600", color: "#475569" },
   fieldOptional: { fontWeight: "400", color: colors.muted },

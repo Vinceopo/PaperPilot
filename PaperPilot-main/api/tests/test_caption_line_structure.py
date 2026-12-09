@@ -287,6 +287,58 @@ class CaptionLineStructureCheckTests(unittest.TestCase):
         types = {issue["issue_type"] for issue in collector.result()}
         self.assertIn("table_caption_line_structure", types)
 
+    def test_spaced_one_line_template_flags_split_caption_after_annotate(self):
+        """One-line Format Field must still flag label+title on separate lines after roles.
+
+        Bare ``Table N`` must not be demoted to TOC, and a short title demoted to
+        ``table`` near the grid must still count for arrangement detection.
+        """
+        from app.compliance import _annotate_roles, _is_toc_entry_line
+
+        self.assertFalse(_is_toc_entry_line("Table 1"))
+        self.assertFalse(_is_toc_entry_line("Figure 2"))
+        self.assertTrue(_is_toc_entry_line("Introduction ..... 12"))
+
+        rules = {
+            "table_layout_requirements": ["Table <name[1..n]> TABLE TITLE"],
+            "font": {"body_size": 11},
+        }
+        units = [
+            {
+                **_unit("Table 1", line_index=0),
+                "role": "body",
+                "bbox": [200, 500, 280, 514],
+                "page_width": 612,
+                "page_height": 792,
+            },
+            {
+                **_unit("COMPARATIVE MATRIX", line_index=1),
+                "role": "body",
+                "source": "table",
+                "table_row": True,
+                "bbox": [180, 480, 420, 494],
+                "page_width": 612,
+                "page_height": 792,
+            },
+            {
+                **_unit("Related Studies", line_index=2),
+                "role": "table",
+                "source": "table",
+                "table_row": True,
+                "bbox": [72, 450, 540, 470],
+                "page_width": 612,
+                "page_height": 792,
+            },
+        ]
+        _annotate_roles(units, rules)
+        self.assertEqual(units[0].get("role"), "caption")
+        collector = IssueCollector()
+        stats = CategoryStats()
+        _check_captions(units, rules, collector, stats)
+        types = {issue["issue_type"] for issue in collector.result()}
+        self.assertIn("table_caption_line_structure", types)
+        self.assertGreaterEqual(stats.failed, 1)
+
     def test_figure_schema_one_line_flags_two_line_caption(self):
         """Same structure technique as tables — driven by the user's figure rule text."""
         rules = {

@@ -86,6 +86,7 @@ import {
   notificationFromSubscription,
   notificationFromUpload,
 } from "./lib/notifications.js";
+import { formatLongDate } from "./lib/timeZone.js";
 
 function itemsFrom(data, key) {
   if (Array.isArray(data)) return data;
@@ -2650,7 +2651,7 @@ export default function App() {
                         setUpgradeMessage(
                           `You have used all ${limit} scans included in your ${planName(tier)} plan this ${allowanceWindow}.` +
                             (subscription?.reset_at
-                              ? ` Your scans reset on ${new Date(subscription.reset_at).toLocaleDateString()}.`
+                              ? ` Your scans reset on ${formatLongDate(subscription.reset_at)}.`
                               : "")
                         );
                         return;
@@ -2665,7 +2666,7 @@ export default function App() {
                             setUpgradeMessage(
                               `You have used all ${live.limit} scans included in your ${planName(live.tier)} plan this ${live.window}.` +
                                 (next?.reset_at
-                                  ? ` Your scans reset on ${new Date(next.reset_at).toLocaleDateString()}.`
+                                  ? ` Your scans reset on ${formatLongDate(next.reset_at)}.`
                                   : "")
                             );
                             return;

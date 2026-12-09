@@ -2043,6 +2043,8 @@ def _is_caption_prose_reference(text: str) -> bool:
     if PROSE_REFERENCE_RE.match(raw) and len(words) >= 6:
         return True
     return False
+
+
 IN_TEXT_NUMERIC_RE = re.compile(r"\[(?:\d+)(?:\s*[-,]\s*\d+)*\]")
 IN_TEXT_APA_RE = re.compile(
     r"\([A-Z][A-Za-z'’-]+(?:\s+(?:et al\.|&\s+[A-Z][A-Za-z'’-]+))?,?\s+\d{4}[a-z]?(?:,\s*p+\.\s*\d+)?\)"
@@ -2107,6 +2109,15 @@ def _is_toc_entry_line(text: str) -> bool:
     value = (text or "").strip()
     if not value or value.endswith("."):
         return False
+    # Caption labels ("Table 1", "Figure 2") look like "title + folio" to the
+    # trailing-number heuristic — they are captions, never TOC rows.
+    if (
+        TABLE_LABEL_RE.match(value)
+        or FIGURE_LABEL_RE.match(value)
+        or TABLE_CAPTION_RE.match(value)
+        or FIGURE_CAPTION_RE.match(value)
+    ) and not _is_caption_prose_reference(value):
+        return False
     # "Chapter I" / "CHAPTER 2" / "APPENDIX A" alone are section openers, not TOC rows.
     # Arabic chapter numbers look like trailing folios, so require dotted leaders for
     # any chapter/prelim/back-matter label before treating the line as a TOC entry.
@@ -2127,7 +2138,7 @@ def _mark_toc_lines(units: list[dict]) -> None:
     """Table of contents / list of figures entries are navigation, not body paragraphs."""
     by_page: dict[int, list[dict]] = defaultdict(list)
     for unit in units:
-        if (unit.get("text") or "").strip() and unit.get("role") not in {"pagination", "empty"}:
+        if (unit.get("text") or "").strip() and unit.get("role") not in {"pagination", "empty", "caption"}:
             by_page[unit["page_index"]].append(unit)
     for page_units in by_page.values():
         matches = [
@@ -2139,12 +2150,15 @@ def _mark_toc_lines(units: list[dict]) -> None:
         # Mark clear per-line TOC entries even when the page mix is sparse, and
         # also promote dense TOC pages (legacy threshold).
         for unit in matches:
+            if (unit.get("role") or "") == "caption":
+                continue
             if _is_toc_entry_line(unit.get("text") or ""):
                 unit["role"] = "toc"
         if len(matches) >= 4 and len(matches) >= 0.4 * len(page_units):
             for unit in matches:
+                if (unit.get("role") or "") == "caption":
+                    continue
                 unit["role"] = "toc"
-
 
 def _is_running_edge(unit: dict, rules: dict | None = None) -> bool:
     """True when a unit sits in the geometric header/footer edge band.
@@ -7316,18 +7330,28 @@ def _caption_nearby_title(
             stepped += 1
             continue
         role = neighbor.get("role") or "body"
-        if role == "uncertain":
-            break
         neighbor_y = _caption_unit_top(neighbor)
         if label_y is not None and neighbor_y is not None:
             if abs(neighbor_y - label_y) > max_gap:
                 break
-        if role in {"table", "figure", "pagination", "toc"}:
+        if role in {"pagination", "toc"}:
             break
         if _looks_like_caption_body_prose(text) or _is_caption_prose_reference(text):
             break
         if _caption_title_candidate(text, pattern):
+            # Short title lines near a grid are often demoted to table/uncertain;
+            # still count them for arrangement detection. Reject wide multi-cell rows.
+            if role in {"table", "figure"}:
+                try:
+                    from app.indent_check import _looks_like_table_row
+
+                    if _looks_like_table_row(neighbor) and len(text.split()) >= 8:
+                        break
+                except Exception:
+                    pass
             return neighbor
+        if role in {"table", "figure", "uncertain"}:
+            break
         # Another label / long prose ends the caption neighborhood.
         break
     return None
@@ -7935,41 +7959,50 @@ def _check_citations(
     collector: IssueCollector,
     stats: CategoryStats | None = None,
 ) -> None:
+    """Score in-text citation markers only — never the References / Bibliography list."""
     style = str(rules.get("citation_style") or "").upper()
     if not style or rule_unset(rules.get("citation_style")):
         # Blank / IGNORE / missing citation style: not scored (0 units, leave applicable False).
         return
     from app.citation_ml import classify_citation
+    from app.indent_check import _reference_section_line_ids
 
     allowed = _expected_citation_families(style)
     if not allowed:
         # Unrecognized citation style: not scored.
         return
 
-    numeric = len(IN_TEXT_NUMERIC_RE.findall(text or ""))
-    author_year = len(IN_TEXT_APA_RE.findall(text or ""))
-    mla = len(IN_TEXT_MLA_RE.findall(text or ""))
-    has_reference_header = any(
-        REFERENCE_HEADER_RE.match((unit.get("text") or "").strip()) for unit in units
-    )
-    if numeric + author_year + mla == 0 and not has_reference_header:
+    reference_ids = _reference_section_line_ids(units)
+
+    def _skip_citation_unit(unit: dict) -> bool:
+        """Skip non-body targets and the reference list; only in-text markers count."""
+        if id(unit) in reference_ids:
+            return True
+        if unit.get("source") == "table" or unit.get("role") in {"table", "caption", "figure"}:
+            return True
+        if unit.get("table_row") or unit.get("has_drawing"):
+            return True
+        unit_text = unit.get("text") or ""
+        if "\t" in unit_text or unit_text.count("  ") >= 3:
+            return True
+        return False
+
+    # Count markers from body lines only (ignore bibliography numbering / years).
+    numeric = author_year = mla = 0
+    for unit in units:
+        if _skip_citation_unit(unit):
+            continue
+        raw = unit.get("text") or ""
+        numeric += len(IN_TEXT_NUMERIC_RE.findall(raw))
+        author_year += len(IN_TEXT_APA_RE.findall(raw))
+        mla += len(IN_TEXT_MLA_RE.findall(raw))
+    if numeric + author_year + mla == 0:
         return
 
     if stats is not None:
         stats.applicable = True
 
-    def _skip_citation_unit(unit: dict) -> bool:
-        """Tables / grid cells are not in-text citation targets (avoids 'Gen 2' FPs)."""
-        if unit.get("source") == "table" or unit.get("role") in {"table", "caption", "figure"}:
-            return True
-        if unit.get("table_row") or unit.get("has_drawing"):
-            return True
-        text = unit.get("text") or ""
-        if "\t" in text or text.count("  ") >= 3:
-            return True
-        return False
-
-    # Per-marker (per-unit): flag any line that contains a marker family the
+    # Per-marker (per-unit): flag any body line that contains a marker family the
     # uploaded style does not allow. Minority wrong citations are no longer
     # hidden by document-level majority vote.
     for unit in units:
@@ -8016,70 +8049,10 @@ def _check_citations(
     }
     expected_set = style_aliases.get(style, {style})
 
-    def _reference_entry_style(entry: str) -> str | None:
-        """Cheap reference-list shape check so APA lists are still caught under MLA rules."""
-        has_apa_year = bool(APA_REFERENCE_RE.search(entry))
-        has_mla_year = bool(MLA_REFERENCE_RE.search(entry))
-        if has_apa_year and not has_mla_year:
-            return "APA"
-        if has_mla_year and not has_apa_year:
-            return "MLA"
-        if has_apa_year:
-            return "APA"
-        return None
-
-    in_references = False
-    # Join wrapped reference lines into one entry before style heuristics fire.
-    reference_entries: list[tuple[dict, str]] = []
-    current_entry_unit = None
-    current_entry_parts: list[str] = []
-
-    def flush_reference_entry() -> None:
-        nonlocal current_entry_unit, current_entry_parts
-        if current_entry_unit is None:
-            return
-        joined = " ".join(part for part in current_entry_parts if part).strip()
-        if joined:
-            reference_entries.append((current_entry_unit, joined))
-        current_entry_unit = None
-        current_entry_parts = []
-
     for unit in units:
-        raw = (unit.get("text") or "").strip()
-        if REFERENCE_HEADER_RE.match(raw):
-            flush_reference_entry()
-            in_references = True
-            continue
-        if in_references and unit.get("role") in {"heading1", "heading2", "heading3"}:
-            # Leave the reference block only for a real new section, not subheads inside it.
-            if CHAPTER_RE.match(raw) or PRELIM_HEADING_RE.match(raw) or (
-                BACK_MATTER_RE.match(raw) and not REFERENCE_HEADER_RE.match(raw)
-            ):
-                flush_reference_entry()
-                in_references = False
-        if in_references:
-            if not raw:
-                flush_reference_entry()
-                continue
-            formatting = unit.get("formatting") or {}
-            hanging = float(formatting.get("first_line_indent_inches") or 0) < -0.1
-            starts_entry = (
-                current_entry_unit is None
-                or (not unit.get("soft_wrap_continuation") and not hanging and len(raw) >= 20)
-            )
-            if starts_entry and current_entry_unit is not None and not hanging and not unit.get("soft_wrap_continuation"):
-                # New reference when the previous entry already looks complete-ish.
-                prev = " ".join(current_entry_parts)
-                if len(prev) >= 40 or APA_REFERENCE_RE.search(prev) or MLA_REFERENCE_RE.search(prev):
-                    flush_reference_entry()
-            if current_entry_unit is None:
-                current_entry_unit = unit
-                current_entry_parts = [raw]
-            else:
-                current_entry_parts.append(raw)
-            continue
         if _skip_citation_unit(unit):
             continue
+        raw = (unit.get("text") or "").strip()
         matches = IN_TEXT_NUMERIC_RE.findall(raw) + IN_TEXT_APA_RE.findall(raw) + IN_TEXT_MLA_RE.findall(raw)
         if not matches:
             continue
@@ -8092,36 +8065,6 @@ def _check_citations(
             f"The citation classifier predicted {predicted_style} with "
             f"{predicted['style_confidence']:.0%} confidence."
         )
-        if predicted_style not in expected_set and predicted_style != style:
-            loc = _unit_location(unit, "Citations")
-            if (loc.get("page"), loc.get("line")) in format_pins:
-                continue
-            collector.add(
-                "citation_style_ml",
-                "moderate",
-                "Citation style does not match the uploaded format",
-                f"A citation appears to follow {predicted_style} instead of the uploaded {style} format.",
-                detail,
-                f"Rewrite this citation using {style} format from the uploaded mechanics.",
-                loc,
-            )
-    flush_reference_entry()
-    for unit, entry in reference_entries:
-        if len(entry) < 20:
-            continue
-        predicted_style = _reference_entry_style(entry)
-        detail = ""
-        if predicted_style:
-            detail = f"This reference-list entry looks like {predicted_style} rather than {style}."
-        else:
-            predicted = classify_citation(entry)
-            if not predicted or predicted["style_confidence"] < 0.5:
-                continue
-            predicted_style = predicted["citation_style"]
-            detail = (
-                f"The citation classifier predicted {predicted_style} with "
-                f"{predicted['style_confidence']:.0%} confidence."
-            )
         if predicted_style not in expected_set and predicted_style != style:
             loc = _unit_location(unit, "Citations")
             if (loc.get("page"), loc.get("line")) in format_pins:

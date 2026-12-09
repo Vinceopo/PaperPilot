@@ -1,11 +1,10 @@
-import { useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Animated, Easing, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useAppData } from "../context/AppDataContext";
 import { colors } from "../theme";
 import AppShell from "../components/shell/AppShell";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
 import ManuscriptDetailModal from "../components/cockpit/ManuscriptDetailModal";
-import PaperPlaneLoader from "../components/ui/PaperPlaneLoader";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -27,9 +26,6 @@ const STATUS_FILTERS = [
   { id: "needs_revision", label: "Under Review" },
   { id: "critical", label: "Attention Required" },
 ];
-const COLUMNS = { title: 210, scanned: 112, score: 84, status: 160, actions: 96 };
-const TABLE_WIDTH = Object.values(COLUMNS).reduce((sum, w) => sum + w, 0);
-
 function formatDate(iso) {
   if (!iso) return "-";
   try {
@@ -44,12 +40,101 @@ function formatDate(iso) {
   }
 }
 
+function formatMeta(row) {
+  const parts = [];
+  if (row.institution && row.institution !== "-") parts.push(row.institution);
+  const formatName = String(row.mechanicsName || row.formatMechanicsName || "").trim();
+  if (formatName) parts.push(formatName);
+  if (row.versionCount > 0) {
+    parts.push(
+      `${row.versionCount} version${row.versionCount === 1 ? "" : "s"} (${row.latestVersionLabel})`
+    );
+  }
+  const scanned = formatDate(row.scannedDate);
+  if (scanned && scanned !== "-") parts.push(scanned);
+  return parts.join(" · ");
+}
+
 function StatCard({ label, value, sub, accent }) {
   return (
     <View style={styles.statCard}>
       <Text style={styles.statLabel}>{label}</Text>
       <Text style={[styles.statValue, accent ? { color: accent } : null]}>{value}</Text>
       {sub ? <Text style={[styles.statSub, { color: sub.color }]}>{sub.text}</Text> : null}
+    </View>
+  );
+}
+
+function SkeletonPulse({ style, opacity }) {
+  return <Animated.View style={[styles.skeletonPulse, style, { opacity }]} />;
+}
+
+/** Layout-matched placeholder while the manuscript library loads (matches web animate-pulse). */
+function MyManuscriptsSkeleton() {
+  const pulse = useRef(new Animated.Value(0.45)).current;
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: 750,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0.45,
+          duration: 750,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+
+  return (
+    <View style={styles.skeletonRoot} accessibilityRole="progressbar" accessibilityLabel="Loading manuscripts">
+      <View style={styles.skeletonHeader}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.skeletonTitle}>Loading your manuscripts…</Text>
+          <Text style={styles.skeletonSub}>Retrieving your library and scan history.</Text>
+        </View>
+        <View style={styles.skeletonSync}>
+          <Animated.View style={[styles.skeletonDot, { opacity: pulse }]} />
+          <Text style={styles.skeletonSyncText}>Syncing</Text>
+        </View>
+      </View>
+
+      <View style={styles.statGrid}>
+        {Array.from({ length: 4 }, (_, i) => (
+          <View key={i} style={styles.statCard}>
+            <SkeletonPulse opacity={pulse} style={{ height: 10, width: 72 }} />
+            <SkeletonPulse opacity={pulse} style={{ marginTop: 10, height: 22, width: 40 }} />
+            <SkeletonPulse opacity={pulse} style={{ marginTop: 8, height: 10, width: 64 }} />
+          </View>
+        ))}
+      </View>
+
+      <View style={styles.skeletonToolbar}>
+        <SkeletonPulse opacity={pulse} style={{ height: 40, flex: 1, borderRadius: 10 }} />
+        <SkeletonPulse opacity={pulse} style={{ height: 40, width: 88, borderRadius: 10 }} />
+        <SkeletonPulse opacity={pulse} style={{ height: 40, width: 104, borderRadius: 10 }} />
+      </View>
+
+      <View style={styles.skeletonList}>
+        {Array.from({ length: 5 }, (_, i) => (
+          <View key={i} style={styles.skeletonRow}>
+            <View style={{ flex: 1, gap: 8 }}>
+              <SkeletonPulse opacity={pulse} style={{ height: 14, width: "70%" }} />
+              <SkeletonPulse opacity={pulse} style={{ height: 11, width: "48%" }} />
+            </View>
+            <SkeletonPulse opacity={pulse} style={{ height: 28, width: 28, borderRadius: 14 }} />
+            <SkeletonPulse opacity={pulse} style={{ height: 28, width: 72, borderRadius: 999 }} />
+          </View>
+        ))}
+      </View>
     </View>
   );
 }
@@ -154,10 +239,7 @@ export default function ManuscriptsScreen({ navigation }) {
   if (loading) {
     return (
       <AppShell active="manuscripts" breadcrumb="Dashboard / My Manuscripts" title="My Manuscripts">
-        <View style={styles.loadingBox}>
-          <PaperPlaneLoader />
-          <Text style={styles.loadingText}>Loading your compliance workspace…</Text>
-        </View>
+        <MyManuscriptsSkeleton />
       </AppShell>
     );
   }
@@ -313,59 +395,59 @@ export default function ManuscriptsScreen({ navigation }) {
           </View>
         </View>
 
-        <View style={styles.tableCard}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} bounces={false}>
-            <View style={{ minWidth: TABLE_WIDTH }}>
-              <View style={styles.thead}>
-                <Text style={[styles.th, { width: COLUMNS.title, paddingLeft: 20 }]}>Title</Text>
-                <Text style={[styles.th, { width: COLUMNS.scanned }]}>Scanned</Text>
-                <Text style={[styles.th, { width: COLUMNS.score }]}>Score</Text>
-                <Text style={[styles.th, { width: COLUMNS.status }]}>Status</Text>
-                <Text style={[styles.th, styles.thRight, { width: COLUMNS.actions }]}>Actions</Text>
-              </View>
+        <View style={styles.listWrap}>
+          {pageRows.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyText}>
+                {items.length === 0
+                  ? "No manuscripts yet. Upload and analyse a document to see it here."
+                  : "No manuscripts match your search or filter."}
+              </Text>
+            </View>
+          ) : (
+            pageRows.map((row) => {
+              const tone = bandTone(row.band);
+              const meta = formatMeta(row);
+              return (
+                <View key={row.id} style={styles.msCard}>
+                  <View style={[styles.bandBar, { backgroundColor: tone.bar }]} />
+                  <Pressable
+                    onPress={() => setViewId(row.id)}
+                    style={({ pressed }) => [styles.msCardBody, pressed && styles.msCardPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`View ${row.title}`}
+                  >
+                    <Text style={styles.rowTitle} numberOfLines={2}>
+                      {row.title}
+                    </Text>
+                    {meta ? (
+                      <Text style={styles.rowMeta} numberOfLines={1}>
+                        {meta}
+                      </Text>
+                    ) : null}
 
-              {pageRows.length === 0 ? (
-                <View style={styles.emptyRow}>
-                  <Text style={styles.emptyText}>
-                    {items.length === 0
-                      ? "No manuscripts yet. Upload and analyse a document to see it here."
-                      : "No manuscripts match your search or filter."}
-                  </Text>
-                </View>
-              ) : (
-                pageRows.map((row, index) => {
-                  const tone = bandTone(row.band);
-                  return (
-                    <View
-                      key={row.id}
-                      style={[styles.tr, index === pageRows.length - 1 && styles.trLast]}
-                    >
-                      <View style={[styles.td, styles.titleCell, { width: COLUMNS.title }]}>
-                        <View style={[styles.bandBar, { backgroundColor: tone.bar }]} />
-                        <Text style={styles.rowTitle} numberOfLines={2}>
-                          {row.title}
-                        </Text>
-                        <Text style={styles.rowMeta} numberOfLines={2}>
-                          {row.institution} · {row.citationStyle}
-                          {row.versionCount > 0
-                            ? ` · ${row.versionCount} version${row.versionCount === 1 ? "" : "s"} (${row.latestVersionLabel})`
-                            : ""}
-                        </Text>
-                      </View>
-                      <View style={[styles.td, { width: COLUMNS.scanned }]}>
-                        <Text style={styles.rowDate}>{formatDate(row.scannedDate)}</Text>
-                      </View>
-                      <View style={[styles.td, { width: COLUMNS.score }]}>
-                        <View style={[styles.pill, { backgroundColor: tone.pillBg, borderColor: tone.pillBorder }]}>
-                          <Text style={[styles.scorePillText, { color: tone.pillText }]}>{formatScore(row.latestScore, 0)}</Text>
+                    <View style={styles.msFooter}>
+                      <View style={styles.msBadges}>
+                        <View
+                          style={[
+                            styles.scoreCircle,
+                            { backgroundColor: tone.pillBg, borderColor: tone.pillBorder },
+                          ]}
+                        >
+                          <Text style={[styles.scoreCircleText, { color: tone.pillText }]}>
+                            {formatScore(row.latestScore, 0)}
+                          </Text>
+                        </View>
+                        <View
+                          style={[styles.pill, { backgroundColor: tone.pillBg, borderColor: tone.pillBorder }]}
+                        >
+                          <Text style={[styles.statusPillText, { color: tone.pillText }]}>
+                            {row.band.label}
+                          </Text>
                         </View>
                       </View>
-                      <View style={[styles.td, { width: COLUMNS.status }]}>
-                        <View style={[styles.pill, { backgroundColor: tone.pillBg, borderColor: tone.pillBorder }]}>
-                          <Text style={[styles.statusPillText, { color: tone.pillText }]}>{row.band.label}</Text>
-                        </View>
-                      </View>
-                      <View style={[styles.td, styles.actionsCell, { width: COLUMNS.actions }]}>
+
+                      <View style={styles.actionsCell}>
                         <Pressable
                           onPress={() => setViewId(row.id)}
                           style={({ pressed }) => [styles.viewBtn, pressed && styles.viewBtnPressed]}
@@ -381,15 +463,17 @@ export default function ManuscriptsScreen({ navigation }) {
                           style={({ pressed }) => [styles.trashBtn, pressed && styles.trashBtnPressed]}
                           accessibilityLabel={`Delete ${row.title}`}
                         >
-                          {({ pressed }) => <TrashIcon size={16} color={pressed ? "#e11d48" : colors.slate} />}
+                          {({ pressed }) => (
+                            <TrashIcon size={15} color={pressed ? "#e11d48" : colors.slate} />
+                          )}
                         </Pressable>
                       </View>
                     </View>
-                  );
-                })
-              )}
-            </View>
-          </ScrollView>
+                  </Pressable>
+                </View>
+              );
+            })
+          )}
         </View>
 
         <View style={styles.footer}>
@@ -462,78 +546,120 @@ const cardShadow = {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.pageBg },
-  loadingBox: {
-    flex: 1,
-    minHeight: 280,
-    alignItems: "center",
-    justifyContent: "center",
+  skeletonRoot: { flex: 1, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 24 },
+  skeletonHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
     gap: 12,
-    margin: 16,
-    borderRadius: 16,
+    marginBottom: 4,
+  },
+  skeletonTitle: { fontSize: 13, fontWeight: "700", color: "#0F1729" },
+  skeletonSub: { marginTop: 2, fontSize: 11, color: colors.muted },
+  skeletonSync: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderRadius: 999,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
-  loadingText: { fontSize: 14, color: colors.muted },
-  scroll: { padding: 16, paddingBottom: 40 },
-  statGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
+  skeletonDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent },
+  skeletonSyncText: { fontSize: 11, fontWeight: "600", color: colors.muted },
+  skeletonPulse: { backgroundColor: "rgba(226,232,240,0.9)", borderRadius: 6 },
+  skeletonToolbar: { marginTop: 12, flexDirection: "row", alignItems: "center", gap: 8 },
+  skeletonList: {
+    marginTop: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.white,
+    overflow: "hidden",
+  },
+  skeletonRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#f1f5f9",
+  },
+  scroll: { padding: 12, paddingBottom: 32 },
+  statGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   statCard: {
     flexBasis: "47%",
     flexGrow: 1,
-    borderRadius: 12,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: "rgba(226,232,240,0.8)",
     backgroundColor: colors.white,
-    padding: 16,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
     ...cardShadow,
   },
   statLabel: {
-    fontSize: 11,
+    fontSize: 9,
     fontWeight: "600",
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
     textTransform: "uppercase",
     color: colors.muted,
   },
-  statValue: { marginTop: 8, fontSize: 24, fontWeight: "700", color: "#0F1729", fontVariant: ["tabular-nums"] },
-  statSub: { marginTop: 4, fontSize: 11, fontWeight: "500" },
-  toolbar: { marginTop: 24, gap: 12, zIndex: 10, elevation: 10 },
+  statValue: {
+    marginTop: 4,
+    fontSize: 18,
+    fontWeight: "700",
+    color: "#0F1729",
+    fontVariant: ["tabular-nums"],
+  },
+  statSub: { marginTop: 2, fontSize: 10, fontWeight: "500" },
+  toolbar: { marginTop: 14, gap: 8, zIndex: 10, elevation: 10 },
   searchWrap: { position: "relative", justifyContent: "center" },
-  searchIcon: { position: "absolute", left: 12, zIndex: 1 },
+  searchIcon: { position: "absolute", left: 10, zIndex: 1 },
   searchInput: {
-    borderRadius: 12,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
-    paddingVertical: 10,
-    paddingLeft: 40,
-    paddingRight: 12,
-    fontSize: 14,
+    paddingVertical: 8,
+    paddingLeft: 36,
+    paddingRight: 10,
+    fontSize: 13,
     color: "#334155",
   },
-  toolbarActions: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", alignItems: "center", gap: 8 },
+  toolbarActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "flex-end",
+    alignItems: "center",
+    gap: 6,
+  },
   filterWrap: { position: "relative", zIndex: 20 },
   filterBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    borderRadius: 12,
+    gap: 6,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     ...cardShadow,
   },
   filterBtnPressed: { backgroundColor: "#f8fafc" },
-  filterText: { fontSize: 12, fontWeight: "600", color: "#475569" },
+  filterText: { fontSize: 11, fontWeight: "600", color: "#475569" },
   filterMenu: {
     position: "absolute",
     top: "100%",
     right: 0,
     marginTop: 4,
-    minWidth: 180,
+    minWidth: 168,
     overflow: "hidden",
-    borderRadius: 12,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
@@ -544,7 +670,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 6 },
     elevation: 8,
   },
-  filterOption: { paddingHorizontal: 16, paddingVertical: 9 },
+  filterOption: { paddingHorizontal: 14, paddingVertical: 8 },
   filterOptionActive: { backgroundColor: "#F5F6F8" },
   filterOptionPressed: { backgroundColor: "#f8fafc" },
   filterOptionText: { fontSize: 12, fontWeight: "500", color: "#475569" },
@@ -552,79 +678,94 @@ const styles = StyleSheet.create({
   uploadBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    borderRadius: 12,
+    gap: 6,
+    borderRadius: 10,
     backgroundColor: "#0F1729",
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     ...cardShadow,
   },
   uploadBtnPressed: { backgroundColor: "#1E293B" },
-  uploadText: { fontSize: 12, fontWeight: "700", color: colors.white },
-  tableCard: {
-    marginTop: 20,
+  uploadText: { fontSize: 11, fontWeight: "700", color: colors.white },
+  listWrap: { marginTop: 12, gap: 8 },
+  emptyCard: {
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.white,
+    paddingHorizontal: 16,
+    paddingVertical: 36,
+    ...cardShadow,
+  },
+  emptyText: { fontSize: 13, color: colors.muted, textAlign: "center" },
+  msCard: {
+    position: "relative",
     overflow: "hidden",
-    borderRadius: 12,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
     ...cardShadow,
   },
-  thead: {
-    flexDirection: "row",
-    borderBottomWidth: 1,
-    borderBottomColor: "#f1f5f9",
-    backgroundColor: "#F8FAFC",
-    paddingVertical: 12,
+  msCardPressed: { backgroundColor: "#f8fafc" },
+  msCardBody: {
+    paddingLeft: 14,
+    paddingRight: 10,
+    paddingTop: 10,
+    paddingBottom: 10,
+    gap: 6,
   },
-  th: {
-    paddingHorizontal: 16,
-    fontSize: 10,
-    fontWeight: "600",
-    letterSpacing: 1,
-    textTransform: "uppercase",
-    color: colors.muted,
-  },
-  thRight: { textAlign: "right" },
-  emptyRow: { width: TABLE_WIDTH, paddingHorizontal: 20, paddingVertical: 48 },
-  emptyText: { fontSize: 14, color: colors.muted, textAlign: "center" },
-  tr: { flexDirection: "row", borderBottomWidth: 1, borderBottomColor: "#f8fafc" },
-  trLast: { borderBottomWidth: 0 },
-  td: { paddingHorizontal: 16, paddingVertical: 16, justifyContent: "center" },
-  titleCell: { position: "relative", paddingLeft: 20 },
   bandBar: {
     position: "absolute",
-    top: 8,
-    bottom: 8,
+    top: 0,
+    bottom: 0,
     left: 0,
-    width: 4,
-    borderTopRightRadius: 4,
-    borderBottomRightRadius: 4,
+    width: 3,
   },
   rowTitle: { fontSize: 14, fontWeight: "700", color: "#0F1729" },
-  rowMeta: { marginTop: 2, fontSize: 12, color: colors.muted },
-  rowDate: { fontSize: 12, color: colors.slate },
+  rowMeta: { fontSize: 11, color: colors.muted, lineHeight: 15 },
+  msFooter: {
+    marginTop: 2,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  msBadges: { flex: 1, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
+  scoreCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  scoreCircleText: { fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
   pill: {
     alignSelf: "flex-start",
     borderWidth: 1,
     borderRadius: 999,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 2,
   },
-  scorePillText: { fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
-  statusPillText: { fontSize: 10, fontWeight: "700", letterSpacing: 0.5 },
-  actionsCell: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4 },
-  viewBtn: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
+  statusPillText: { fontSize: 9, fontWeight: "700", letterSpacing: 0.4 },
+  actionsCell: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 2,
+  },
+  viewBtn: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 6 },
   viewBtnPressed: { backgroundColor: "#f1f5f9" },
   viewText: { fontSize: 12, fontWeight: "600", color: "#475569" },
-  trashBtn: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center" },
+  trashBtn: { width: 32, height: 32, borderRadius: 6, alignItems: "center", justifyContent: "center" },
   trashBtnPressed: { backgroundColor: "#fff1f2" },
-  footer: { marginTop: 16, gap: 16 },
-  showing: { fontSize: 12, color: colors.slate },
+  footer: { marginTop: 12, gap: 12 },
+  showing: { fontSize: 11, color: colors.slate },
   pager: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 },
   pageArrow: {
-    width: 32,
-    height: 32,
+    width: 30,
+    height: 30,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.border,
@@ -634,8 +775,8 @@ const styles = StyleSheet.create({
   },
   pageDisabled: { opacity: 0.4 },
   pageNum: {
-    minWidth: 32,
-    height: 32,
+    minWidth: 30,
+    height: 30,
     borderRadius: 8,
     paddingHorizontal: 8,
     alignItems: "center",
@@ -643,6 +784,6 @@ const styles = StyleSheet.create({
   },
   pageNumActive: { backgroundColor: "#0F1729" },
   pageNumIdle: { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.white },
-  pageNumText: { fontSize: 12, fontWeight: "600", color: "#475569" },
+  pageNumText: { fontSize: 11, fontWeight: "600", color: "#475569" },
   pageNumTextActive: { color: colors.white },
 });
