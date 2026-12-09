@@ -56,6 +56,7 @@ import {
   loadScannedManuscripts,
   mergeServerScans,
   normalizeTitle,
+  removeManuscriptVersion,
   saveScannedManuscripts,
   upsertFromScanResult,
   versionScanId,
@@ -1365,6 +1366,20 @@ export default function App() {
         updatedVersion || version,
       );
     } catch (err) {
+      if (handleGateError(err)) return null;
+      const missing = err?.status === 404 || /not found/i.test(String(err?.message || ""));
+      if (missing && isServerId(scanId)) {
+        // Drop the ghost version so My Manuscripts stops offering a dead refetch.
+        dismissScanIds([scanId], user?.uid);
+        const next = removeManuscriptVersion(scannedLibraryRef.current, manuscript.id, version.id);
+        scannedLibraryRef.current = next;
+        setScannedLibrary(next);
+        saveScannedManuscripts(next, user?.uid);
+        setError(
+          "This version is no longer available on the server. It may have been removed when version history was trimmed."
+        );
+        return null;
+      }
       setError(
         err?.message
           ? `This version could not be loaded: ${err.message}`

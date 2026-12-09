@@ -208,6 +208,144 @@ class PostObjectIndentTests(unittest.TestCase):
                 self.assertNotIn("presents", (loc.get("excerpt") or "").lower())
 
 
+class ObjectInkBottomSpacingTests(unittest.TestCase):
+    """Ink bottom must follow cell ink, not incomplete header rules alone."""
+
+    def test_sentence_like_cells_keep_normal_gap_from_inflating(self):
+        """Marked description cells + partial header drawings must not mint ~13× spacing.
+
+        Structure only: tall object, incomplete top rule, sentence-like cells near
+        the real floor, then body under a normal pitch gap.
+        """
+        from app.compliance import _check_spacing, _object_gap_anchor_bottom, _visible_object_content_bottom
+
+        obj = [70.0, 120.0, 520.0, 300.0]
+        units = [
+            {
+                "text": "",
+                "role": "figure",
+                "source": "figure",
+                "page_index": 0,
+                "line_index": 0,
+                "bbox": [70.0, 120.0, 520.0, 140.0],  # incomplete header rule only
+                "page_width": PAGE_W,
+                "page_height": PAGE_H,
+                "has_drawing": True,
+                "spans": [],
+            },
+            {
+                "text": "Header",
+                "role": "table",
+                "source": "table",
+                "table_row": True,
+                "page_index": 0,
+                "line_index": 1,
+                "bbox": [80.0, 125.0, 200.0, 137.0],
+                "page_width": PAGE_W,
+                "page_height": PAGE_H,
+                "dominant_size": 11.0,
+                "spans": [{"text": "Header", "size": 11.0}],
+            },
+            {
+                "text": (
+                    "Access the dashboard to explore the available system features "
+                    "for this installation step."
+                ),
+                "role": "body",
+                "source": "table",
+                "table_row": True,
+                "page_index": 0,
+                "line_index": 2,
+                "bbox": [80.0, 270.0, 500.0, 282.0],
+                "page_width": PAGE_W,
+                "page_height": PAGE_H,
+                "dominant_size": 11.0,
+                "spans": [{"text": "Access the dashboard", "size": 11.0}],
+            },
+            # Structural object bbox used by boundary merge (empty drawing covering table).
+            {
+                "text": "",
+                "role": "figure",
+                "source": "figure",
+                "page_index": 0,
+                "line_index": 3,
+                "bbox": list(obj),
+                "page_width": PAGE_W,
+                "page_height": PAGE_H,
+                "has_drawing": True,
+                "spans": [],
+            },
+            {
+                "text": (
+                    "Table 20 presents the data dictionary for the entity which stores "
+                    "version rows for each manuscript."
+                ),
+                "role": "body",
+                "source": "body",
+                "page_index": 0,
+                "line_index": 4,
+                "bbox": [BODY_LEFT + 36.0, 318.0, 520.0, 330.0],
+                "page_width": PAGE_W,
+                "page_height": PAGE_H,
+                "dominant_size": 11.0,
+                "spans": [{"text": "Table 20 presents", "size": 11.0}],
+            },
+            {
+                "text": (
+                    "Continuation of the under-table paragraph stays flush on the body "
+                    "edge for measurement."
+                ),
+                "role": "body",
+                "source": "body",
+                "page_index": 0,
+                "line_index": 5,
+                "bbox": [BODY_LEFT, 334.0, 520.0, 346.0],
+                "page_width": PAGE_W,
+                "page_height": PAGE_H,
+                "dominant_size": 11.0,
+                "spans": [{"text": "Continuation of the under-table", "size": 11.0}],
+            },
+        ]
+
+        ink = _visible_object_content_bottom(obj, units, 0)
+        self.assertIsNotNone(ink)
+        self.assertGreaterEqual(float(ink), 280.0, msg="cell ink must reach near the table floor")
+
+        bottom, _anchor, status = _object_gap_anchor_bottom(obj, units, 0)
+        self.assertEqual(status, "ok")
+        gap = 318.0 - float(bottom)
+        self.assertLess(gap, 50.0, msg="normal under-table gap must stay small after ink fix")
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_spacing(units, {"line_spacing": 1.5}, stats, collector)
+        measured = [
+            float(loc.get("measured_value"))
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+            if loc.get("measured_value") is not None
+        ]
+        self.assertFalse(
+            any(value >= 8.0 for value in measured),
+            msg=f"double-digit / near-table inflated multiples: {measured}",
+        )
+
+    def test_true_large_under_table_gap_still_flags(self):
+        """Ink-bottom fix must not suppress a genuinely oversized object→body gap."""
+        rules = {"line_spacing": 1.5}
+        units = _parse_units(_pdf_table_then_presents_body(gap_pt=90.0, indent_in=0.5), rules)
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_spacing(units, rules, stats, collector)
+        excerpts = " ".join(
+            (loc.get("excerpt") or "")
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        ).lower()
+        self.assertIn("presents", excerpts)
+        self.assertGreaterEqual(stats.failed, 1)
+
+
 class PostObjectAlignmentTests(unittest.TestCase):
     def test_both_flush_unknown_stretch_is_justify_not_left(self):
         column = (72.0, 540.0)

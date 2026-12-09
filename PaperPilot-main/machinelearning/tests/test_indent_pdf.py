@@ -1352,8 +1352,13 @@ class IndentFalseNegativeAndFalsePositiveTests(unittest.TestCase):
         for unit in units:
             text = (unit.get("text") or "").lower()
             if "cell" in text:
+                # Indent/spacing skip uses source/table_row; interior role may be
+                # table or figure depending on which object region matched.
                 self.assertEqual(unit.get("source"), "table")
-                self.assertEqual(unit.get("role"), "table")
+                self.assertTrue(
+                    unit.get("table_row") or unit.get("role") in {"table", "figure"},
+                    msg=unit.get("text"),
+                )
 
         stats = CategoryStats()
         collector = IssueCollector()
@@ -1679,6 +1684,367 @@ class IndentGeometryHardeningTests(unittest.TestCase):
         )
         self.assertIn("first_line_indent", {issue["issue_type"] for issue in collector.result()})
         self.assertGreaterEqual(stats.failed, 1)
+
+
+class IndentMeasurementInkTests(unittest.TestCase):
+    """First-line indent follows glyph ink and a reliable body edge."""
+
+    def test_contaminated_follow_edge_does_not_collapse_real_indent(self):
+        """Follow x0 near the opener must not turn a half-inch indent into ~0.04\"."""
+        from app.indent_check import measure_paragraph_indent
+
+        first = _unit(
+            0,
+            200,
+            BODY_LEFT + 36,
+            "Table 8 presents the data dictionary for the entity on this page.",
+            x1=PAGE_W - 72,
+        )
+        # Contaminated continuation: ink almost as far right as the opener.
+        follow = _unit(
+            0,
+            216,
+            BODY_LEFT + 33,
+            "manages subscription changes over time for billing and audit work.",
+            x1=PAGE_W - 72,
+        )
+        # Line box lies left of the first glyph (PDF writer padding).
+        first["bbox"] = [BODY_LEFT + 3.0, 200, PAGE_W - 72, 212]
+        first["spans"] = [
+            {
+                "text": first["text"],
+                "size": 11,
+                "bbox": [BODY_LEFT + 36.0, 200, PAGE_W - 90, 212],
+            }
+        ]
+        follow["spans"] = [
+            {
+                "text": follow["text"],
+                "size": 11,
+                "bbox": [BODY_LEFT + 33.0, 216, PAGE_W - 90, 228],
+            }
+        ]
+        paragraph = {
+            "paragraph_id": "p0-1",
+            "lines": [first, follow],
+            "baseline_x0": BODY_LEFT,
+            "block_right": PAGE_W - 72,
+        }
+        measured = measure_paragraph_indent(paragraph, "first_line")
+        self.assertIsNotNone(measured)
+        self.assertGreaterEqual(measured["measured_in"], 0.35)
+        self.assertAlmostEqual(measured["measured_in"], 0.5, delta=0.12)
+
+    def test_contaminated_baseline_and_follow_still_rescue_half_inch(self):
+        """Block baseline stuck near the opener must not keep a collapsed ~0.042\" reading."""
+        from app.indent_check import measure_paragraph_indent
+
+        first = _unit(
+            0,
+            200,
+            BODY_LEFT + 36,
+            "Table 8 presents the data dictionary for the entity on this page.",
+            x1=PAGE_W - 72,
+        )
+        follow = _unit(
+            0,
+            216,
+            BODY_LEFT + 33,
+            "manages subscription changes over time for billing and audit work.",
+            x1=PAGE_W - 72,
+        )
+        first["bbox"] = [BODY_LEFT + 3.0, 200, PAGE_W - 72, 212]
+        follow["bbox"] = [BODY_LEFT, 216, PAGE_W - 72, 228]
+        first["column"] = (BODY_LEFT, PAGE_W - 72.0)
+        follow["column"] = (BODY_LEFT, PAGE_W - 72.0)
+        first["spans"] = [
+            {
+                "text": first["text"],
+                "size": 11,
+                "bbox": [BODY_LEFT + 36.0, 200, PAGE_W - 90, 212],
+            }
+        ]
+        follow["spans"] = [
+            {
+                "text": follow["text"],
+                "size": 11,
+                "bbox": [BODY_LEFT + 33.0, 216, PAGE_W - 90, 228],
+            }
+        ]
+        paragraph = {
+            "paragraph_id": "p0-1",
+            "lines": [first, follow],
+            # Contaminated block baseline near the opener (live 0.042\" shape).
+            "baseline_x0": BODY_LEFT + 33.0,
+            "block_right": PAGE_W - 72,
+        }
+        measured = measure_paragraph_indent(paragraph, "first_line")
+        self.assertIsNotNone(measured)
+        self.assertGreaterEqual(measured["measured_in"], 0.35)
+        self.assertAlmostEqual(measured["measured_in"], 0.5, delta=0.12)
+
+    def test_flush_opener_still_measures_near_zero(self):
+        """A true flush first line must not be rescued into a fake half-inch indent."""
+        from app.indent_check import measure_paragraph_indent
+
+        first = _unit(
+            0,
+            200,
+            BODY_LEFT,
+            "Table 8 presents the data dictionary for the entity on this page.",
+            x1=PAGE_W - 72,
+        )
+        follow = _unit(
+            0,
+            216,
+            BODY_LEFT,
+            "manages subscription changes over time for billing and audit work.",
+            x1=PAGE_W - 72,
+        )
+        paragraph = {
+            "paragraph_id": "p0-1",
+            "lines": [first, follow],
+            "baseline_x0": BODY_LEFT,
+            "block_right": PAGE_W - 72,
+        }
+        measured = measure_paragraph_indent(paragraph, "first_line")
+        self.assertIsNotNone(measured)
+        self.assertLess(abs(measured["measured_in"]), 0.12)
+
+    def test_whole_paragraph_left_indent_is_not_first_line_indent(self):
+        """Every line inset from the column is left indent — still ~0 first-line."""
+        from app.indent_check import measure_paragraph_indent
+
+        inset = BODY_LEFT + 36.0
+        first = _unit(
+            0,
+            200,
+            inset,
+            "Table 8 presents the data dictionary for the entity on this page.",
+            x1=PAGE_W - 72,
+        )
+        follow = _unit(
+            0,
+            216,
+            inset,
+            "manages subscription changes over time for billing and audit work.",
+            x1=PAGE_W - 72,
+        )
+        first["column"] = (BODY_LEFT, PAGE_W - 72.0)
+        follow["column"] = (BODY_LEFT, PAGE_W - 72.0)
+        paragraph = {
+            "paragraph_id": "p0-1",
+            "lines": [first, follow],
+            "baseline_x0": inset,
+            "block_right": PAGE_W - 72,
+        }
+        measured = measure_paragraph_indent(paragraph, "first_line")
+        self.assertIsNotNone(measured)
+        self.assertLess(abs(measured["measured_in"]), 0.12)
+
+    def test_glued_indented_openers_rescue_to_column_body(self):
+        """A second first-line opener glued as follow must not read as 0\" indent."""
+        from app.indent_check import measure_paragraph_indent
+
+        inset = BODY_LEFT + 36.0
+        first = _unit(
+            0,
+            200,
+            inset,
+            "Table 13 presents the data dictionary for the payments entity records.",
+            x1=PAGE_W - 72,
+        )
+        follow = _unit(
+            0,
+            220,
+            inset,
+            "Table 14 presents the data dictionary for the manuscripts entity records.",
+            x1=PAGE_W - 72,
+        )
+        first["column"] = (BODY_LEFT, PAGE_W - 72.0)
+        follow["column"] = (BODY_LEFT, PAGE_W - 72.0)
+        paragraph = {
+            "paragraph_id": "p0-1",
+            "lines": [first, follow],
+            # Contaminated block baseline from an openers-only column block.
+            "baseline_x0": inset,
+            "block_right": PAGE_W - 72,
+        }
+        measured = measure_paragraph_indent(paragraph, "first_line")
+        self.assertIsNotNone(measured)
+        self.assertGreaterEqual(measured["measured_in"], 0.35)
+        self.assertAlmostEqual(measured["measured_in"], 0.5, delta=0.12)
+
+    def test_consecutive_object_openers_split_into_separate_paragraphs(self):
+        """Two Table/Figure openers at the indent band must not form one paragraph."""
+        from app.indent_check import indent_prose_paragraphs
+
+        inset = BODY_LEFT + 36.0
+        first = _unit(
+            0,
+            200,
+            inset,
+            "Table 13 presents the data dictionary for the payments entity records.",
+            x1=PAGE_W - 72,
+        )
+        second = _unit(
+            0,
+            220,
+            inset,
+            "Table 14 presents the data dictionary for the manuscripts entity records.",
+            x1=PAGE_W - 72,
+        )
+        first["column"] = (BODY_LEFT, PAGE_W - 72.0)
+        second["column"] = (BODY_LEFT, PAGE_W - 72.0)
+        paras = indent_prose_paragraphs([first, second])
+        self.assertEqual(len(paras), 2)
+        self.assertTrue(paras[0]["lines"][0]["text"].startswith("Table 13"))
+        self.assertTrue(paras[1]["lines"][0]["text"].startswith("Table 14"))
+
+
+class IndentOpenerAndTableScopeTests(unittest.TestCase):
+    """Paragraph openers and table cells — structure only, no manuscript literals."""
+
+    def test_large_font_body_clause_not_heading_break(self):
+        """13pt+ clause-length body must stay with its soft wrap (not a 0\" orphan)."""
+        from app.compliance import _unit_location
+        from app.indent_check import _is_heading_unit, check_pdf_indentation, indent_prose_paragraphs
+
+        opener = _unit(
+            0,
+            100,
+            BODY_LEFT + 36,
+            "The Assurance Phase ensures that the system",
+            x1=PAGE_W - 90,
+        )
+        opener["dominant_size"] = 13.5
+        opener["spans"] = [
+            {
+                "text": opener["text"],
+                "size": 13.5,
+                "bbox": list(opener["bbox"]),
+            }
+        ]
+        wrap = _unit(
+            0,
+            116,
+            BODY_LEFT,
+            "fulfills all specified requirements for this stage of work here.",
+            x1=PAGE_W - 72,
+        )
+        wrap["dominant_size"] = 13.5
+        self.assertFalse(_is_heading_unit(opener))
+
+        paras = indent_prose_paragraphs([opener, wrap])
+        self.assertEqual(len(paras), 1)
+        self.assertEqual(len(paras[0]["lines"]), 2)
+        self.assertTrue(paras[0]["lines"][0]["text"].startswith("The Assurance"))
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            [opener, wrap],
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        for issue in collector.result():
+            for loc in issue.get("locations") or []:
+                self.assertNotIn("fulfills", (loc.get("excerpt") or "").lower())
+
+    def test_lowercase_soft_wrap_opener_never_flagged(self):
+        """A paragraph whose first line starts lowercase is not a body indent target."""
+        from app.compliance import _unit_location
+        from app.indent_check import check_pdf_indentation
+
+        orphan = _unit(
+            0,
+            120,
+            BODY_LEFT,
+            "fulfills all specified requirements for this stage of the work item.",
+            x1=PAGE_W - 72,
+        )
+        follow = _unit(
+            0,
+            136,
+            BODY_LEFT,
+            "Continuation stays flush on the body edge after the orphan soft wrap line.",
+            x1=PAGE_W - 72,
+        )
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            [orphan, follow],
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        self.assertEqual(collector.result(), [])
+
+    def test_text_inside_table_object_not_indent_flagged(self):
+        """Cell text inside a drawn table region must not require first-line indent."""
+        from app.compliance import _unit_location
+        from app.indent_check import check_pdf_indentation
+
+        units = [
+            {
+                "text": "",
+                "role": "figure",
+                "source": "figure",
+                "page_index": 0,
+                "line_index": 0,
+                "bbox": [70.0, 140.0, 520.0, 260.0],
+                "page_width": PAGE_W,
+                "page_height": PAGE_H,
+                "has_drawing": True,
+                "spans": [],
+            },
+            _unit(
+                0,
+                160,
+                BODY_LEFT + 8,
+                "Access the dashboard to explore the available system features today.",
+                x1=BODY_LEFT + 400,
+            ),
+            _unit(
+                0,
+                190,
+                BODY_LEFT + 8,
+                "Second cell line also sits inside the same drawn table frame region.",
+                x1=BODY_LEFT + 400,
+            ),
+            # Control: real body under the table with correct indent.
+            _unit(
+                0,
+                280,
+                BODY_LEFT + 36,
+                "Body paragraph after the table opens with the required half inch indent.",
+                x1=PAGE_W - 72,
+            ),
+            _unit(
+                0,
+                296,
+                BODY_LEFT,
+                "Body continuation stays flush on the column edge below the table object.",
+                x1=PAGE_W - 72,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            units,
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        for issue in collector.result():
+            for loc in issue.get("locations") or []:
+                excerpt = (loc.get("excerpt") or "").lower()
+                self.assertNotIn("access the dashboard", excerpt)
+                self.assertNotIn("second cell line", excerpt)
 
 
 # Allow unittest.mock.ANY without importing mock at top for the matrix sentinel

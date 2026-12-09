@@ -4,7 +4,13 @@
  * Re-scans of the same title become new versions, not new rows.
  */
 
-import { scoreBand } from "./scoreBand.js";
+import {
+  latestScanTimeMs,
+  scanTimeMs,
+  scoreBand,
+  sortManuscriptsByLatestScan,
+  versionScanTimeRaw,
+} from "./scoreBand.js";
 
 function storageKey(uid) {
   return uid ? `paperpilot.scannedManuscripts.${uid}` : "paperpilot.scannedManuscripts";
@@ -128,12 +134,17 @@ export function saveScannedManuscripts(items, uid) {
 
 /**
  * Sync with GET /scans: add scans this browser has not stored (other device, or lost
- * to quota), adopt the server's version numbers, and drop versions deleted elsewhere.
+ * to quota), adopt the server's version numbers, and drop versions deleted elsewhere
+ * or missing from the live server inventory when only a trimmed summary remains.
  */
 export function mergeServerScans(items, summaries, dismissed = new Set(), deleted = []) {
   const removed = new Set((Array.isArray(deleted) ? deleted : []).map(String));
+  const reconcileLive = Array.isArray(summaries);
+  const liveIds = new Set(
+    (reconcileLive ? summaries : []).map((scan) => String(scan?.id || "")).filter(Boolean)
+  );
   const serverNumbers = new Map();
-  for (const scan of Array.isArray(summaries) ? summaries : []) {
+  for (const scan of reconcileLive ? summaries : []) {
     const number = Number(scan?.version_number);
     if (scan?.id && number > 0) serverNumbers.set(String(scan.id), number);
   }
@@ -144,6 +155,17 @@ export function mergeServerScans(items, summaries, dismissed = new Set(), delete
       for (const v of m.versions || []) {
         const scanId = versionScanId(v);
         if (scanId && removed.has(scanId)) {
+          changed += 1;
+          continue;
+        }
+        // Trimmed/server-only rows cannot be reopened without the scan; drop ghosts
+        // that are absent from both the live inventory and the deleted tombstones.
+        if (
+          reconcileLive &&
+          scanId &&
+          !liveIds.has(scanId) &&
+          (v.trimmed || !v.scanResult)
+        ) {
           changed += 1;
           continue;
         }
@@ -270,7 +292,7 @@ function versionPartsFromResult(scanResult) {
 }
 
 function versionTime(version) {
-  return String(version?.scannedAt || version?.scanResult?.scannedAt || version?.scannedDate || "");
+  return versionScanTimeRaw(version);
 }
 
 /** One entry per scan; a full stored result wins over a server summary. */
@@ -318,9 +340,8 @@ export function dedupeManuscriptsByTitle(items) {
   return [...map.values()]
     .map((m) => {
       const chronological = uniqueByScanId(m.versions || []).sort((a, b) => {
-        const da = versionTime(a);
-        const db = versionTime(b);
-        if (da !== db) return da.localeCompare(db);
+        const dt = scanTimeMs(versionTime(a)) - scanTimeMs(versionTime(b));
+        if (dt !== 0) return dt;
         return (Number(a.versionNumber) || 0) - (Number(b.versionNumber) || 0);
       });
       // Server numbers are kept as-is (gaps after a delete are expected); only
@@ -337,7 +358,11 @@ export function dedupeManuscriptsByTitle(items) {
       return { ...m, versions };
     })
     // Newest last scan first so My Manuscripts / Upload targets surface it immediately.
-    .sort((a, b) => versionTime((b.versions || [])[0]).localeCompare(versionTime((a.versions || [])[0])));
+    .sort((a, b) => {
+      const dt = latestScanTimeMs(b) - latestScanTimeMs(a);
+      if (dt !== 0) return dt;
+      return String(a?.title || "").localeCompare(String(b?.title || ""));
+    });
 }
 
 /**
@@ -415,7 +440,15 @@ export function upsertFromScanResult(items, scanResult, versionNumber = 0) {
       versions: [version],
     });
   }
-  return dedupeManuscriptsByTitle(list);
+  // Time-order the library, then pin the manuscript that just scanned to the top
+  // so same-day ties still surface the active scan without a hard refresh.
+  const ordered = sortManuscriptsByLatestScan(dedupeManuscriptsByTitle(list));
+  const pinned = ordered.findIndex((m) => m.id === documentId);
+  if (pinned > 0) {
+    const [row] = ordered.splice(pinned, 1);
+    ordered.unshift(row);
+  }
+  return ordered;
 }
 
 /**

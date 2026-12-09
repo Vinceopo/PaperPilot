@@ -170,12 +170,17 @@ function versionPartsFromResult(scanResult) {
 
 /**
  * Sync with GET /scans: add scans this device has not stored (scanned on another
- * device), adopt the server's version numbers, and drop versions deleted elsewhere.
+ * device), adopt the server's version numbers, and drop versions deleted elsewhere
+ * or missing from the live server inventory when only a trimmed summary remains.
  */
 export function mergeServerScans(items, summaries, dismissed = new Set(), deleted = []) {
   const removed = new Set((Array.isArray(deleted) ? deleted : []).map(String));
+  const reconcileLive = Array.isArray(summaries);
+  const liveIds = new Set(
+    (reconcileLive ? summaries : []).map((scan) => String(scan?.id || "")).filter(Boolean)
+  );
   const serverNumbers = new Map();
-  for (const scan of Array.isArray(summaries) ? summaries : []) {
+  for (const scan of reconcileLive ? summaries : []) {
     const number = Number(scan?.version_number);
     if (scan?.id && number > 0) serverNumbers.set(String(scan.id), number);
   }
@@ -186,6 +191,17 @@ export function mergeServerScans(items, summaries, dismissed = new Set(), delete
       for (const v of m.versions || []) {
         const scanId = versionScanId(v);
         if (scanId && removed.has(scanId)) {
+          changed += 1;
+          continue;
+        }
+        // Trimmed/server-only rows cannot be reopened without the scan; drop ghosts
+        // that are absent from both the live inventory and the deleted tombstones.
+        if (
+          reconcileLive &&
+          scanId &&
+          !liveIds.has(scanId) &&
+          (v.trimmed || !v.scanResult)
+        ) {
           changed += 1;
           continue;
         }

@@ -49,6 +49,7 @@ import {
   loadScannedManuscripts,
   mergeServerScans,
   normalizeTitle,
+  removeManuscriptVersion,
   saveScannedManuscripts,
   upsertFromScanResult,
   versionScanId,
@@ -932,7 +933,16 @@ export function AppDataProvider({ children }) {
       const updated = next.find((m) => m.id === manuscript.id);
       const updatedVersion = updated?.versions?.find((v) => v.id === version.id);
       return versionToScanResult(updated || manuscript, updatedVersion || version);
-    } catch {
+    } catch (err) {
+      const missing = err?.status === 404 || /not found/i.test(String(err?.message || ""));
+      if (missing && isServerId(scanId)) {
+        void dismissScanIds([scanId], user?.uid);
+        const next = removeManuscriptVersion(scannedLibraryRef.current, manuscript.id, version.id);
+        scannedLibraryRef.current = next;
+        setScannedLibrary(next);
+        void saveScannedManuscripts(next, user?.uid);
+        return null;
+      }
       return versionToScanResult(manuscript, version);
     }
   }

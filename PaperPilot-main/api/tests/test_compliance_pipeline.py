@@ -2224,11 +2224,14 @@ class PersistenceTests(FirebaseTestCase):
         compliance_db._reference(
             f"/paperpilot/manuscript_versions/owner/{mid}/{version['id']}"
         ).delete()
-        with self.assertRaises(LookupError):
+        with self.assertRaises(compliance_db.UpgradeRequired):
             compliance_db.assert_version_readable("owner", mid, version["id"])
         self._activate()
         compliance_db.assert_version_readable("owner", mid, version["id"])
         self.assertIsNotNone(compliance_db.get_scan("owner", scan["id"]))
+        # Paid readability does not require the manuscript row either.
+        compliance_db._reference(f"/paperpilot/manuscripts/owner/{mid}").delete()
+        compliance_db.assert_version_readable("owner", mid, version["id"])
 
     def _version_with_scan(self, mechanics, filename):
         version, _ = compliance_db.create_version(

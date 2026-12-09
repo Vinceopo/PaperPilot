@@ -14,8 +14,10 @@ from app.compliance import (
     _check_margins,
     _expected_margin_sides,
     _is_running_edge,
+    _pdf_body_side_edge_pt,
     _pdf_header_footer_margins,
     _pdf_page_margins,
+    _pdf_page_setup_margins,
     _pdf_text_columns,
     run_compliance_scan,
 )
@@ -268,6 +270,202 @@ class PdfHeaderFooterMarginMeasureTests(unittest.TestCase):
             {"margins_inches": {"top": 1, "footer": "IGNORE", "gutter": 0.5, "header": ""}}
         )
         self.assertEqual(set(sides), {"top"})
+
+
+class PdfBodySideEdgeAndSetupMarginTests(unittest.TestCase):
+    """Left/right body clearance uses flush column edge + document page-setup."""
+
+    def test_flush_left_ignores_first_line_indent_cluster(self):
+        # Mix of body-edge wraps (72pt = 1") and first-line indents (108pt = 1.5").
+        # Old min() of all left edges is fine here; cluster logic must still pick flush.
+        edges = [72.0, 108.0, 72.0, 108.0, 72.0, 73.0, 108.0, 72.0]
+        self.assertAlmostEqual(_pdf_body_side_edge_pt(edges, side="left"), 72.0, places=1)
+
+    def test_lone_ornament_does_not_define_left_edge(self):
+        # One stray near-edge glyph must not shrink the measured left margin.
+        edges = [36.0, 72.0, 72.0, 73.0, 72.0, 71.0, 72.0]
+        self.assertAlmostEqual(_pdf_body_side_edge_pt(edges, side="left"), 72.0, places=1)
+
+    def test_page_margins_use_flush_body_not_indent_ink(self):
+        page = _pdf_page(
+            lines=[
+                _line("Opening sentence of a paragraph with a first-line indent here.", 108, 108, 500, 120),
+                _line("Continuation wraps flush on the body column edge of the page.", 72, 124, 540, 136),
+                _line("Another opener sits at the first-line indent like the first row.", 108, 140, 500, 152),
+                _line("Wrap stays flush left so the page margin is one inch not one five.", 72, 156, 540, 168),
+                _line("Third opener again uses the half-inch first-line indent position.", 108, 172, 500, 184),
+                _line("Flush wrap confirms the body edge for left clearance measurement.", 72, 188, 540, 200),
+                _line("Near-bottom body line still flush so top and bottom stay normal.", 72, 700, 540, 712),
+                _line("Final flush wrap keeps the page text-full for setup helpers.", 72, 716, 520, 728),
+            ]
+        )
+        measured = _pdf_page_margins(page, {"margins_inches": {"left": 1.5, "right": 1.0}})
+        self.assertIsNotNone(measured)
+        self.assertAlmostEqual(measured["left"], 1.0, places=2)
+
+    def test_indent_only_pages_fail_via_document_setup_left(self):
+        """Pages that only show indented ink still fail when doc setup left is smaller."""
+        def text_full_page(page_index, *, left_pt):
+            lines = []
+            y = 108.0
+            for i in range(10):
+                lines.append(
+                    _line(
+                        f"Body line {i} with enough words to count as real prose text here.",
+                        left_pt,
+                        y,
+                        540,
+                        y + 12,
+                    )
+                )
+                y += 16
+            page = _pdf_page(lines=lines)
+            page["page_index"] = page_index
+            return page
+
+        # Three text-full pages establish 1" page-setup left; two more are indent-only
+        # (~1.5" ink) that would previously look rule-sized against a 1.5" left rule.
+        pages = [
+            text_full_page(0, left_pt=72.0),
+            text_full_page(1, left_pt=72.0),
+            text_full_page(2, left_pt=72.0),
+            text_full_page(3, left_pt=108.0),
+            text_full_page(4, left_pt=108.0),
+        ]
+        rules = {"margins_inches": {"top": 1.0, "bottom": 1.0, "left": 1.5, "right": 1.0}}
+        setup = _pdf_page_setup_margins(
+            {"metadata": {"format": "pdf"}, "pages": pages},
+            rules,
+        )
+        self.assertIn("left", setup)
+        self.assertAlmostEqual(setup["left"], 1.0, places=2)
+
+        parsed = {"metadata": {"format": "pdf"}, "pages": pages, "text": "body"}
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_margins(parsed, [], rules, stats, collector)
+        self.assertIn("left_margin", collector.items)
+        # 1-based page numbers: every page should fail left against the 1.5" rule.
+        pages_flagged = {
+            loc.get("page") for loc in collector.items["left_margin"]["locations"]
+        }
+        self.assertEqual(pages_flagged, {1, 2, 3, 4, 5})
+
+    def test_true_larger_left_setup_still_passes(self):
+        """Manuscripts whose flush body edge matches the rule must not be under-flagged the other way."""
+        def text_full_page(page_index):
+            lines = []
+            y = 108.0
+            for i in range(10):
+                lines.append(
+                    _line(
+                        f"Body line {i} with enough words to count as real prose text here.",
+                        108.0,  # 1.5"
+                        y,
+                        540,
+                        y + 12,
+                    )
+                )
+                y += 16
+            page = _pdf_page(lines=lines)
+            page["page_index"] = page_index
+            return page
+
+        pages = [text_full_page(i) for i in range(4)]
+        rules = {"margins_inches": {"top": 1.0, "bottom": 1.0, "left": 1.5, "right": 1.0}}
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_margins(
+            {"metadata": {"format": "pdf"}, "pages": pages, "text": "body"},
+            [],
+            rules,
+            stats,
+            collector,
+        )
+        self.assertNotIn("left_margin", collector.items)
+
+    def test_sparse_flush_pages_teach_setup_so_indent_only_pages_fail(self):
+        """Live under-flag: only sparse pages expose ~1\" flush; body pages are indent-only."""
+
+        def sparse_page(page_index, left_pt):
+            lines = [
+                _line(
+                    f"Sparse body line {i} with enough words to count as prose.",
+                    left_pt,
+                    120 + i * 16,
+                    520,
+                    132 + i * 16,
+                )
+                for i in range(3)
+            ]
+            page = _pdf_page(lines=lines)
+            page["page_index"] = page_index
+            return page
+
+        def indent_only_page(page_index):
+            lines = []
+            y = 108.0
+            for i in range(10):
+                lines.append(
+                    _line(
+                        f"Indented-only body line {i} with enough words for prose here.",
+                        108.0,
+                        y,
+                        540,
+                        y + 12,
+                    )
+                )
+                y += 16
+            page = _pdf_page(lines=lines)
+            page["page_index"] = page_index
+            return page
+
+        pages = [
+            sparse_page(0, 72.0),
+            sparse_page(1, 76.0),
+            indent_only_page(2),
+            indent_only_page(3),
+            indent_only_page(4),
+            indent_only_page(5),
+            indent_only_page(6),
+        ]
+        rules = {"margins_inches": {"top": 1.0, "bottom": 1.0, "left": 1.5, "right": 1.0}}
+        setup = _pdf_page_setup_margins(
+            {"metadata": {"format": "pdf"}, "pages": pages},
+            rules,
+        )
+        self.assertIn("left", setup)
+        self.assertLessEqual(setup["left"], 1.1)
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_margins(
+            {"metadata": {"format": "pdf"}, "pages": pages, "text": "body"},
+            [],
+            rules,
+            stats,
+            collector,
+        )
+        pages_flagged = {
+            loc.get("page") for loc in collector.items["left_margin"]["locations"]
+        }
+        self.assertEqual(pages_flagged, {1, 2, 3, 4, 5, 6, 7})
+
+    def test_header_footer_path_untouched_by_side_edge_logic(self):
+        page = _pdf_page(
+            lines=[
+                _line("RUNNING HEAD", 72, 36, 200, 48),
+                _line("Body paragraph starts here with enough words to count as body.", 72, 108, 500, 120),
+                _line("More body text continues on the next visual row of prose text.", 72, 124, 480, 136),
+                _line("12", 300, 744, 320, 756),
+            ]
+        )
+        measured = _pdf_header_footer_margins(
+            page,
+            {"margins_inches": {"header": 0.5, "footer": 0.5, "left": 1.5}},
+        )
+        self.assertAlmostEqual(measured["header"], 0.5, places=2)
+        self.assertAlmostEqual(measured["footer"], 0.5, places=2)
 
 
 class DocxHeaderFooterMarginTests(unittest.TestCase):

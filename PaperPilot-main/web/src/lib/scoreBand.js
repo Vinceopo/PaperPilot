@@ -53,29 +53,88 @@ export function scoreBand(score) {
   };
 }
 
-/** Latest version = highest versionNumber, then most recent scannedDate. */
+/** Raw scan timestamp string on a version (ISO preferred; date-only last resort). */
+export function versionScanTimeRaw(version) {
+  return String(
+    version?.scannedAt || version?.scanResult?.scannedAt || version?.scannedDate || ""
+  ).trim();
+}
+
+/**
+ * Comparable instant for a scan timestamp.
+ * Full ISO/datetime values parse as-is; date-only values use local noon so a
+ * calendar day never sorts above a real clock time from an earlier day via
+ * string prefix tricks, and same-day rows still compare by real instants when
+ * those exist.
+ */
+export function scanTimeMs(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return 0;
+  const iso = raw.length <= 10 ? `${raw}T12:00:00` : raw;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/** Latest version = highest versionNumber, then most recent scan instant. */
 export function latestVersion(manuscript) {
   const versions = Array.isArray(manuscript?.versions) ? [...manuscript.versions] : [];
   if (!versions.length) return null;
   versions.sort((a, b) => {
-    const vn = (b.versionNumber || 0) - (a.versionNumber || 0);
+    const vn = (Number(b.versionNumber) || 0) - (Number(a.versionNumber) || 0);
     if (vn !== 0) return vn;
-    return String(b.scannedDate || "").localeCompare(String(a.scannedDate || ""));
+    return scanTimeMs(versionScanTimeRaw(b)) - scanTimeMs(versionScanTimeRaw(a));
   });
   return versions[0];
 }
 
-/** Most recent scan timestamp on a manuscript (ISO or date string). */
+/**
+ * Most recent scan activity on a manuscript (max instant across versions).
+ * List order must follow activity time, not which row happens to carry the
+ * highest version number label.
+ */
+export function latestScanTimeMs(manuscript) {
+  const versions = Array.isArray(manuscript?.versions) ? manuscript.versions : [];
+  let best = 0;
+  for (const version of versions) {
+    const ms = scanTimeMs(versionScanTimeRaw(version));
+    if (ms > best) best = ms;
+  }
+  if (best > 0) return best;
+  if (manuscript?.latest) {
+    return scanTimeMs(versionScanTimeRaw(manuscript.latest));
+  }
+  return scanTimeMs(versionScanTimeRaw(latestVersion(manuscript)));
+}
+
+/** Most recent scan timestamp string (for display / legacy callers). */
 export function latestScanTime(manuscript) {
+  const versions = Array.isArray(manuscript?.versions) ? manuscript.versions : [];
+  let bestRaw = "";
+  let bestMs = 0;
+  for (const version of versions) {
+    const raw = versionScanTimeRaw(version);
+    const ms = scanTimeMs(raw);
+    if (ms > bestMs || (ms === bestMs && raw > bestRaw)) {
+      bestMs = ms;
+      bestRaw = raw;
+    }
+  }
+  if (bestRaw) return bestRaw;
   const latest = manuscript?.latest || latestVersion(manuscript);
-  return String(latest?.scannedAt || latest?.scanResult?.scannedAt || latest?.scannedDate || "");
+  return versionScanTimeRaw(latest);
 }
 
 /** Newest-scanned manuscripts first so My Manuscripts surfaces the last scan. */
 export function sortManuscriptsByLatestScan(items) {
-  return [...(Array.isArray(items) ? items : [])].sort((a, b) =>
-    latestScanTime(b).localeCompare(latestScanTime(a))
-  );
+  return [...(Array.isArray(items) ? items : [])].sort((a, b) => {
+    const dt = latestScanTimeMs(b) - latestScanTimeMs(a);
+    if (dt !== 0) return dt;
+    const vn =
+      (Number(latestVersion(b)?.versionNumber) || 0) -
+      (Number(latestVersion(a)?.versionNumber) || 0);
+    if (vn !== 0) return vn;
+    return String(a?.title || "").localeCompare(String(b?.title || ""));
+  });
 }
 
 /** Table-facing fields always derived from the latest version. */
@@ -89,8 +148,8 @@ export function manuscriptSummary(manuscript) {
     latestScore: score,
     status: band.status,
     band,
-    scannedDate: latest?.scannedDate || "",
-    scannedAt: latest?.scannedAt || latest?.scanResult?.scannedAt || latest?.scannedDate || "",
+    scannedDate: latest?.scannedDate || versionScanTimeRaw(latest).slice(0, 10),
+    scannedAt: versionScanTimeRaw(latest) || latestScanTime(manuscript),
     latest,
     versionCount,
     latestVersionLabel: latest ? `v${latest.versionNumber}.0` : "-",

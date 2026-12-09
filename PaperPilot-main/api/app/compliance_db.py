@@ -1062,6 +1062,12 @@ def _scan_summary(owner_uid: str, scan_id: str) -> dict | None:
     version_id = str(fields.get("manuscript_version_id") or "")
     version_base = f"{ROOT}/manuscript_versions/{owner_uid}/{manuscript_id}/{version_id}"
     version_number = _reference(f"{version_base}/version_number").get() if version_id else None
+    # Prefer the live version row; fall back to the number stored on the scan when the
+    # version was removed by an older prune so history labels stay stable.
+    if version_number is None or int(version_number or 0) <= 0:
+        stored_number = _reference(f"{base}/version_number").get()
+        if stored_number is not None and int(stored_number or 0) > 0:
+            version_number = stored_number
     source_filename = _reference(f"{version_base}/source_filename").get() if version_id else None
     return {
         "id": scan_id,
@@ -1120,18 +1126,19 @@ def is_current_version(owner_uid: str, manuscript_id: str, version_id: str) -> b
 def assert_version_readable(owner_uid: str, manuscript_id: str, version_id: str) -> None:
     """Free users may read the current version or a pending upload; older history needs Premium/Pro.
 
-    Paid users may open a scan even when its version row was removed by an older
-    free-tier storage prune — the compliance scan record is the source of truth.
+    Paid users may open a scan even when its manuscript/version row was removed by an older
+    storage prune — the compliance scan record is the source of truth.
     """
-    manuscript = _reference(f"{ROOT}/manuscripts/{owner_uid}/{manuscript_id}").get()
-    if not isinstance(manuscript, dict):
-        raise LookupError("Manuscript version not found.")
     sub = subscription_snapshot(owner_uid)
     if is_paid_tier(sub["tier"]):
         return
+    manuscript = _reference(f"{ROOT}/manuscripts/{owner_uid}/{manuscript_id}").get()
+    if not isinstance(manuscript, dict):
+        raise LookupError("Manuscript version not found.")
     version = _reference(f"{ROOT}/manuscript_versions/{owner_uid}/{manuscript_id}/{version_id}").get()
     if not isinstance(version, dict):
-        raise LookupError("Manuscript version not found.")
+        # Legacy free prune removed the version row; treat as locked history, not a missing scan.
+        raise UpgradeRequired(sub["tier"], sub["limit"], sub["used"], feature=True)
     if manuscript.get("current_version_id") == version_id or bool(version.get("pending")):
         return
     raise UpgradeRequired(sub["tier"], sub["limit"], sub["used"], feature=True)
@@ -2284,6 +2291,8 @@ def finalize_scan_from_ml(
     issues = cleaned.get("issues") or []
     sections = cleaned.get("sections") or []
     overall_score = _optional_float(cleaned.get("overall_score"))
+    version_meta = get_version_meta(owner_uid, manuscript_id, version_id) if manuscript_id and version_id else None
+    version_number = int((version_meta or {}).get("version_number") or row.get("version_number") or 0)
 
     row.update({key: cleaned.get(key) for key in SCAN_RESULT_FIELDS})
     row.update(
@@ -2293,6 +2302,7 @@ def finalize_scan_from_ml(
             "issue_count": len(issues) if isinstance(issues, list) else 0,
             "page_count": result.get("page_count") or 0,
             "pagination": result.get("pagination") or {},
+            "version_number": version_number or None,
             "updated_at": updated,
             "error": None,
         }
@@ -2340,6 +2350,8 @@ def persist_scan(
     _assert_scan_inputs(owner_uid, manuscript_id, version_id, mechanics_id)
     issues = sanitize_pagination_issues(issues)
     sections = _sanitize_pagination_sections(sections, issues)
+    version_meta = get_version_meta(owner_uid, manuscript_id, version_id) if manuscript_id and version_id else None
+    version_number = int((version_meta or {}).get("version_number") or 0)
 
     scan = {
         "id": scan_id,
@@ -2351,6 +2363,7 @@ def persist_scan(
         "issue_count": len(issues) if isinstance(issues, list) else 0,
         "status": "done",
         "ml_job_id": scan_id,
+        "version_number": version_number or None,
         "created_at": created,
         "updated_at": created,
     }

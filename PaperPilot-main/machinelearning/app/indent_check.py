@@ -646,24 +646,6 @@ def _mark_indent_table_units(units: list[dict]) -> set[int]:
                 page_w = float(unit.get("page_width") or page_w_default)
                 if width >= 0.85 * page_w:
                     continue
-                # Keep under-table body / narrative Table|Figure refs out of growth so
-                # indent + spacing still see a real paragraph after the object.
-                try:
-                    from app.compliance import _refuse_table_growth_for_prose
-
-                    if _refuse_table_growth_for_prose(unit):
-                        continue
-                except Exception:
-                    # Fallback: narrative Table/Figure refs only (same scope as compliance).
-                    text = _text(unit)
-                    if re.match(
-                        r"(?i)^\s*(?:tables?|figures?|fig\.?)\s+\d+",
-                        text,
-                    ) and re.search(
-                        r"(?i)\b(?:presents?|shows?|illustrates?|describes?|provides?)\b",
-                        text,
-                    ):
-                        continue
                 left = float(bbox[0])
                 if not any(abs(left - edge) <= 10.0 for edge in lefts):
                     continue
@@ -673,6 +655,23 @@ def _mark_indent_table_units(units: list[dict]) -> set[int]:
                 in_band = bbox[3] >= band_top - wrap_pad and bbox[1] <= band_bottom + wrap_pad
                 if not in_band:
                     continue
+                # In-band sentence-like cell wraps must join. Only skip narrative
+                # "Table/Figure N presents…" that a padded band might still touch.
+                try:
+                    from app.compliance import _is_caption_prose_reference
+
+                    if _is_caption_prose_reference(_text(unit)):
+                        continue
+                except Exception:
+                    text = _text(unit)
+                    if re.match(
+                        r"(?i)^\s*(?:tables?|figures?|fig\.?)\s+\d+",
+                        text,
+                    ) and re.search(
+                        r"(?i)\b(?:presents?|shows?|illustrates?|describes?|provides?)\b",
+                        text,
+                    ):
+                        continue
                 page_table_ids.add(index)
                 table_ids.add(index)
                 changed = True
@@ -830,6 +829,9 @@ def _is_heading_unit(unit: dict) -> bool:
 
     With geometry hardening: short Title Case lines that are inset on both left
     and right are display titles (not body), even without a heading role.
+
+    Larger point size alone is not a heading break — clause-length body at 13pt+
+    was dropped from the stream so the next soft wrap became a false 0\" opener.
     """
     role = str(unit.get("role") or "")
     if _STRUCTURAL_HEADING_ROLE_RE.match(role):
@@ -840,9 +842,16 @@ def _is_heading_unit(unit: dict) -> bool:
     text = _text(unit)
     if not text or len(text) > 80:
         return False
+    words = text.split()
     if unit.get("dominant_size") and float(unit["dominant_size"]) >= 13:
-        return True
-    if text.isupper() and len(text.split()) <= 10:
+        # Short title-like lines only (not mid-paragraph prose clauses).
+        if len(words) <= 6 and (
+            text.isupper()
+            or _title_case_display_line(text)
+            or (len(words) == 1 and words[0][:1].isupper() and words[0].isalpha())
+        ):
+            return True
+    if text.isupper() and len(words) <= 10:
         return True
     if geometry_hardening_enabled() and _has_box(unit) and _title_case_display_line(text):
         signals = _first_line_align_signals(unit)
@@ -949,10 +958,20 @@ def indent_prose_paragraphs(units: list[dict]) -> list[dict]:
             gap = unit["bbox"][1] - previous["bbox"][1]
             large_gap = gap > INDENT_PARA_GAP_FACTOR * pitch
             flush_para_gap = gap > INDENT_FLUSH_PARA_GAP_FACTOR * pitch
-            indented = _visibly_indented(unit, baseline)
-            prev_full = _is_full_width(previous, baseline, block_right)
+            # When a block holds only first-line openers, mode baseline sits on the
+            # indent edge. Prefer the column body edge so those openers still look
+            # indented and do not glue into a fake 0" left-indent unit.
+            body_edge = baseline
+            column = unit.get("column") or previous.get("column")
+            if isinstance(column, (list, tuple)) and len(column) >= 1:
+                col_left = float(column[0])
+                if (baseline - col_left) >= 0.28 * PT_PER_INCH:
+                    body_edge = col_left
+            indented = _visibly_indented(unit, body_edge)
+            prev_full = _is_full_width(previous, body_edge, block_right)
             prev_short = _is_short_last(previous, block_right)
             prev_heading = _is_heading_unit(previous)
+            prev_indented = _visibly_indented(previous, body_edge)
 
             # Flush-left after a full-width (or mid-length) line stays a
             # continuation unless the previous line is clearly short or the gap
@@ -965,6 +984,19 @@ def indent_prose_paragraphs(units: list[dict]) -> list[dict]:
             # same gate as the flush branch so both paths share one rule.
             if _looks_like_mid_sentence_continuation(unit, previous):
                 current.append(unit)
+                continue
+            # Object-label openers (Table/Figure N…) always start a new paragraph
+            # once the prior line is not a soft wrap — never glue two openers.
+            if CAPTION_RE.match(_text(unit)):
+                close()
+                current = [unit]
+                continue
+            # Two consecutive visibly-indented openers (common one-line body
+            # paragraphs) must not merge: follow ink at the opener collapses
+            # first-line indent to ~0".
+            if indented and prev_indented:
+                close()
+                current = [unit]
                 continue
             # New paragraph: indented after a short last line, gap, heading, or
             # full-width line (classic first-line indent with no extra spacing).
@@ -1000,10 +1032,32 @@ def indent_prose_paragraphs(units: list[dict]) -> list[dict]:
     return paragraphs
 
 
+def _line_ink_x0(unit: dict) -> float:
+    """Left edge of visible text ink on the line (first glyph), else line bbox[0].
+
+    Some PDF writers keep the line box near the column edge while the first
+    glyph sits at the real first-line indent. Indent must follow ink, not the
+    padded line box — same ink the highlight anchor already uses.
+    """
+    if not _has_box(unit):
+        return 0.0
+    lefts: list[float] = []
+    for span in unit.get("spans") or unit.get("line_runs") or []:
+        if not str(span.get("text") or "").strip():
+            continue
+        box = span.get("bbox") or []
+        if len(box) < 4:
+            continue
+        lefts.append(float(box[0]))
+    if lefts:
+        return min(lefts)
+    return float(unit["bbox"][0])
+
+
 def _mode_x0(lines: list[dict]) -> float | None:
     if not lines:
         return None
-    lefts = [round(unit["bbox"][0]) for unit in lines]
+    lefts = [round(_line_ink_x0(unit)) for unit in lines]
     return float(Counter(lefts).most_common(1)[0][0])
 
 
@@ -1020,6 +1074,114 @@ def _snap_follow_to_body(follow_x0: float, baseline: float, first: dict) -> floa
     return follow_x0
 
 
+def _opener_box_toward_body(first: dict, first_x0: float) -> float | None:
+    """Line-box left when the box sits toward the body while glyph ink is inset.
+
+    Classic first-line PDF shape: padded line box near the column, first glyph at
+    the indent. Returning that box left recovers the body edge when follow ink is
+    contaminated near the opener.
+    """
+    if not _has_box(first):
+        return None
+    box_left = float(first["bbox"][0])
+    if (first_x0 - box_left) >= INDENT_MIN_INDENT_PT:
+        return box_left
+    return None
+
+
+def _follow_boxes_share_opener_inset(
+    following: list[dict],
+    first_x0: float,
+    body_left: float,
+) -> bool:
+    """True when follow *line boxes* sit with the opener inset (whole left indent).
+
+    Contaminated wraps often keep the line box near the body while glyph ink is
+    pulled toward the opener. Shared inset boxes mean a real left indent block.
+    """
+    boxed = [line for line in following if _has_box(line)]
+    if not boxed:
+        return False
+    inset_hits = 0
+    body_hits = 0
+    for line in boxed:
+        box_left = float(line["bbox"][0])
+        if abs(box_left - body_left) <= 0.28 * PT_PER_INCH:
+            body_hits += 1
+            continue
+        if (
+            abs(box_left - first_x0) <= INDENT_MIN_INDENT_PT
+            and (box_left - body_left) >= 0.28 * PT_PER_INCH
+        ):
+            inset_hits += 1
+    if body_hits:
+        return False
+    return inset_hits >= max(1, (len(boxed) + 1) // 2)
+
+
+def _resolve_body_follow_x0(
+    follow_x0: float,
+    baseline: float,
+    first: dict,
+    first_x0: float,
+    following: list[dict] | None = None,
+) -> float:
+    """Body edge for first-line indent: prefer follow, rescue when follow is contaminated.
+
+    A follow edge that sits near the opener (instead of the flush body) collapses a
+    real ~0.5\" indent to ~0\". When the opener is clearly inset from the block /
+    column body edge, use that body edge instead. Whole-paragraph left indent
+    (follow line boxes share the opener inset) is not rescued.
+    """
+    following = following or []
+    follow_x0 = _snap_follow_to_body(follow_x0, baseline, first)
+    clear_vs_baseline = (first_x0 - baseline) >= 0.28 * PT_PER_INCH
+    follow_near_first = abs(follow_x0 - first_x0) <= abs(follow_x0 - baseline)
+    if clear_vs_baseline and follow_near_first:
+        return baseline
+
+    column = first.get("column")
+    col_left = (
+        float(column[0])
+        if isinstance(column, (list, tuple)) and len(column) >= 1
+        else None
+    )
+    box_body = _opener_box_toward_body(first, first_x0)
+
+    # No usable column: still rescue when the opener box reveals the body edge.
+    if col_left is None:
+        if (
+            box_body is not None
+            and abs(follow_x0 - first_x0) < INDENT_MIN_INDENT_PT
+            and not _follow_boxes_share_opener_inset(following, first_x0, box_body)
+        ):
+            return box_body
+        return follow_x0
+
+    clear_vs_col = (first_x0 - col_left) >= 0.28 * PT_PER_INCH
+    if not clear_vs_col or abs(follow_x0 - first_x0) >= INDENT_MIN_INDENT_PT:
+        return follow_x0
+    # Whole-paragraph left indent: follow boxes sit on the opener inset.
+    # Exception: follow lines that are themselves new openers (not soft wraps)
+    # were glued into this paragraph — rescue to the column body edge.
+    if _follow_boxes_share_opener_inset(following, first_x0, col_left):
+        glued_openers = bool(following) and all(
+            (not _text(line)) or (not _looks_like_mid_sentence_continuation(line, first))
+            for line in following
+        )
+        if glued_openers:
+            return col_left
+        return follow_x0
+    # Contaminated follow near opener — prefer column, or opener box toward body.
+    if box_body is not None and abs(box_body - col_left) <= 0.28 * PT_PER_INCH:
+        return col_left
+    if col_left < first_x0 - INDENT_MIN_INDENT_PT:
+        return col_left
+    if box_body is not None:
+        return box_body
+    return follow_x0
+
+
 def measure_paragraph_indent(paragraph: dict, indent_type: str) -> dict | None:
     """Measure indent in inches from the paragraph's own lines (not the page margin)."""
     lines = paragraph.get("lines") or []
@@ -1027,7 +1189,7 @@ def measure_paragraph_indent(paragraph: dict, indent_type: str) -> dict | None:
         return None
     first = lines[0]
     following = [line for line in lines[1:] if _has_box(line)]
-    first_x0 = float(first["bbox"][0])
+    first_x0 = _line_ink_x0(first)
     follow_x0 = _mode_x0(following)
     baseline = float(paragraph.get("baseline_x0") or follow_x0 or first_x0)
 
@@ -1035,7 +1197,9 @@ def measure_paragraph_indent(paragraph: dict, indent_type: str) -> dict | None:
         if follow_x0 is None:
             # Single-line: cannot measure first-line indent confidently.
             return None
-        follow_x0 = _snap_follow_to_body(follow_x0, baseline, first)
+        follow_x0 = _resolve_body_follow_x0(
+            follow_x0, baseline, first, first_x0, following
+        )
         measured = (first_x0 - follow_x0) / PT_PER_INCH
         return {
             "measured_in": round(measured, 3),
@@ -1045,7 +1209,9 @@ def measure_paragraph_indent(paragraph: dict, indent_type: str) -> dict | None:
     if indent_type == "hanging":
         if follow_x0 is None:
             return None
-        follow_x0 = _snap_follow_to_body(follow_x0, baseline, first)
+        follow_x0 = _resolve_body_follow_x0(
+            follow_x0, baseline, first, first_x0, following
+        )
         measured = (follow_x0 - first_x0) / PT_PER_INCH
         return {
             "measured_in": round(measured, 3),
@@ -1055,7 +1221,7 @@ def measure_paragraph_indent(paragraph: dict, indent_type: str) -> dict | None:
     if indent_type == "left":
         # How far the paragraph's left edge sits from the block baseline.
         block_base = float(paragraph.get("baseline_x0") or first_x0)
-        measured = (min(unit["bbox"][0] for unit in lines) - block_base) / PT_PER_INCH
+        measured = (min(_line_ink_x0(unit) for unit in lines) - block_base) / PT_PER_INCH
         return {
             "measured_in": round(measured, 3),
             "measured_x0": first_x0,
@@ -1274,6 +1440,28 @@ def eligibility(
 
     if first.get("table_row") or first.get("source") == "table" or _looks_like_table_row(first):
         return False, "table"
+    # Soft-wrap orphans (lowercase openers) are never body paragraph starts.
+    opener = text[:1]
+    if opener.islower() or (
+        opener in {"\"", "'", "(", "[", "“", "‘"} and len(text) > 1 and text[1].islower()
+    ):
+        return False, "soft_wrap_opener"
+    # Text inside a drawn table/figure region is cell chrome, not a body opener.
+    # Under-object narrative ("Table N presents…") stays eligible via refuse-growth.
+    if _has_box(first):
+        try:
+            from app.compliance import (
+                _refuse_table_growth_for_prose,
+                _spacing_boundary_objects,
+                _text_inside_spacing_object,
+            )
+
+            objects = _spacing_boundary_objects(units, page)
+            if objects and _text_inside_spacing_object(first, objects):
+                if not _refuse_table_growth_for_prose(first):
+                    return False, "table"
+        except Exception:
+            pass
     # Far-right column / table cell (not body text).
     page_w = float(first.get("page_width") or 612)
     baseline = float(paragraph.get("baseline_x0") or first["bbox"][0])

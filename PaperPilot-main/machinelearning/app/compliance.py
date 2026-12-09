@@ -3558,14 +3558,41 @@ def _pdf_body_lines(page: dict, rules: dict | None = None) -> list[dict]:
     return body
 
 
+def _pdf_body_side_edge_pt(edges: list[float], *, side: str) -> float | None:
+    """Body column edge from line positions (points).
+
+    Left: leftmost *significant* left-edge cluster (flush body), not a lone
+    ornament and not the first-line-indent cluster when flush wraps exist.
+    Right: rightmost significant right-edge cluster.
+    """
+    if not edges:
+        return None
+    if len(edges) == 1:
+        return float(edges[0])
+    # 2pt bins absorb PDF jitter without merging a 0.5" first-line indent cluster.
+    bins = [round(float(edge) / 2.0) * 2.0 for edge in edges]
+    counts = Counter(bins)
+    min_count = 2 if len(edges) >= 4 else 1
+    significant = [edge for edge, count in counts.items() if count >= min_count]
+    if not significant:
+        return min(edges) if side == "left" else max(edges)
+    return min(significant) if side == "left" else max(significant)
+
+
 def _pdf_page_margins(page: dict, rules: dict | None = None) -> dict[str, float] | None:
     width = page.get("width_points")
     height = page.get("height_points")
     lines = _pdf_body_lines(page, rules)
     if not lines or not width or not height:
         return None
-    left = min(line["bbox"][0] for line in lines) / PT_PER_INCH
-    right = (width - max(line["bbox"][2] for line in lines)) / PT_PER_INCH
+    left_edges = [float(line["bbox"][0]) for line in lines]
+    right_edges = [float(line["bbox"][2]) for line in lines]
+    left_pt = _pdf_body_side_edge_pt(left_edges, side="left")
+    right_pt = _pdf_body_side_edge_pt(right_edges, side="right")
+    if left_pt is None or right_pt is None:
+        return None
+    left = left_pt / PT_PER_INCH
+    right = (float(width) - right_pt) / PT_PER_INCH
     top = min(line["bbox"][1] for line in lines) / PT_PER_INCH
     bottom = (height - max(line["bbox"][3] for line in lines)) / PT_PER_INCH
     return {
@@ -3627,10 +3654,49 @@ def _pdf_header_footer_margins(page: dict, rules: dict | None = None) -> dict[st
     return measured
 
 
-def _pdf_page_setup_margins(parsed: dict, rules: dict) -> dict[str, float]:
-    """Top/bottom margins come from page setup, so read them from pages full of text.
+def _pdf_document_side_setup_margins(parsed: dict, rules: dict) -> dict[str, float]:
+    """Document left/right page-setup from the global flush body-edge cluster.
 
-    A page that starts with a picture or ends early would otherwise look like it has a bigger margin.
+    Per-page left ink is often the first-line-indent cluster on pages that lack
+    wrap lines, so averaging those page readings locks setup near the indent
+    edge and under-flags. Pool body-line edges across the PDF and take the
+    leftmost/rightmost *significant* cluster — the shared column / page margin.
+    Sparse pages still contribute edges (they often expose the true margin).
+    """
+    left_edges: list[float] = []
+    right_edges: list[float] = []
+    widths: list[float] = []
+    for page in parsed.get("pages") or []:
+        width = page.get("width_points")
+        lines = _pdf_body_lines(page, rules)
+        if not width or len(lines) < 1:
+            continue
+        widths.append(float(width))
+        for line in lines:
+            bbox = line.get("bbox") or []
+            if len(bbox) < 4:
+                continue
+            left_edges.append(float(bbox[0]))
+            right_edges.append(float(bbox[2]))
+    if len(left_edges) < 8 or not widths:
+        return {}
+    left_pt = _pdf_body_side_edge_pt(left_edges, side="left")
+    right_pt = _pdf_body_side_edge_pt(right_edges, side="right")
+    if left_pt is None or right_pt is None:
+        return {}
+    width = float(Counter(round(w) for w in widths).most_common(1)[0][0])
+    return {
+        "left": round(left_pt / PT_PER_INCH, 3),
+        "right": round((width - right_pt) / PT_PER_INCH, 3),
+    }
+
+
+def _pdf_page_setup_margins(parsed: dict, rules: dict) -> dict[str, float]:
+    """Document page-setup margins from pages full of text (+ global side edges).
+
+    Top/bottom: a page that starts with a picture or ends early would otherwise
+    look like it has a bigger margin. Left/right: recover the shared flush body
+    edge from the whole PDF so indent-only pages do not inflate page setup.
     """
     tops: list[float] = []
     bottoms: list[float] = []
@@ -3646,6 +3712,7 @@ def _pdf_page_setup_margins(parsed: dict, rules: dict) -> dict[str, float]:
         # The margin is the closest text ever gets to the edge; skip one odd page as an outlier.
         setup["top"] = sorted(tops)[1]
         setup["bottom"] = sorted(bottoms)[1]
+    setup.update(_pdf_document_side_setup_margins(parsed, rules))
     return setup
 
 
@@ -3763,12 +3830,26 @@ def _check_margins(parsed: dict, units: list[dict], rules: dict, stats: Category
                 )
 
         if is_pdf:
-            # Per-page body clearance, then document-level top/bottom fill, then chrome.
+            # Per-page body clearance, then document-level page-setup fill, then chrome.
             # Never drop a whole page when only some sides are measurable — each set
             # side is observed independently so units_checked stays accurate.
             actual_margins = _pdf_page_margins(source, rules) or {}
             if page_setup:
-                actual_margins.update(page_setup)
+                # Top/bottom: page setup always wins (sparse/short pages inflate ink gaps).
+                for side in ("top", "bottom"):
+                    if side in page_setup:
+                        actual_margins[side] = page_setup[side]
+                # Left/right: tighter (smaller) clearance of page ink vs document setup.
+                # Indent-only pages can read ~rule-sized left ink while page setup is
+                # smaller; using only per-page ink then under-flags vs the mechanics.
+                for side in ("left", "right"):
+                    if side not in page_setup:
+                        continue
+                    setup_value = float(page_setup[side])
+                    if side in actual_margins:
+                        actual_margins[side] = min(float(actual_margins[side]), setup_value)
+                    else:
+                        actual_margins[side] = setup_value
             # Header/Footer distances are independent of body-edge clearance.
             actual_margins.update(_pdf_header_footer_margins(source, rules))
         else:
@@ -3947,10 +4028,6 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
                     continue
                 if (unit.get("role") or "body") != "body" or not _has_box(unit):
                     continue
-                # Under-table body / "Table N presents…" must stay body so spacing,
-                # indent, and alignment still evaluate the paragraph below the object.
-                if _refuse_table_growth_for_prose(unit):
-                    continue
                 bbox = unit["bbox"]
                 page_w_unit = float(unit.get("page_width") or 612.0)
                 width = float(bbox[2]) - float(bbox[0])
@@ -3965,6 +4042,10 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
                 # real paragraphs after tables/figures as cells (false negatives).
                 wrap_pad = 14.0
                 if bbox[3] < band_top - wrap_pad or bbox[1] > band_bottom + wrap_pad:
+                    continue
+                # In-band sentence-like cell wraps must join. Only skip narrative
+                # "Table/Figure N presents…" that a padded band might still touch.
+                if _is_caption_prose_reference((unit.get("text") or "").strip()):
                     continue
                 unit["source"] = "table"
                 unit["table_row"] = True
@@ -4744,6 +4825,10 @@ def _visible_object_content_bottom(
     Returns None when the visible edge cannot be derived confidently.
     Body prose and 'Table N presents…' lines are never treated as object ink —
     padded frames that swallow the gap would otherwise zero the measurement.
+
+    Marked table/figure cells always count (including sentence-like description
+    cells). Incomplete header rules alone must not win over lower cell ink —
+    that inflated object→paragraph gaps into double-digit "line spacing".
     """
     drawing_bottoms: list[float] = []
     cell_bottoms: list[float] = []
@@ -4764,21 +4849,28 @@ def _visible_object_content_bottom(
             continue
         if not text:
             continue
+        # Marked cells always define ink — even long description sentences.
+        marked_cell = _is_table_unit(unit) or (unit.get("role") or "") in {"table", "figure"}
+        if marked_cell:
+            cell_bottoms.append(box[3])
+            continue
+        # Deep interior (clearly above the frame floor) counts even when the
+        # cell text looks sentence-like; under-table body swallowed by padding
+        # sits near obj[3] and is excluded here.
+        if _text_inside_spacing_object(unit, [obj]):
+            line_h = max(6.0, float(box[3]) - float(box[1]))
+            if float(box[3]) <= float(obj[3]) - 0.75 * line_h:
+                cell_bottoms.append(box[3])
+                continue
         # Never let under-table body (or narrative Table/Figure refs) define ink bottom.
         if _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text):
             continue
-        is_interior_text = (
-            _is_table_unit(unit)
-            or (unit.get("role") or "") in {"table", "figure"}
-            or _text_inside_spacing_object(unit, [obj])
-        )
-        if is_interior_text:
+        if _text_inside_spacing_object(unit, [obj]):
             cell_bottoms.append(box[3])
-    # Prefer vector cell/drawing edges; fall back to marked cell text.
-    if drawing_bottoms:
-        return max(drawing_bottoms)
-    if cell_bottoms:
-        return max(cell_bottoms)
+    # Lowest edge from drawings or cells — not drawings-only.
+    bottoms = drawing_bottoms + cell_bottoms
+    if bottoms:
+        return max(bottoms)
     return None
 
 

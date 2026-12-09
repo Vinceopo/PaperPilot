@@ -190,7 +190,9 @@ export default function ManuscriptDetailModal({
         const payload = await resolveResult(manuscript, selectedFromLibrary);
         if (cancelled) return;
         if (!payload) {
-          setHydrateError("Could not load the full scan for this version. Check your connection, then try again.");
+          setHydrateError(
+            "Could not load the full scan for this version. It may no longer be available on the server."
+          );
         }
       } catch (err) {
         if (!cancelled) {

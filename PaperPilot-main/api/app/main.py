@@ -1022,8 +1022,10 @@ def compliance_scan_document(scan_id: str, uid: str = Depends(authenticated_uid)
             assert_version_readable(uid, manuscript_id, version_id)
         except UpgradeRequired as exc:
             _raise_upgrade(exc)
-        except LookupError:
-            raise HTTPException(status_code=404, detail="Compliance scan not found.") from None
+        except LookupError as exc:
+            raise HTTPException(
+                status_code=404, detail=str(exc) or "Manuscript version not found."
+            ) from None
     version = get_version(uid, manuscript_id, version_id) if manuscript_id and version_id else None
     url = get_version_document_url(uid, manuscript_id, version_id) if version else None
     public = (url or "").strip()
@@ -1049,8 +1051,10 @@ def compliance_scan_detail(scan_id: str, uid: str = Depends(authenticated_uid)):
             assert_version_readable(uid, manuscript_id, version_id)
         except UpgradeRequired as exc:
             _raise_upgrade(exc)
-        except LookupError:
-            raise HTTPException(status_code=404, detail="Compliance scan not found.") from None
+        except LookupError as exc:
+            raise HTTPException(
+                status_code=404, detail=str(exc) or "Manuscript version not found."
+            ) from None
     try:
         scan = hydrate_scan_from_ml(uid, scan_id)
     except MLServiceError as exc:
