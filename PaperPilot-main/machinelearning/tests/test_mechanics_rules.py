@@ -767,6 +767,111 @@ class PaginationTests(unittest.TestCase):
         )
         self.assertIn("pagination_missing", _issue_types(continuous, "pagination"))
 
+    def test_same_position_flags_split_chapter_without_folio(self):
+        """Split CHAPTER + numeral is a chapter start; bare numeral is not a page folio.
+
+        With first-page-of-chapter = same position, a chapter opener that has no real
+        top-right folio must raise pagination_missing (not be silenced by 'I'/'1').
+        """
+        def page(index, *, number=None, split_chapter=None, body=None):
+            lines = []
+            if split_chapter:
+                label, numeral = split_chapter
+                lines.append({
+                    "text": label,
+                    "bbox": [72, 100, 220, 118],
+                    "spans": [{"text": label, "size": 14, "font": "Times-Bold", "flags": 2**4}],
+                    "page_index": index,
+                    "line_index": 0,
+                    "page_width": 612,
+                    "page_height": 792,
+                    "role": "heading1",
+                    "formatting": {"bold": True},
+                    "source": "body",
+                })
+                lines.append({
+                    "text": numeral,
+                    "bbox": [72, 120, 100, 138],
+                    "spans": [{"text": numeral, "size": 14, "font": "Times"}],
+                    "page_index": index,
+                    "line_index": 1,
+                    "page_width": 612,
+                    "page_height": 792,
+                    "source": "body",
+                })
+                lines.append({
+                    "text": "INTRODUCTION",
+                    "bbox": [72, 150, 400, 168],
+                    "spans": [{"text": "INTRODUCTION", "size": 12, "font": "Times-Bold"}],
+                    "page_index": index,
+                    "line_index": 2,
+                    "page_width": 612,
+                    "page_height": 792,
+                    "role": "heading1",
+                    "source": "body",
+                })
+            lines.append({
+                "text": body or (
+                    "Body prose continues with enough words for a normal paragraph on this page."
+                ),
+                "bbox": [72, 200, 540, 240],
+                "spans": [{"text": "body", "size": 12, "font": "Times"}],
+                "page_index": index,
+                "line_index": len(lines),
+                "page_width": 612,
+                "page_height": 792,
+                "source": "body",
+            })
+            if number is not None:
+                lines.append({
+                    "text": str(number),
+                    "bbox": [540, 40, 560, 52],
+                    "spans": [{"text": str(number), "size": 12, "font": "Times"}],
+                    "page_index": index,
+                    "line_index": len(lines),
+                    "page_width": 612,
+                    "page_height": 792,
+                    "source": "body",
+                })
+            return {"page_index": index, "width_points": 612, "height_points": 792, "lines": lines}
+
+        pages = [
+            page(0, body="Title cover page without a folio in the header band at all."),
+            page(1, number="2"),
+            page(2, split_chapter=("CHAPTER", "I")),  # no real folio
+            page(3, number="4"),
+            page(4, split_chapter=("CHAPTER", "2")),  # arabic split, no folio
+            page(5, number="6"),
+        ]
+        rules = {
+            "pagination": {
+                "position": "Top right",
+                "title_page": "Number shown",
+                "first_page_of_chapter": "Same position as other pages",
+                "preliminary_style": "IGNORE",
+            }
+        }
+        result = self.scan({"text": "", "metadata": {"format": "pdf"}, "pages": pages}, rules)
+        missing = [
+            issue
+            for issue in result["issues"]
+            if issue.get("issue_type") == "pagination_missing"
+        ]
+        self.assertTrue(missing)
+        pages_flagged = {
+            int(loc.get("page"))
+            for issue in missing
+            for loc in (issue.get("locations") or [])
+            if loc.get("page") is not None
+        }
+        # Title + both split chapter openers must be flagged; numbered pages must not.
+        self.assertIn(1, pages_flagged)
+        self.assertIn(3, pages_flagged)
+        self.assertIn(5, pages_flagged)
+        self.assertNotIn(2, pages_flagged)
+        self.assertNotIn(4, pages_flagged)
+        self.assertNotIn(6, pages_flagged)
+
 
 class HeadingAndSpacingTests(unittest.TestCase):
     def _doc(self, heading_bold=True, body=BODY):

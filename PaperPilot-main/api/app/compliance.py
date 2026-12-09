@@ -6000,6 +6000,8 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
 
 CHAPTER_ROMAN_RE = re.compile(r"^chapter\s+[ivxlc]+\b", re.I)
 CHAPTER_ARABIC_RE = re.compile(r"^chapter\s+\d+\b", re.I)
+# PDF/Word often split the opener across two lines: "CHAPTER" then "I" / "1".
+CHAPTER_LABEL_ONLY_RE = re.compile(r"^(?:chapter|ch\.?)\.?$", re.I)
 BACK_MATTER_RE = re.compile(r"^(references|bibliography|works\s+cited|literature\s+cited|appendix|appendices)\b", re.I)
 PRELIM_HEADING_RE = re.compile(
     r"^(abstract|acknowledge?ments?|dedication|table\s+of\s+contents|contents|"
@@ -6189,6 +6191,18 @@ def _page_token_from_unit(
     return None
 
 
+def _bare_chapter_numeral_kind(text: str) -> str | None:
+    """Kind for a standalone chapter numeral line ('I' / '3'), else None."""
+    value = (text or "").strip()
+    if not value or len(value) > 7:
+        return None
+    if value.isdigit() and 1 <= int(value) <= 30:
+        return "chapter_arabic"
+    if ROMAN_RE.match(value):
+        return "chapter_roman"
+    return None
+
+
 def _is_section_opener_text(text: str) -> bool:
     """True for CHAPTER / prelim / back-matter openers — never treat as table cells."""
     value = (text or "").strip()
@@ -6198,9 +6212,38 @@ def _is_section_opener_text(text: str) -> bool:
         CHAPTER_ROMAN_RE.match(value)
         or CHAPTER_ARABIC_RE.match(value)
         or CHAPTER_RE.match(value)
+        or CHAPTER_LABEL_ONLY_RE.match(value)
         or BACK_MATTER_RE.match(value)
         or PRELIM_HEADING_RE.match(value)
     )
+
+
+def _is_split_chapter_numeral_unit(unit: dict, page_units: list[dict]) -> bool:
+    """True when this bare numeral is the chapter id under a split CHAPTER label.
+
+    Those tokens sit in the header band and must not be treated as page folios.
+    """
+    text = (unit.get("text") or "").strip()
+    if not _bare_chapter_numeral_kind(text):
+        return False
+    unit_box = unit.get("bbox") if _has_box(unit) else None
+    unit_top = float(unit_box[1]) if unit_box else None
+    for other in page_units:
+        if other is unit:
+            continue
+        label = (other.get("text") or "").strip()
+        if not CHAPTER_LABEL_ONLY_RE.match(label):
+            continue
+        if not _has_box(other) or unit_top is None:
+            # No geometry: still trust a CHAPTER label on the same page.
+            return True
+        other_box = other["bbox"]
+        other_top = float(other_box[1])
+        other_bottom = float(other_box[3])
+        # Numeral directly under (or overlapping) the CHAPTER label.
+        if other_top <= unit_top + 8.0 and unit_top <= other_bottom + 72.0:
+            return True
+    return False
 
 
 def _is_table_like_unit(unit: dict) -> bool:
@@ -6260,7 +6303,20 @@ def _chapter_blocked_by_table_context(units: list[dict], page: int, candidate: d
             break
         if _narrow_column_unit(unit):
             narrow_neighbors += 1
-    return near_table or narrow_neighbors >= 2
+    if near_table:
+        return True
+    text = (candidate.get("text") or "").strip()
+    # Split/real chapter titles are short lines next to other short titles (CHAPTER / I /
+    # INTRODUCTION). That pattern is not a schedule grid — only an actual table blocks them.
+    if (
+        CHAPTER_RE.match(text)
+        or CHAPTER_ROMAN_RE.match(text)
+        or CHAPTER_ARABIC_RE.match(text)
+        or CHAPTER_LABEL_ONLY_RE.match(text)
+        or _bare_chapter_numeral_kind(text)
+    ):
+        return False
+    return narrow_neighbors >= 2
 
 
 def _section_starts(units: list[dict]) -> dict[int, str]:
@@ -6288,7 +6344,8 @@ def _section_starts(units: list[dict]) -> dict[int, str]:
     previous_kind = ""
     for page in sorted(heads):
         accepted = None
-        for unit in heads[page]:
+        page_heads = heads[page]
+        for index, unit in enumerate(page_heads):
             text = unit["text"].strip()
             # Hit normal body prose — stop looking for a chapter opener on this page.
             if len(text) > 60 or text.endswith(".") or re.search(r"\.{2,}\s*\S+$|…", text):
@@ -6300,16 +6357,30 @@ def _section_starts(units: list[dict]) -> dict[int, str]:
                 else "preliminary" if PRELIM_HEADING_RE.match(text)
                 else None
             )
+            partner = None
+            # Split opener: "CHAPTER" on one line, "I" / "1" on the next.
+            if not kind and CHAPTER_LABEL_ONLY_RE.match(text) and index + 1 < len(page_heads):
+                partner = page_heads[index + 1]
+                partner_text = (partner.get("text") or "").strip()
+                kind = _bare_chapter_numeral_kind(partner_text)
+                if kind:
+                    text = f"{text} {partner_text}"
             if not kind:
                 continue
             role = str(unit.get("role") or "")
             emphasized = role.startswith("heading") or _is_bold(unit) or text.isupper()
+            if partner is not None:
+                partner_role = str(partner.get("role") or "")
+                partner_text = (partner.get("text") or "").strip()
+                emphasized = emphasized or partner_role.startswith("heading") or _is_bold(partner) or partner_text.isupper()
             bare_title = len(text.split()) <= 3 and not re.search(r"[,:;]", text)
             # Real chapter openers are emphasized; bare "Chapter 3" schedule cells are not.
             if kind in {"chapter_roman", "chapter_arabic"}:
                 if not emphasized:
                     continue
                 if _chapter_blocked_by_table_context(units, page, unit):
+                    continue
+                if partner is not None and _chapter_blocked_by_table_context(units, page, partner):
                     continue
             elif not (emphasized or bare_title):
                 continue
@@ -6373,7 +6444,8 @@ def _pdf_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[di
     marks = []
     for page in range(page_count):
         best = None
-        for unit in by_page.get(page, []):
+        page_units = by_page.get(page, [])
+        for unit in page_units:
             height = float(unit.get("page_height") or 0)
             width = float(unit.get("page_width") or 0)
             if not height or not width:
@@ -6402,6 +6474,9 @@ def _pdf_page_marks(parsed: dict, units: list[dict], page_count: int) -> list[di
             unit_role = str(unit.get("role") or "")
             if unit_role.startswith("heading") and BARE_PAGE_TOKEN_RE.match(unit_text):
                 # Standalone chapter numeral line ("I", "IV") under a CHAPTER label.
+                continue
+            # Split CHAPTER / I (any role): the bare numeral is the chapter id, not a folio.
+            if _is_split_chapter_numeral_unit(unit, page_units):
                 continue
             found = _page_token_from_unit(unit, page_count)
             if not found:
