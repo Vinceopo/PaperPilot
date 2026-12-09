@@ -3983,7 +3983,8 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
     left (or middle) column often has no gap on its own line, so it stayed body
     and falsely failed spacing/indent checks. Grow the table region by repeatedly
     absorbing nearby narrow column-aligned lines. Vector cell frames
-    (``has_drawing``) also seed table membership.
+    (``has_drawing``) also seed table membership. Borderless grids seed from
+    side-by-side narrow blocks on the same baseline (same idea as indent marking).
     """
     by_page: dict[int, list[dict]] = defaultdict(list)
     for unit in units:
@@ -3997,6 +3998,34 @@ def _promote_pdf_table_cells(units: list[dict]) -> None:
         page_w = float((page_units[0].get("page_width") if page_units else 612.0) or 612.0)
         page_h = float((page_units[0].get("page_height") if page_units else 792.0) or 792.0)
         page_area = max(1.0, page_w * page_h)
+        # Borderless multi-column rows: several narrow peers on one baseline.
+        bands: dict[int, list[dict]] = defaultdict(list)
+        for unit in page_units:
+            if not _has_box(unit) or not (unit.get("text") or "").strip():
+                continue
+            if unit.get("source") == "table" or unit.get("table_row"):
+                continue
+            y_key = int(round(float(unit["bbox"][1]) / 4.0) * 4)
+            bands[y_key].append(unit)
+        for peers in bands.values():
+            if len(peers) < 2:
+                continue
+            narrow = [
+                unit
+                for unit in peers
+                if (float(unit["bbox"][2]) - float(unit["bbox"][0])) <= 0.55 * page_w
+            ]
+            if len(narrow) < 2:
+                continue
+            ordered = sorted(narrow, key=lambda item: float(item["bbox"][0]))
+            side_by_side = 0
+            for previous, current in zip(ordered, ordered[1:]):
+                if float(current["bbox"][0]) >= float(previous["bbox"][2]) - 2.0:
+                    side_by_side += 1
+            if side_by_side >= 1:
+                for unit in ordered:
+                    unit["source"] = "table"
+                    unit["table_row"] = True
         for drawing in drawings:
             db = drawing["bbox"]
             draw_w = float(db[2]) - float(db[0])
@@ -4952,6 +4981,7 @@ def _first_prose_line_below_object(
     page: int,
     *,
     after_y: float,
+    page_objects: list[list[float]] | None = None,
 ) -> dict | None:
     """First real body paragraph line below an object (same page/column).
 
@@ -4960,6 +4990,11 @@ def _first_prose_line_below_object(
     →paragraph spacing/indent/alignment are not silently dropped when growth
     briefly marks under-table prose as table-like.
     """
+    # Any table/figure region on the page — not only the current object — so a
+    # cell under a header frame is never treated as the paragraph below.
+    blockers = list(page_objects) if page_objects else [obj]
+    if obj not in blockers and list(obj) not in blockers:
+        blockers = [obj, *blockers]
     candidates: list[dict] = []
     for unit in units:
         if int(unit.get("page_index") or 0) != page or not _has_box(unit):
@@ -4979,17 +5014,15 @@ def _first_prose_line_below_object(
             continue
         if box[1] <= after_y + 0.5:
             continue
-        # Still inside the object band → cell / label, not the paragraph below.
-        if box[1] < float(obj[3]) - 1.0 and _text_inside_spacing_object(unit, [obj]):
-            if not (
-                _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
-            ):
+        prose_like = _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
+        # Still inside any object on the page → cell / label, not body below.
+        if _text_inside_spacing_object(unit, blockers):
+            if not prose_like:
                 continue
             # Prose whose center sits inside a padded frame can still be the target
             # when it starts at/after the ink bottom (after_y).
             if box[1] < after_y + 0.5:
                 continue
-        prose_like = _is_caption_prose_reference(text) or _looks_like_post_object_paragraph_text(text)
         # Spacing/indent under objects target body prose only — never Heading N lines.
         if role.startswith("heading"):
             continue
@@ -5098,9 +5131,16 @@ def _check_object_to_paragraph_spacing(
         if status != "ok" or bottom is None:
             stats.observe_undetermined(1)
             continue
-        below = _first_prose_line_below_object(obj, units, page, after_y=bottom)
+        below = _first_prose_line_below_object(
+            obj, units, page, after_y=bottom, page_objects=ordered
+        )
         if below is None:
             # No body under the object on this page/column (split table) → no unit.
+            continue
+        # Table / figure chrome must never host the line-spacing finding.
+        if _is_table_unit(below) or _spacing_looks_like_table_text(below):
+            continue
+        if _text_inside_spacing_object(below, ordered):
             continue
         # Another object between the anchor and the body line → not this object's gap.
         gap_top = bottom
@@ -5184,6 +5224,16 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
     by_page: dict[int, list[dict]] = defaultdict(list)
     objects_by_page: dict[int, list[list[float]]] = {}
     page_text_candidates: dict[int, list[dict]] = defaultdict(list)
+    # Same geometric table membership indent uses — catches unmarked borderless cells.
+    try:
+        from app.indent_check import _mark_indent_table_units
+
+        spacing_table_ids = _mark_indent_table_units(units)
+    except Exception:
+        spacing_table_ids = set()
+    spacing_table_refs = {
+        id(units[index]) for index in spacing_table_ids if 0 <= index < len(units)
+    }
     for unit in units:
         page = int(unit.get("page_index") or 0)
         if page not in objects_by_page:
@@ -5203,7 +5253,7 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
         for unit in candidates:
             # Drop table cell text from the stream so body↔body pairs form across the
             # object and are rejected by the between-object boundary (not by cell padding).
-            if _spacing_looks_like_table_text(unit):
+            if id(unit) in spacing_table_refs or _spacing_looks_like_table_text(unit):
                 continue
             # Cell / in-figure labels: inside the object → never a spacing unit.
             if _text_inside_spacing_object(unit, objects):
@@ -6218,31 +6268,61 @@ def _is_section_opener_text(text: str) -> bool:
     )
 
 
-def _is_split_chapter_numeral_unit(unit: dict, page_units: list[dict]) -> bool:
-    """True when this bare numeral is the chapter id under a split CHAPTER label.
+def _is_chapter_opener_label_text(text: str) -> bool:
+    """True for CHAPTER / Ch. labels (with or without the numeral on the same line)."""
+    value = (text or "").strip()
+    if not value:
+        return False
+    return bool(
+        CHAPTER_LABEL_ONLY_RE.match(value)
+        or CHAPTER_RE.match(value)
+        or CHAPTER_ROMAN_RE.match(value)
+        or CHAPTER_ARABIC_RE.match(value)
+    )
 
-    Those tokens sit in the header band and must not be treated as page folios.
+
+def _is_split_chapter_numeral_unit(unit: dict, page_units: list[dict]) -> bool:
+    """True when this bare numeral is the chapter id near a CHAPTER opener.
+
+    Those tokens sit in the header band and must not be treated as page folios —
+    including when the label and numeral are farther apart than one line, or the
+    opener is a combined ``CHAPTER I`` / ``Chapter 2`` line while a bare numeral
+    is also extracted nearby. Corner folios (outer margins) stay folios when the
+    opener is centered away from them.
     """
     text = (unit.get("text") or "").strip()
     if not _bare_chapter_numeral_kind(text):
         return False
     unit_box = unit.get("bbox") if _has_box(unit) else None
     unit_top = float(unit_box[1]) if unit_box else None
+    page_w = float(unit.get("page_width") or 0) or 612.0
+    unit_mid = (
+        (float(unit_box[0]) + float(unit_box[2])) / 2.0 if unit_box is not None else None
+    )
     for other in page_units:
         if other is unit:
             continue
         label = (other.get("text") or "").strip()
-        if not CHAPTER_LABEL_ONLY_RE.match(label):
+        if not _is_chapter_opener_label_text(label):
             continue
-        if not _has_box(other) or unit_top is None:
+        if not _has_box(other) or unit_top is None or unit_mid is None:
             # No geometry: still trust a CHAPTER label on the same page.
             return True
         other_box = other["bbox"]
         other_top = float(other_box[1])
         other_bottom = float(other_box[3])
-        # Numeral directly under (or overlapping) the CHAPTER label.
-        if other_top <= unit_top + 8.0 and unit_top <= other_bottom + 72.0:
-            return True
+        other_mid = (float(other_box[0]) + float(other_box[2])) / 2.0
+        # Numeral under / near the CHAPTER label (split or loosely stacked openers).
+        vertically_near = other_top <= unit_top + 12.0 and unit_top <= other_bottom + 140.0
+        if not vertically_near:
+            continue
+        # Real top-right / top-left folios sit in the outer margin, away from a
+        # centered chapter opener — keep those as page numbers.
+        in_outer_corner = unit_mid >= 0.75 * page_w or unit_mid <= 0.25 * page_w
+        opener_away = abs(unit_mid - other_mid) > 0.35 * page_w
+        if in_outer_corner and opener_away:
+            continue
+        return True
     return False
 
 

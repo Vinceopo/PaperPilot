@@ -169,6 +169,92 @@ class TableCellExemptionTests(unittest.TestCase):
             self.assertIn("first_line_indent", collector.items, msg=f"indent={indent}")
             self.assertEqual(len(collector.items["first_line_indent"]["locations"]), 1)
 
+    def test_borderless_side_by_side_cells_skip_line_spacing(self):
+        """Unmarked multi-column grid cells must not score as body line spacing."""
+        def cell(text, x0, x1, y0, y1, line):
+            return {
+                "text": text,
+                "role": "body",
+                "source": "body",
+                "page_index": 0,
+                "line_index": line,
+                "bbox": [x0, y0, x1, y1],
+                "page_width": 612.0,
+                "page_height": 792.0,
+                "dominant_size": 10.0,
+                "spans": [{"text": text, "size": 10.0}],
+                "formatting": {},
+            }
+
+        units = [
+            cell("Column Name", 72, 160, 100, 112, 0),
+            cell("Data Type", 170, 250, 100, 112, 1),
+            cell("Description", 260, 420, 100, 112, 2),
+            cell("Uid", 72, 160, 120, 132, 3),
+            cell("Integer", 170, 250, 120, 132, 4),
+            cell("NULL used as a lookup key", 260, 420, 120, 132, 5),
+            cell("Phone", 72, 160, 200, 212, 6),
+            cell("String", 170, 250, 200, 212, 7),
+            cell("Stores the contact number value", 260, 420, 200, 212, 8),
+        ]
+        _promote_pdf_table_cells(units)
+        self.assertTrue(any(unit.get("table_row") for unit in units))
+        collector = IssueCollector()
+        _check_spacing(units, {"line_spacing": 1.5}, CategoryStats(), collector)
+        self.assertNotIn("line_spacing", collector.items)
+
+    def test_header_frame_object_gap_skips_unmarked_cell_below(self):
+        """Object→paragraph must not flag a cell under a table header frame."""
+        header = {
+            "text": "",
+            "role": "figure",
+            "source": "body",
+            "page_index": 0,
+            "line_index": 0,
+            "bbox": [70.0, 90.0, 430.0, 140.0],
+            "page_width": 612.0,
+            "page_height": 792.0,
+            "has_drawing": True,
+            "spans": [],
+            "formatting": {},
+        }
+        cell = {
+            "text": "NULL used as a lookup key",
+            "role": "table",
+            "source": "table",
+            "table_row": True,
+            "page_index": 0,
+            "line_index": 1,
+            "bbox": [260.0, 150.0, 420.0, 162.0],
+            "page_width": 612.0,
+            "page_height": 792.0,
+            "dominant_size": 10.0,
+            "spans": [{"text": "NULL used as a lookup key", "size": 10.0}],
+            "formatting": {},
+        }
+        body = {
+            "text": "Body prose continues after the grid with enough words for spacing measurement here.",
+            "role": "body",
+            "source": "body",
+            "page_index": 0,
+            "line_index": 2,
+            "bbox": [72.0, 280.0, 540.0, 294.0],
+            "page_width": 612.0,
+            "page_height": 792.0,
+            "dominant_size": 12.0,
+            "spans": [{"text": "Body prose continues", "size": 12.0}],
+            "formatting": {},
+        }
+        units = [header, cell, body]
+        collector = IssueCollector()
+        _check_spacing(units, {"line_spacing": 1.5}, CategoryStats(), collector)
+        excerpts = [
+            (loc.get("excerpt") or "")
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        ]
+        self.assertTrue(all("NULL" not in excerpt for excerpt in excerpts))
+
 
 class PdfTitleUnderlineDetectionTests(unittest.TestCase):
     def test_title_only_stroke_marks_title_span_not_figure_label(self):

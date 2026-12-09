@@ -872,6 +872,110 @@ class PaginationTests(unittest.TestCase):
         self.assertNotIn(4, pages_flagged)
         self.assertNotIn(6, pages_flagged)
 
+    def test_same_position_flags_distant_split_chapter_numeral(self):
+        """CHAPTER label and numeral farther apart still must not count as a folio."""
+        def unit(text, page, y0, y1, x0=72, x1=220, **extra):
+            row = {
+                "text": text,
+                "bbox": [x0, y0, x1, y1],
+                "spans": [{"text": text, "size": 14, "font": "Times-Bold", "flags": 2**4}],
+                "page_index": page,
+                "line_index": 0,
+                "page_width": 612,
+                "page_height": 792,
+                "role": extra.get("role", "heading1"),
+                "formatting": {"bold": True},
+                "source": "body",
+            }
+            row.update({k: v for k, v in extra.items() if k != "role"})
+            return row
+
+        pages = []
+        for index in range(4):
+            lines = []
+            if index == 0:
+                lines.append({
+                    "text": "Title cover without a folio in the header band.",
+                    "bbox": [72, 200, 500, 220],
+                    "spans": [{"text": "title", "size": 12}],
+                    "page_index": 0,
+                    "line_index": 0,
+                    "page_width": 612,
+                    "page_height": 792,
+                    "source": "body",
+                })
+            elif index == 2:
+                lines.extend([
+                    unit("CHAPTER", 2, 90, 108, role="heading1"),
+                    unit("I", 2, 200, 218, x0=72, x1=95, role="body"),
+                    {
+                        "text": "INTRODUCTION",
+                        "bbox": [72, 240, 400, 258],
+                        "spans": [{"text": "INTRODUCTION", "size": 12}],
+                        "page_index": 2,
+                        "line_index": 2,
+                        "page_width": 612,
+                        "page_height": 792,
+                        "role": "heading1",
+                        "source": "body",
+                    },
+                    {
+                        "text": "Body prose on the chapter opener page with enough words to stay body.",
+                        "bbox": [72, 300, 540, 340],
+                        "spans": [{"text": "body", "size": 12}],
+                        "page_index": 2,
+                        "line_index": 3,
+                        "page_width": 612,
+                        "page_height": 792,
+                        "source": "body",
+                    },
+                ])
+            else:
+                lines.append({
+                    "text": str(index + 1),
+                    "bbox": [540, 40, 560, 52],
+                    "spans": [{"text": str(index + 1), "size": 12}],
+                    "page_index": index,
+                    "line_index": 0,
+                    "page_width": 612,
+                    "page_height": 792,
+                    "source": "body",
+                })
+                lines.append({
+                    "text": "Ordinary body page with a top-right folio and enough prose words here.",
+                    "bbox": [72, 200, 540, 240],
+                    "spans": [{"text": "body", "size": 12}],
+                    "page_index": index,
+                    "line_index": 1,
+                    "page_width": 612,
+                    "page_height": 792,
+                    "source": "body",
+                })
+            pages.append({"page_index": index, "width_points": 612, "height_points": 792, "lines": lines})
+
+        rules = {
+            "pagination": {
+                "position": "Top right",
+                "title_page": "Number shown",
+                "first_page_of_chapter": "Same position as other pages",
+                "preliminary_style": "IGNORE",
+            }
+        }
+        result = self.scan({"text": "", "metadata": {"format": "pdf"}, "pages": pages}, rules)
+        missing = [
+            issue
+            for issue in result["issues"]
+            if issue.get("issue_type") == "pagination_missing"
+        ]
+        pages_flagged = {
+            int(loc.get("page"))
+            for issue in missing
+            for loc in (issue.get("locations") or [])
+            if loc.get("page") is not None
+        }
+        self.assertIn(1, pages_flagged)
+        self.assertIn(3, pages_flagged)
+
 
 class HeadingAndSpacingTests(unittest.TestCase):
     def _doc(self, heading_bold=True, body=BODY):
