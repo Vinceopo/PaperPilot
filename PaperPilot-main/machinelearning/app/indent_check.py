@@ -960,6 +960,12 @@ def indent_prose_paragraphs(units: list[dict]) -> list[dict]:
             if not indented and not prev_short and not flush_para_gap:
                 current.append(unit)
                 continue
+            # Soft wraps (lowercase / unfinished previous) stay in the same
+            # paragraph even when PDF wrap jitter looks like a shallow indent —
+            # same gate as the flush branch so both paths share one rule.
+            if _looks_like_mid_sentence_continuation(unit, previous):
+                current.append(unit)
+                continue
             # New paragraph: indented after a short last line, gap, heading, or
             # full-width line (classic first-line indent with no extra spacing).
             if indented and (prev_short or large_gap or prev_heading or prev_full):
@@ -970,13 +976,8 @@ def indent_prose_paragraphs(units: list[dict]) -> list[dict]:
             # much-larger-than-pitch blank (keeps consistently unindented docs
             # as real multi-paragraph fails when blanks/shorts are present).
             # List wraps after a short marker line are NOT new body paragraphs.
-            # Mid-sentence starts after a short wrap (including capitalized MLA soft
-            # wraps) stay in the same paragraph — avoids 0-inch false positives.
             if not indented and (prev_short or flush_para_gap):
                 if _is_list_line(previous) or (current and _is_list_line(current[0])):
-                    current.append(unit)
-                    continue
-                if _looks_like_mid_sentence_continuation(unit, previous):
                     current.append(unit)
                     continue
                 # Keep Label: value field rows in one block (CV/form) so majority

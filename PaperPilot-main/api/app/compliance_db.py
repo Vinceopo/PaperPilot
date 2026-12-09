@@ -28,7 +28,8 @@ from app.firebase_admin_app import firebase_admin_app
 
 ROOT = "/paperpilot"
 _RESPONSE_PARSED_LIMIT = 2_500_000
-# Thesis free-tier guard: keep only the newest committed versions per manuscript.
+# Free-tier storage guard: keep only the newest committed versions per manuscript.
+# Paid plans keep full history (Premium/Pro advertise unlimited version history).
 _MAX_COMMITTED_VERSIONS = 3
 
 
@@ -676,8 +677,26 @@ def _release_unscanned_versions(owner_uid: str, manuscript_id: str) -> dict:
     return versions
 
 
+def _scan_ids_for_version(owner_uid: str, version_id: str) -> list[str]:
+    """Scan ids linked to one manuscript version (shallow scan index walk)."""
+    scan_ids = _reference(f"{ROOT}/compliance_scans/{owner_uid}").get(shallow=True) or {}
+    matched: list[str] = []
+    for scan_id in scan_ids if isinstance(scan_ids, dict) else {}:
+        base = f"{ROOT}/compliance_scans/{owner_uid}/{scan_id}"
+        if _reference(f"{base}/manuscript_version_id").get() != version_id:
+            continue
+        matched.append(str(scan_id))
+    return matched
+
+
 def _prune_old_committed_versions(owner_uid: str, manuscript_id: str) -> None:
-    """Keep only the newest N committed versions (plus any pending uploads)."""
+    """Free plan only: keep the newest N committed versions (plus pending uploads).
+
+    Paid plans keep every committed version. When free history is trimmed, linked
+    scans are removed too so My Manuscripts cannot show openable ghost summaries.
+    """
+    if is_paid_tier(subscription_snapshot(owner_uid)["tier"]):
+        return
     metas = _list_version_metas(owner_uid, manuscript_id)
     committed = [
         (vid, row)
@@ -689,10 +708,22 @@ def _prune_old_committed_versions(owner_uid: str, manuscript_id: str) -> None:
     committed.sort(key=lambda item: int(item[1].get("version_number") or 0), reverse=True)
     keep = {vid for vid, _ in committed[:_MAX_COMMITTED_VERSIONS]}
     versions_ref = _reference(f"{ROOT}/manuscript_versions/{owner_uid}/{manuscript_id}")
+    removed_scans: list[str] = []
     for vid, _row in committed[_MAX_COMMITTED_VERSIONS:]:
         if vid in keep:
             continue
+        linked = _scan_ids_for_version(owner_uid, vid)
+        # Running scans must finish (or fail) before the version can be dropped.
+        if any(
+            _reference(f"{ROOT}/compliance_scans/{owner_uid}/{scan_id}/status").get() == "running"
+            for scan_id in linked
+        ):
+            continue
+        for scan_id in linked:
+            _delete_scan(owner_uid, scan_id)
+            removed_scans.append(scan_id)
         versions_ref.child(vid).delete()
+    _mark_scans_deleted(owner_uid, removed_scans)
 
 
 def commit_version(owner_uid: str, manuscript_id: str, version_id: str) -> None:
@@ -1087,14 +1118,20 @@ def is_current_version(owner_uid: str, manuscript_id: str, version_id: str) -> b
 
 
 def assert_version_readable(owner_uid: str, manuscript_id: str, version_id: str) -> None:
-    """Free users may read the current version or a pending upload; older history needs Premium/Pro."""
+    """Free users may read the current version or a pending upload; older history needs Premium/Pro.
+
+    Paid users may open a scan even when its version row was removed by an older
+    free-tier storage prune — the compliance scan record is the source of truth.
+    """
     manuscript = _reference(f"{ROOT}/manuscripts/{owner_uid}/{manuscript_id}").get()
-    version = _reference(f"{ROOT}/manuscript_versions/{owner_uid}/{manuscript_id}/{version_id}").get()
-    if not isinstance(manuscript, dict) or not isinstance(version, dict):
+    if not isinstance(manuscript, dict):
         raise LookupError("Manuscript version not found.")
     sub = subscription_snapshot(owner_uid)
     if is_paid_tier(sub["tier"]):
         return
+    version = _reference(f"{ROOT}/manuscript_versions/{owner_uid}/{manuscript_id}/{version_id}").get()
+    if not isinstance(version, dict):
+        raise LookupError("Manuscript version not found.")
     if manuscript.get("current_version_id") == version_id or bool(version.get("pending")):
         return
     raise UpgradeRequired(sub["tier"], sub["limit"], sub["used"], feature=True)

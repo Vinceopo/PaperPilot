@@ -2177,6 +2177,59 @@ class PersistenceTests(FirebaseTestCase):
         compliance_db.assert_version_readable("owner", mid, v1["id"])
         compliance_db.assert_version_readable("owner", mid, v2["id"])
 
+    def test_premium_keeps_full_version_history_beyond_free_cap(self):
+        self._activate()
+        mechanics = self.mechanics()
+        versions = []
+        scans = []
+        for name in ("a.docx", "b.docx", "c.docx", "d.docx", "e.docx"):
+            version, scan = self._version_with_scan(mechanics, name)
+            versions.append(version)
+            scans.append(scan)
+        mid = versions[0]["manuscript_id"]
+        metas = compliance_db._list_version_metas("owner", mid)
+        self.assertEqual(len(metas), 5)
+        for scan in scans:
+            self.assertIsNotNone(compliance_db.get_scan("owner", scan["id"]))
+            compliance_db.assert_version_readable("owner", mid, scan["manuscript_version_id"])
+
+    def test_free_prune_removes_old_versions_and_their_scans(self):
+        # Create past the free scan cap while paid, then prune as Free.
+        self._activate()
+        mechanics = self.mechanics()
+        versions = []
+        scans = []
+        for name in ("a.docx", "b.docx", "c.docx", "d.docx"):
+            version, scan = self._version_with_scan(mechanics, name)
+            versions.append(version)
+            scans.append(scan)
+        mid = versions[0]["manuscript_id"]
+        self.assertEqual(len(compliance_db._list_version_metas("owner", mid)), 4)
+        compliance_db._drop_paid_access("owner", status="canceled", end_premium=True)
+        compliance_db._prune_old_committed_versions("owner", mid)
+        metas = compliance_db._list_version_metas("owner", mid)
+        self.assertEqual(len(metas), compliance_db._MAX_COMMITTED_VERSIONS)
+        self.assertNotIn(versions[0]["id"], metas)
+        self.assertIsNone(compliance_db.get_scan("owner", scans[0]["id"]))
+        self.assertIn(scans[0]["id"], compliance_db.deleted_scan_ids("owner"))
+        for version, scan in zip(versions[1:], scans[1:]):
+            self.assertIn(version["id"], metas)
+            self.assertIsNotNone(compliance_db.get_scan("owner", scan["id"]))
+
+    def test_premium_can_read_scan_after_version_row_removed(self):
+        """Recover opens when an older prune deleted the version row but left the scan."""
+        mechanics = self.mechanics()
+        version, scan = self._version_with_scan(mechanics, "a.docx")
+        mid = version["manuscript_id"]
+        compliance_db._reference(
+            f"/paperpilot/manuscript_versions/owner/{mid}/{version['id']}"
+        ).delete()
+        with self.assertRaises(LookupError):
+            compliance_db.assert_version_readable("owner", mid, version["id"])
+        self._activate()
+        compliance_db.assert_version_readable("owner", mid, version["id"])
+        self.assertIsNotNone(compliance_db.get_scan("owner", scan["id"]))
+
     def _version_with_scan(self, mechanics, filename):
         version, _ = compliance_db.create_version(
             "owner", "Thesis", mechanics["id"], filename, "docx", "text", self.parsed(), None,

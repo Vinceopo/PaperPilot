@@ -2969,11 +2969,21 @@ def _mark_object_interior_text_roles(units: list[dict]) -> None:
             if int(unit.get("page_index") or 0) != page:
                 continue
             role = unit.get("role") or "body"
-            if role in {"pagination", "toc", "empty"}:
+            # Captions (labels + continuations) stay under Captions checks — never
+            # demote into table/figure when a padded object bbox engulfs the line.
+            if role in {"pagination", "toc", "empty", "caption"}:
                 continue
             if _is_heading_role(role):
                 continue
-            if not (unit.get("text") or "").strip() or not _has_box(unit):
+            text = (unit.get("text") or "").strip()
+            if not text or not _has_box(unit):
+                continue
+            if (
+                TABLE_LABEL_RE.match(text)
+                or FIGURE_LABEL_RE.match(text)
+                or TABLE_CAPTION_RE.match(text)
+                or FIGURE_CAPTION_RE.match(text)
+            ) and not _is_caption_prose_reference(text):
                 continue
             if not _text_inside_spacing_object(unit, objects):
                 continue
@@ -4021,7 +4031,275 @@ def _pdf_typical_gaps(units: list[dict]) -> dict[int, float]:
     return {page: sorted(gaps)[len(gaps) // 2] for page, gaps in by_page.items() if gaps}
 
 
-def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]) -> bool:
+def _line_looks_like_paragraph_end(text: str) -> bool:
+    """True when a line ends like a finished sentence / citation (not mid-wrap wording).
+
+    End-of-line punctuation is only a cue. A trailing period after a short or
+    numeric token (relative to other words on the same line) is treated as a
+    false end — abbreviations, decimals, ``et al.`` — with no fixed word lists.
+
+    A trailing bibliographic marker (``[n]`` / ``(Author, year)``) still ends the
+    clause even when an abbreviation period appears earlier on the same line.
+    """
+    raw = " ".join(str(text or "").split()).strip()
+    if not raw:
+        return False
+    # Citation markers at EOL terminate the clause on their own (IEEE ``[1]``,
+    # APA ``(Name, 2021)``), including after ``et al.``.
+    if re.search(r"(?:\[[^\]]{1,12}\]|\([^)]{3,80}\))\s*$", raw):
+        return True
+    # Sentence end, optional closing quotes/brackets.
+    match = re.search(
+        r"([.?!])[\"'`”’)\]]*\s*$",
+        raw,
+    )
+    if not match:
+        return False
+    before = raw[: match.start(1)]
+    token_m = re.search(r"([A-Za-z0-9]+)\s*$", before)
+    if not token_m:
+        return True
+    token = token_m.group(1)
+    if re.fullmatch(r"\d+", token):
+        return False
+    # Abbreviation-like false end: token before '.' is short vs this line's own
+    # prior words (e.g. ``al.``, ``eg.``). Ordinary last words stay ends.
+    if match.group(1) == "." and token.isalpha():
+        alpha_tokens = re.findall(r"[A-Za-z]+", before)
+        if len(alpha_tokens) >= 2:
+            prior_lengths = sorted(len(t) for t in alpha_tokens[:-1])
+            median_len = prior_lengths[len(prior_lengths) // 2]
+            if median_len > 0 and len(token) * 2 <= median_len:
+                return False
+    return True
+
+
+def _line_ink_width(unit: dict) -> float | None:
+    if not _has_box(unit):
+        return None
+    width = float(unit["bbox"][2]) - float(unit["bbox"][0])
+    return width if width > 0 else None
+
+
+def _body_line_width_stats(units: list[dict]) -> dict[str, float | None]:
+    """Document-derived ink-width median / MAD for shortness checks (no fixed pt)."""
+    widths: list[float] = []
+    for unit in units:
+        if not _is_prose_body(unit):
+            continue
+        if not (unit.get("text") or "").strip():
+            continue
+        width = _line_ink_width(unit)
+        if width is not None:
+            widths.append(width)
+    if not widths:
+        return {"median": None, "mad": None}
+    ordered = sorted(widths)
+    mid = len(ordered) // 2
+    median = (
+        float(ordered[mid])
+        if len(ordered) % 2
+        else 0.5 * (float(ordered[mid - 1]) + float(ordered[mid]))
+    )
+    deviations = sorted(abs(w - median) for w in ordered)
+    dmid = len(deviations) // 2
+    mad = (
+        float(deviations[dmid])
+        if len(deviations) % 2
+        else 0.5 * (float(deviations[dmid - 1]) + float(deviations[dmid]))
+    )
+    return {"median": median, "mad": mad}
+
+
+def _line_is_visibly_short(unit: dict, width_stats: dict | None) -> bool:
+    """True when ink width is below the document band and the line leaves a right gap.
+
+    Flush-right / right-packed lines often have smaller ink width than flush-left
+    peers; without a trailing gap they are not left-aligned paragraph tails.
+    """
+    if not width_stats:
+        return False
+    median = width_stats.get("median")
+    mad = width_stats.get("mad")
+    width = _line_ink_width(unit)
+    if median is None or mad is None or width is None:
+        return False
+    if float(mad) <= 0:
+        return False
+    if width > float(median) - float(mad):
+        return False
+    _left_gap, right_gap, span = _column_gaps(unit)
+    tol = _alignment_geom_tol(_dominant_size(unit) or _unit_font_pt(unit), span)
+    # Reaches the right edge (full measure or right-packed) → not a left short tail.
+    if right_gap <= max(3.0 * tol, 0.08 * span):
+        return False
+    return True
+
+
+def _line_is_right_packed_tail(unit: dict, width_stats: dict | None) -> bool:
+    """True when ink is clearly short, flush-right, and clearly inset on the left.
+
+    That geometry is the normal last line of a right-aligned paragraph. It must
+    count as finished so the next differently placed block can start — left-gap
+    shortness alone excludes flush-right lines on purpose.
+
+    Near-median flush-right rows are common mid-paragraph in right-aligned
+    blocks; require a clearer shortfall than ``median - mad`` so those rows are
+    not treated as paragraph tails.
+    """
+    if not width_stats or not _has_box(unit):
+        return False
+    median = width_stats.get("median")
+    mad = width_stats.get("mad")
+    width = _line_ink_width(unit)
+    if median is None or mad is None or width is None:
+        return False
+    if float(mad) <= 0:
+        return False
+    short_band = float(median) - max(float(mad), 0.12 * float(median))
+    if width > short_band:
+        return False
+    left_gap, right_gap, span = _column_gaps(unit)
+    tol = _alignment_geom_tol(_dominant_size(unit) or _unit_font_pt(unit), span)
+    if right_gap > tol:
+        return False
+    if left_gap <= max(2.0 * tol, 0.08 * span):
+        return False
+    return True
+
+
+def _line_is_near_full_ambiguous(unit: dict) -> bool:
+    """True when both edges are near the column — weak left/justify/right-body cue."""
+    if not _has_box(unit):
+        return False
+    left_gap, right_gap, span = _column_gaps(unit)
+    tol = _alignment_geom_tol(_dominant_size(unit) or _unit_font_pt(unit), span)
+    edge = max(2.0 * tol, 0.08 * span)
+    return left_gap <= edge and right_gap <= edge
+
+
+def _line_looks_finished(unit: dict, width_stats: dict | None = None) -> bool:
+    """Previous line looks finished: sentence/citation end, left short, or right-packed tail."""
+    if _line_looks_like_paragraph_end(unit.get("text") or ""):
+        return True
+    if _line_is_visibly_short(unit, width_stats):
+        return True
+    return _line_is_right_packed_tail(unit, width_stats)
+
+
+def _line_placement_signature(unit: dict) -> str | None:
+    """Weak left/center/right placement for one line from its own column geometry.
+
+    Uses only this unit's bbox + column (Rule #1). ``None`` means ambiguous —
+    never invent a break or highlight split from weak evidence. Does not encode
+    any expected mechanics rule.
+    """
+    if not _has_box(unit):
+        return None
+    column = unit.get("column")
+    if not column or len(column) < 2:
+        width = float(unit.get("page_width") or 612)
+        column = (0.0, width)
+    return _pdf_alignment(
+        unit["bbox"],
+        (float(column[0]), float(column[1])),
+        font_size=_dominant_size(unit) or _unit_font_pt(unit),
+    )
+
+
+def _placement_segment_break(
+    previous: dict,
+    unit: dict,
+    nxt: dict | None = None,
+    *,
+    width_stats: dict | None = None,
+    prior: dict | None = None,
+) -> bool:
+    """Confirmed left/center/right placement break for scoring and highlights.
+
+    A one-line placement flip never breaks. Break when the previous line looks
+    finished (sentence end or document-short), the new placement persists onto
+    the following line, or this is a terminal boundary after an established
+    previous placement (no following line to confirm persistence). Returning to
+    the placement that already preceded a one-line flip is not persistence.
+    """
+    prev_placement = _line_placement_signature(previous)
+    curr_placement = _line_placement_signature(unit)
+    if (
+        prev_placement not in {"left", "center", "right"}
+        or curr_placement not in {"left", "center", "right"}
+        or prev_placement == curr_placement
+    ):
+        return False
+
+    def _flip_recovery() -> bool:
+        """True when curr resumes prior placement after a one-line mid-wrap flip."""
+        if nxt is None or prior is None:
+            return False
+        if _line_placement_signature(nxt) != curr_placement:
+            return False
+        if _line_placement_signature(prior) != curr_placement:
+            return False
+        # Near-full "left" rows around a clear right/center line are often body
+        # rows of that right/center block — not a left-paragraph flip recovery.
+        if (
+            curr_placement == "left"
+            and prev_placement in {"right", "center"}
+            and (
+                _line_is_near_full_ambiguous(prior)
+                or _line_is_near_full_ambiguous(unit)
+            )
+        ):
+            return False
+        return True
+
+    text_finished = _line_looks_like_paragraph_end(previous.get("text") or "")
+    if text_finished:
+        return True
+    if _line_is_visibly_short(previous, width_stats) or _line_is_right_packed_tail(
+        previous, width_stats
+    ):
+        # Geometry-only "finished" still yields to true one-line flip recovery.
+        if _flip_recovery():
+            return False
+        return True
+    if nxt is not None and _line_placement_signature(nxt) == curr_placement:
+        if _flip_recovery():
+            return False
+        return True
+    # End of the contiguous unit list: an established prior placement means the
+    # current line starts a new segment (e.g. right block then a final center).
+    if nxt is None:
+        prior_placement = _line_placement_signature(prior) if prior is not None else None
+        if prior is None or prior_placement in {None, prev_placement}:
+            return True
+    return False
+
+
+def _next_prose_body_unit(units: list[dict], start_index: int) -> dict | None:
+    """Next contiguous prose body line after ``start_index``, or None if interrupted."""
+    for index in range(start_index, len(units)):
+        candidate = units[index]
+        if candidate.get("role") == "pagination" or (candidate.get("source") or "body") in {
+            "header",
+            "footer",
+        }:
+            continue
+        text = (candidate.get("text") or "").strip()
+        if not text or not _is_prose_body(candidate):
+            return None
+        return candidate
+    return None
+
+
+def _starts_paragraph(
+    unit: dict,
+    previous: dict,
+    typical_gaps: dict[int, float],
+    nxt: dict | None = None,
+    width_stats: dict | None = None,
+    prior: dict | None = None,
+) -> bool:
     if unit.get("paragraph_index") is not None and previous.get("paragraph_index") is not None:
         return unit["paragraph_index"] != previous["paragraph_index"]
     if unit.get("soft_wrap_continuation"):
@@ -4033,11 +4311,14 @@ def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]
     size = _dominant_size(unit)
     tol = _alignment_geom_tol(size, span)
     prev_tol = _alignment_geom_tol(_dominant_size(previous), prev_span)
-    right_flush = right_gap <= tol
-    prev_right_flush = prev_right_gap <= prev_tol
     centered = (
         abs(left_gap - right_gap) <= tol
         and min(left_gap, right_gap) > max(2.0 * tol, 0.08 * span)
+    )
+    # Placement changes only when confirmed (finished previous line or persistent
+    # new placement). Never on a one-line flip mid-wrap.
+    placement_break = _placement_segment_break(
+        previous, unit, nxt, width_stats=width_stats, prior=prior
     )
     # Real first-line indents are ~0.3"+. A 9pt nudge is normal PDF wrap jitter and
     # must not open a new paragraph (that false-flags mid-paragraph indent).
@@ -4047,11 +4328,12 @@ def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]
     max_first_indent = max(0.75 * PT_PER_INCH, 0.22 * span)
     prev_short = prev_right_gap > max(3.0 * prev_tol, 0.12 * prev_span)
     prev_at_body_left = prev_left_gap <= max(prev_tol, 0.08 * prev_span)
-    # Ragged-right deep inset starts a paragraph. Right-flush modest inset alone
-    # does not — that would shred right-aligned blocks into single-line fragments.
-    indented = deep_left and not right_flush and not centered
+    prev_ended = _line_looks_like_paragraph_end(previous.get("text") or "")
+    # Do NOT start a paragraph from deep_left alone — PDF left-edge jitter mid-line
+    # (e.g. "correction…") was shredding real body paragraphs into single-line shards.
+    indented = False
     # Justified/left body: previous row ended short on the body left edge, and this
-    # line opens with a modest first-line indent (right-flush when justified).
+    # line opens with a first-line indent (right-flush when justified).
     if (
         prev_short
         and prev_at_body_left
@@ -4060,20 +4342,32 @@ def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]
         and not centered
     ):
         indented = True
-    # Continuing a right-aligned block: both lines meet the column right.
-    if deep_left and right_flush and prev_right_flush and not (
-        prev_short and prev_at_body_left and left_gap <= max_first_indent
+    # Full-width previous line that still ends a sentence/citation, then a real indent.
+    elif (
+        prev_ended
+        and deep_left
+        and left_gap <= max_first_indent
+        and not centered
+        and left_gap > max(0.35 * PT_PER_INCH, 0.05 * span)
     ):
-        indented = False
+        indented = True
+    # Short previous sentence at the body left, next line flush (some paras omit indent).
+    elif prev_short and prev_at_body_left and prev_ended and not centered:
+        indented = True
     typical = typical_gaps.get(unit["page_index"])
     gap = unit["bbox"][1] - previous["bbox"][1] if unit["page_index"] == previous["page_index"] else None
-    # Large vertical gap is a real paragraph break. A short previous line alone is not —
-    # soft wraps and ragged last visual rows often leave a right gap without ending the para.
-    large_gap = bool(typical and gap is not None and gap > 1.3 * typical)
+    # Blank-line / section gaps only. ~1.3× median often is just looser body leading on
+    # the same page (Rule #1: derive from page pitch, do not treat mild stretch as a break).
+    size_pt = float(size or 12.0) or 12.0
+    large_gap = bool(
+        typical
+        and gap is not None
+        and gap > max(1.55 * float(typical), float(typical) + 0.55 * size_pt)
+    )
     if unit["page_index"] != previous["page_index"]:
         # Soft wraps across a page break sit at the body edge; only a real indent starts a para.
-        return indented
-    if indented or large_gap:
+        return indented or placement_break
+    if indented or large_gap or placement_break:
         return True
     return False
 
@@ -4081,9 +4375,10 @@ def _starts_paragraph(unit: dict, previous: dict, typical_gaps: dict[int, float]
 def _prose_paragraphs(units: list[dict]) -> list[list[dict]]:
     """Body-text paragraphs, built the same way for Word files and PDFs."""
     typical_gaps = _pdf_typical_gaps(units)
+    width_stats = _body_line_width_stats(units)
     paragraphs: list[list[dict]] = []
     current: list[dict] = []
-    for unit in units:
+    for index, unit in enumerate(units):
         text = (unit.get("text") or "").strip()
         if unit.get("role") == "pagination" or (unit.get("source") or "body") in {"header", "footer"}:
             continue
@@ -4092,7 +4387,16 @@ def _prose_paragraphs(units: list[dict]) -> list[list[dict]]:
                 paragraphs.append(current)
                 current = []
             continue
-        if current and _starts_paragraph(unit, current[-1], typical_gaps):
+        nxt = _next_prose_body_unit(units, index + 1)
+        prior = current[-2] if len(current) >= 2 else None
+        if current and _starts_paragraph(
+            unit,
+            current[-1],
+            typical_gaps,
+            nxt=nxt,
+            width_stats=width_stats,
+            prior=prior,
+        ):
             paragraphs.append(current)
             current = []
         current.append(unit)
@@ -5211,13 +5515,42 @@ def _alignment_split_on_objects(
     return chunks
 
 
-def _alignment_contiguous_highlight_units(
-    text_units: list[dict],
-    anchor: dict,
-) -> list[dict]:
-    """Keep the highlight on one contiguous text cluster containing ``anchor``.
+def _alignment_scoring_blocks(
+    object_block: list[dict],
+    segments: list[list[dict]],
+) -> list[list[dict]]:
+    """Choose whole-paragraph vs placement segments for one alignment decision.
 
-    Never bridge a large vertical gap (figures/pictures between wrapped text).
+    Keep the whole block when segments do not expose two different hard
+    alignments — near-full right/center rows often look ``left`` per line and
+    would otherwise become undetermined shards.
+    """
+    if not object_block:
+        return []
+    if not segments:
+        return [object_block]
+    if len(segments) == 1:
+        return segments
+    hard_labels = {
+        label
+        for segment in segments
+        for label in [_classify_paragraph_block_alignment(segment)]
+        if label in {"left", "right", "center", "justify"}
+    }
+    if len(hard_labels) >= 2:
+        return [segment for segment in segments if segment]
+    return [object_block]
+
+
+def _alignment_placement_segments(
+    text_units: list[dict],
+    *,
+    width_stats: dict | None = None,
+) -> list[list[dict]]:
+    """Split body lines into contiguous placement segments for scoring and highlights.
+
+    Same break rules as paragraph placement: confirmed left/center/right changes,
+    page changes, and large vertical gaps. One-line placement flips stay together.
     """
     if not text_units:
         return []
@@ -5229,18 +5562,46 @@ def _alignment_contiguous_highlight_units(
             float(unit["bbox"][0]),
         ),
     )
+    stats = width_stats if width_stats is not None else _body_line_width_stats(text_units)
     clusters: list[list[dict]] = [[ordered[0]]]
-    for prev, nxt in zip(ordered, ordered[1:]):
-        same_page = int(prev.get("page_index") or 0) == int(nxt.get("page_index") or 0)
+    for index in range(len(ordered) - 1):
+        prev = ordered[index]
+        curr = ordered[index + 1]
+        same_page = int(prev.get("page_index") or 0) == int(curr.get("page_index") or 0)
         if not same_page:
-            clusters.append([nxt])
+            clusters.append([curr])
             continue
-        gap = float(nxt["bbox"][1]) - float(prev["bbox"][3])
+        look_ahead = ordered[index + 2] if index + 2 < len(ordered) else None
+        prior = ordered[index - 1] if index >= 1 else None
+        if _placement_segment_break(
+            prev, curr, look_ahead, width_stats=stats, prior=prior
+        ):
+            clusters.append([curr])
+            continue
+        gap = float(curr["bbox"][1]) - float(prev["bbox"][3])
         prev_h = max(1.0, float(prev["bbox"][3]) - float(prev["bbox"][1]))
         if gap > max(2.8 * prev_h, 36.0):
-            clusters.append([nxt])
+            clusters.append([curr])
         else:
-            clusters[-1].append(nxt)
+            clusters[-1].append(curr)
+    return clusters
+
+
+def _alignment_contiguous_highlight_units(
+    text_units: list[dict],
+    anchor: dict,
+    *,
+    width_stats: dict | None = None,
+) -> list[dict]:
+    """Keep the highlight on one contiguous text cluster containing ``anchor``.
+
+    Never bridge a large vertical gap (figures/pictures between wrapped text).
+    Subdivide at confirmed placement changes (same shared rule as scoring) — never
+    merge across scored units; never split on a one-line placement flip.
+    """
+    clusters = _alignment_placement_segments(text_units, width_stats=width_stats)
+    if not clusters:
+        return []
     anchor_id = id(anchor)
     for cluster in clusters:
         if any(id(unit) == anchor_id for unit in cluster):
@@ -5406,7 +5767,18 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
             continue
 
         # Figure/table between lines → separate paragraphs (never one shared issue/bbox).
-        blocks = _alignment_split_on_objects(paragraph, units=units) or [paragraph]
+        object_blocks = _alignment_split_on_objects(paragraph, units=units) or [paragraph]
+        # Placement segments separate fused right/center/left runs for scoring and
+        # highlights — but only when at least two segments hard-classify to
+        # different alignments. Weak per-line labels inside one coherent block
+        # must not shred it into undetermined shards.
+        blocks: list[list[dict]] = []
+        for object_block in object_blocks:
+            text_rows = _alignment_text_units(object_block)
+            segments = _alignment_placement_segments(text_rows) if text_rows else []
+            blocks.extend(
+                _alignment_scoring_blocks(object_block, segments)
+            )
         for block in blocks:
             if not block:
                 continue
@@ -5460,7 +5832,7 @@ def _check_alignment(units: list[dict], rules: dict, stats: CategoryStats, colle
                 f"-P{opener.get('paragraph_index')}"
                 f"-n{len(block)}"
             )
-            # One block decision → one location. Never merge with another paragraph.
+            # One segment decision → one location. Never merge with another placement.
             anchor, location = _alignment_issue_anchor_and_location(
                 block,
                 evidence,
@@ -6249,6 +6621,22 @@ _TEMPLATE_CAPTION_LABEL_RE = re.compile(
     r"\s*[:.\-\u2013]?\s*(.*)$"
 )
 
+# Whole-line prose label slots only ("Table and its number", "Figure number").
+# Must not match instructional sentences ("Table number in bold, title on the next line").
+_PROSE_CAPTION_LABEL_RE = re.compile(
+    r"(?i)^\s*(table|figure|fig\.?)\s+"
+    r"(?:"
+    r"and\s+its\s+(?:number|name|label)"
+    r"|with\s+its\s+(?:number|name|label)"
+    r"|its\s+(?:number|name|label)"
+    r"|(?:numbers?|names?|labels?)"
+    r")"
+    r"\s*[:.\-\u2013]?\s*"
+    r"(<\s*(?:bold|italic|underlin(?:e|ed))"
+    r"(?:\s*,\s*(?:bold|italic|underlin(?:e|ed)))*\s*>)?"
+    r"\s*$"
+)
+
 
 def _caption_template_label_match(line: str) -> re.Match | None:
     text = (line or "").strip()
@@ -6256,6 +6644,7 @@ def _caption_template_label_match(line: str) -> re.Match | None:
         return None
     return (
         _TEMPLATE_CAPTION_LABEL_RE.match(text)
+        or _PROSE_CAPTION_LABEL_RE.match(text)
         or TABLE_LABEL_RE.match(text)
         or FIGURE_LABEL_RE.match(text)
     )
@@ -6281,6 +6670,12 @@ def _caption_template_inline_title(match: re.Match) -> str:
     return raw
 
 
+def _is_caption_title_rule_line(line: str) -> bool:
+    """True when a Format Field line is a caption-title slot (not label+number alone)."""
+    low = " ".join(str(line or "").lower().split())
+    return bool(low and re.search(r"\btitles?\b", low))
+
+
 def _structure_from_template_lines(lines: list[str]) -> str | None:
     """A/B/C from a layout template that uses separate lines (or a split Format Field list)."""
     parts = [str(line or "").strip() for line in lines if str(line or "").strip()]
@@ -6289,13 +6684,18 @@ def _structure_from_template_lines(lines: list[str]) -> str | None:
     first_m = _caption_template_label_match(parts[0])
     second_m = _caption_template_label_match(parts[1])
     if first_m and not second_m:
-        # "Table <name[1..n]>" then "TABLE TITLE"
-        if not _caption_template_inline_title(first_m):
+        # "Table <name[1..n]>" / "Table and its number" then a title line
+        if _caption_template_inline_title(first_m):
+            return CAPTION_LINE_ONE
+        # Companion must be a title slot — placement-only bullets stay unset.
+        if _is_caption_title_rule_line(parts[1]):
             return CAPTION_LINE_LABEL_TITLE
-        return CAPTION_LINE_ONE
+        return None
     if second_m and not first_m:
-        # "TABLE TITLE" then "Table <name[1..n]>"
-        return CAPTION_LINE_TITLE_LABEL
+        # Title line then "Table <name[1..n]>" / "Table and its number"
+        if _is_caption_title_rule_line(parts[0]):
+            return CAPTION_LINE_TITLE_LABEL
+        return None
     return None
 
 
@@ -7391,6 +7791,51 @@ def _citation_marker_families(text: str) -> set[str]:
     return found
 
 
+def _citation_family_phrase(family: str) -> str:
+    """Human label for a marker family — describes markers, not the whole paper."""
+    key = str(family or "").strip().lower()
+    if key == "mla":
+        return "MLA-style"
+    if key == "numeric":
+        return "numeric (IEEE-style)"
+    if key == "apa":
+        return "author-year (APA-style)"
+    return key or "unknown"
+
+
+def _citation_format_why(style: str, wrong_families: set[str]) -> tuple[str, str, str]:
+    """summary, explanation, measured_value for a citation_format hit.
+
+    Wording names marker families only (no 'this paper is MLA' overclaim).
+    """
+    style_name = str(style or "").strip().upper() or "required"
+    ordered = sorted(wrong_families)
+    phrases = [_citation_family_phrase(item) for item in ordered]
+    if not phrases:
+        measured = ""
+        explanation = (
+            f"In-text marker syntax does not match the uploaded {style_name} format. "
+            "This check compares citation marker syntax only; it does not validate sources."
+        )
+    elif len(phrases) == 1:
+        measured = ordered[0]
+        explanation = (
+            f"This line uses a {phrases[0]} in-text marker, which does not match "
+            f"the uploaded {style_name} format. "
+            "This check compares citation marker syntax only; it does not validate sources."
+        )
+    else:
+        measured = ", ".join(ordered)
+        joined = ", ".join(phrases[:-1]) + f" and {phrases[-1]}"
+        explanation = (
+            f"This line uses {joined} in-text markers, which do not match "
+            f"the uploaded {style_name} format. "
+            "This check compares citation marker syntax only; it does not validate sources."
+        )
+    summary = f"In-text markers do not follow the uploaded {style_name} format."
+    return summary, explanation, measured
+
+
 def _check_citations(
     units: list[dict],
     text: str,
@@ -7447,14 +7892,20 @@ def _check_citations(
             stats.observe(not wrong)
         if not wrong:
             continue
+        summary, explanation, measured = _citation_format_why(style, wrong)
         collector.add(
             "citation_format",
             "moderate",
             "Citation format does not match the uploaded style",
-            f"In-text markers do not follow the uploaded {style} format.",
-            "This check compares citation marker syntax only; it does not validate sources or citation content.",
+            summary,
+            explanation,
             f"Reformat in-text citations using {style} conventions.",
-            _unit_location(unit, "Citations"),
+            _unit_location(
+                unit,
+                "Citations",
+                measured=measured or None,
+                expected=style,
+            ),
         )
 
     format_pins = {

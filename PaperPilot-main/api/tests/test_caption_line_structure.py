@@ -78,6 +78,37 @@ class CaptionLineStructureParseTests(unittest.TestCase):
             CAPTION_LINE_TITLE_LABEL,
         )
 
+    def test_prose_two_line_list_label_then_title(self):
+        """Plain Format Fields (no <number[…]> tags) still mean title on the next line."""
+        for wording in (
+            ["Table and its number", "Table Title"],
+            ["Figure and its number", "Figure Title"],
+            ["Table number", "Title"],
+            "Table and its number\nTable Title",
+        ):
+            self.assertEqual(
+                _parse_caption_line_structure(wording),
+                CAPTION_LINE_LABEL_TITLE,
+                wording,
+            )
+
+    def test_prose_two_line_list_title_then_label(self):
+        for wording in (
+            ["Table Title", "Table and its number"],
+            ["Figure Title", "Figure number"],
+        ):
+            self.assertEqual(
+                _parse_caption_line_structure(wording),
+                CAPTION_LINE_TITLE_LABEL,
+                wording,
+            )
+
+    def test_prose_label_plus_placement_only_stays_unset(self):
+        """Label line + placement bullet must not invent a two-line structure."""
+        self.assertIsNone(
+            _parse_caption_line_structure(["Table and its number", "above the table"])
+        )
+
     def test_schema_unclosed_number_tag_still_one_line_for_figures_and_tables(self):
         """Format-field schemas often omit '>' before ': Title <bold…>' — still one_line."""
         for wording in (
@@ -135,6 +166,96 @@ class CaptionLineStructureCheckTests(unittest.TestCase):
         _check_captions(units, rules, collector, stats)
         types = {issue["issue_type"] for issue in collector.result()}
         self.assertIn("table_caption_line_structure", types)
+
+    def test_prose_two_line_fields_flag_one_line_caption(self):
+        """Split Format Fields (label line + title line) must flag glued one-line captions."""
+        rules = {
+            "table_layout_requirements": ["Table and its number", "Table Title"],
+        }
+        units = [_unit("Table 1 Measured Results", line_index=0)]
+        collector = IssueCollector()
+        stats = CategoryStats()
+        _check_captions(units, rules, collector, stats)
+        types = {issue["issue_type"] for issue in collector.result()}
+        self.assertIn("table_caption_line_structure", types)
+        self.assertGreaterEqual(stats.failed, 1)
+
+    def test_one_line_table_caption_still_flagged_when_inside_table_bbox(self):
+        """Padded table regions must not demote Table N labels out of Captions checks."""
+        from app.compliance import _annotate_roles
+
+        rules = {
+            "table_layout_requirements": ["Table <name[1..n]>\nTABLE TITLE"],
+            "font": {"body_size": 11},
+        }
+        units = [
+            {
+                **_unit("Table 1.2 COMPARATIVE MATRIX CONT'D", line_index=0),
+                "role": "body",
+                "bbox": [100, 380, 480, 395],
+                "page_width": 612,
+                "page_height": 792,
+            },
+            {
+                "text": "Related Studies",
+                "page_index": 0,
+                "line_index": 1,
+                "source": "table",
+                "role": "table",
+                "table_row": True,
+                "spans": [{"text": "Related Studies", "size": 10}],
+                "bbox": [72, 370, 540, 700],
+                "page_width": 612,
+                "page_height": 792,
+            },
+            {
+                "text": "Features",
+                "page_index": 0,
+                "line_index": 2,
+                "source": "table",
+                "role": "table",
+                "table_row": True,
+                "spans": [{"text": "Features", "size": 10}],
+                "bbox": [72, 400, 540, 420],
+                "page_width": 612,
+                "page_height": 792,
+            },
+            {
+                "text": "Limitations",
+                "page_index": 0,
+                "line_index": 3,
+                "source": "table",
+                "role": "table",
+                "table_row": True,
+                "spans": [{"text": "Limitations", "size": 10}],
+                "bbox": [72, 650, 540, 670],
+                "page_width": 612,
+                "page_height": 792,
+            },
+        ]
+        _annotate_roles(units, rules)
+        self.assertEqual(units[0].get("role"), "caption")
+        collector = IssueCollector()
+        stats = CategoryStats()
+        _check_captions(units, rules, collector, stats)
+        types = {issue["issue_type"] for issue in collector.result()}
+        self.assertIn("table_caption_line_structure", types)
+        self.assertGreaterEqual(stats.failed, 1)
+
+    def test_prose_two_line_fields_pass_two_line_caption(self):
+        rules = {
+            "table_layout_requirements": ["Table and its number", "Table Title"],
+        }
+        units = [
+            _unit("Table 1", line_index=0),
+            _unit("Measured Results", line_index=1),
+        ]
+        collector = IssueCollector()
+        stats = CategoryStats()
+        _check_captions(units, rules, collector, stats)
+        types = {issue["issue_type"] for issue in collector.result()}
+        self.assertNotIn("table_caption_line_structure", types)
+        self.assertEqual(stats.failed, 0)
 
     def test_title_first_match_passes(self):
         rules = {

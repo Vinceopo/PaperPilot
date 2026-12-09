@@ -740,6 +740,97 @@ class IndentFalseNegativeAndFalsePositiveTests(unittest.TestCase):
         self.assertEqual(collector.result(), [])
         self.assertEqual(stats.failed, 0)
 
+    def test_mid_sentence_shallow_inset_wrap_not_indent_false_positive(self):
+        """Wrap jitter inset past the visible-indent floor must not mint a new paragraph."""
+        from app.compliance import _unit_location
+        from app.indent_check import check_pdf_indentation, indent_prose_paragraphs
+
+        # ~0.25" inset looks "indented" vs baseline but is still a soft wrap.
+        shallow = BODY_LEFT + 18.0
+        units = [
+            _unit(
+                0,
+                100,
+                BODY_LEFT + 36,
+                "Opening line with the required half inch indent for this body paragraph text.",
+                x1=PAGE_W - 90,
+            ),
+            _unit(
+                0,
+                116,
+                BODY_LEFT,
+                "Full width continuation that nearly reaches the right margin of the page body xx.",
+                x1=PAGE_W - 72,
+            ),
+            _unit(
+                0,
+                132,
+                BODY_LEFT,
+                "Short wrap ends without terminal punctuation yet",
+                x1=BODY_LEFT + 160,
+            ),
+            _unit(
+                0,
+                148,
+                shallow,
+                "continues the same sentence after a shallow left inset from wrap jitter.",
+                x1=PAGE_W - 100,
+            ),
+        ]
+        paras = indent_prose_paragraphs(units)
+        self.assertEqual(len(paras), 1, paras)
+        self.assertEqual(len(paras[0]["lines"]), 4)
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        check_pdf_indentation(
+            units,
+            {"first_line_indent_inches": 0.5},
+            stats,
+            collector,
+            unit_location_fn=_unit_location,
+        )
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.failed, 0)
+
+    def test_real_indent_after_sentence_end_still_splits(self):
+        """Capitalized first-line indent after a finished previous line remains a new paragraph."""
+        from app.indent_check import indent_prose_paragraphs
+
+        units = [
+            _unit(
+                0,
+                100,
+                BODY_LEFT + 36,
+                "Opening line with the required half inch indent for this body paragraph text.",
+                x1=PAGE_W - 90,
+            ),
+            _unit(
+                0,
+                116,
+                BODY_LEFT,
+                "Full width continuation that nearly reaches the right margin of the page body.",
+                x1=PAGE_W - 72,
+            ),
+            _unit(
+                0,
+                140,
+                BODY_LEFT + 36,
+                "Next paragraph opens with a capital letter and the mechanics first-line indent.",
+                x1=PAGE_W - 90,
+            ),
+            _unit(
+                0,
+                156,
+                BODY_LEFT,
+                "Its continuation stays flush on the shared body edge for measurement here.",
+                x1=PAGE_W - 100,
+            ),
+        ]
+        paras = indent_prose_paragraphs(units)
+        self.assertEqual(len(paras), 2)
+        self.assertTrue(paras[1]["lines"][0]["text"].startswith("Next paragraph"))
+
     def test_capitalized_mla_soft_wrap_not_zero_indent_false_positive(self):
         """MLA soft wraps often start with a capital; they must not become 0\" paragraphs."""
         from app.compliance import _unit_location

@@ -12,16 +12,20 @@ from app.compliance import (
     IssueCollector,
     _alignment_contiguous_highlight_units,
     _alignment_issue_anchor_and_location,
+    _alignment_placement_segments,
     _alignment_split_on_objects,
     _block_first_line_indent_signal,
+    _body_line_width_stats,
     _check_alignment,
     _check_fonts,
     _classify_block_alignment,
     _classify_paragraph_block_alignment,
+    _line_looks_like_paragraph_end,
     _line_placement_signature,
     _paragraph_alignment_evidence_lines,
     _paragraph_line_alignment_geometry,
     _pdf_alignment,
+    _placement_segment_break,
     _prose_paragraphs,
     _starts_paragraph,
 )
@@ -2588,7 +2592,7 @@ class RoleBasedAlignmentEligibilityTests(unittest.TestCase):
         self.assertTrue(_starts_paragraph(nxt, prev, {0: 19.0}))
 
     def test_definite_placement_change_starts_paragraph_for_any_pair(self):
-        """Any definite left/center/right change starts a paragraph (geometry only)."""
+        """Confirmed placement change (finished previous line) starts a paragraph."""
         column = (72.0, 540.0)
         left = _pdf_body_line(
             "Flush left body line with a ragged right edge for placement evidence.",
@@ -2619,7 +2623,7 @@ class RoleBasedAlignmentEligibilityTests(unittest.TestCase):
         self.assertEqual(_line_placement_signature(left), "left")
         self.assertEqual(_line_placement_signature(center), "center")
         self.assertEqual(_line_placement_signature(right), "right")
-        # Direction-agnostic: every definite pair change is a break.
+        # Finished previous line confirms each definite pair change.
         self.assertTrue(_starts_paragraph(center, left, {0: 18.0}))
         self.assertTrue(_starts_paragraph(left, center, {0: 18.0}))
         self.assertTrue(_starts_paragraph(right, left, {0: 18.0}))
@@ -2728,6 +2732,192 @@ class RoleBasedAlignmentEligibilityTests(unittest.TestCase):
             measured = {loc.get("measured_value") for loc in locations}
             self.assertEqual(measured, {"left", "center"}, expected)
 
+    def test_near_full_right_then_near_full_center_still_split(self):
+        """Near-full right/center lines often look 'left' per line — still split blocks.
+
+        Real PDFs pack most right-aligned rows almost to the left edge and keep
+        centered rows only slightly inset. Weak per-line signatures must not fuse
+        those finished blocks into one undetermined/centered unit.
+        """
+        column = (72.0, 540.0)
+        units = [
+            _pdf_body_line(
+                "Despite manuals being available authors still struggle with institutional",
+                line=0,
+                x0=79.0,
+                x1=539.5,
+                y0=100.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "formatting rules citation accuracy and repeated revision cycles before",
+                line=1,
+                x0=75.0,
+                x1=539.7,
+                y0=118.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "manually reviewing documents before submission ieee Smith et al. [1]",
+                line=2,
+                x0=204.0,
+                x1=539.9,
+                y0=136.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "The compliance checking process is largely performed manually by advisors",
+                line=3,
+                x0=88.0,
+                x1=524.0,
+                y0=154.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "and coordinators although writing tools help with grammar they still miss",
+                line=4,
+                x0=79.0,
+                x1=533.0,
+                y0=172.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "structure and academic writing standards for formal evaluation windows",
+                line=5,
+                x0=90.0,
+                x1=522.0,
+                y0=190.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "students and evaluators while prolonging the review process overall",
+                line=6,
+                x0=120.0,
+                x1=492.0,
+                y0=208.0,
+                column=column,
+            ),
+        ]
+        for unit in units:
+            unit.pop("paragraph_index", None)
+        paragraphs = _prose_paragraphs(units)
+        self.assertGreaterEqual(len(paragraphs), 2)
+        preds = [_classify_paragraph_block_alignment(block) for block in paragraphs]
+        self.assertIn("right", preds)
+        self.assertIn("center", preds)
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(units, {"alignment": "justify"}, stats, collector)
+        locations = collector.items["alignment"]["locations"]
+        measured = {loc.get("measured_value") for loc in locations}
+        self.assertEqual(measured, {"right", "center"})
+        self.assertEqual(stats.failed, 2)
+
+    def test_adjacent_right_and_center_keep_separate_issues_and_whys(self):
+        """Right then center blocks must not fuse into one centered finding."""
+        column = (72.0, 540.0)
+        right_block = [
+            _pdf_body_line(
+                "Right packed opener flush to the column right edge for this block.",
+                line=0,
+                x0=220.0,
+                x1=540.0,
+                y0=100.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "Right packed closer also flush to the column right edge as well.",
+                line=1,
+                x0=230.0,
+                x1=540.0,
+                y0=118.0,
+                column=column,
+            ),
+        ]
+        center_block = [
+            _pdf_body_line(
+                "Center block opener keeps symmetric insets inside the measure while",
+                line=2,
+                x0=186.0,
+                x1=426.0,
+                y0=136.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "the continuation also stays balanced from both column edges here",
+                line=3,
+                x0=190.0,
+                x1=422.0,
+                y0=154.0,
+                column=column,
+            ),
+        ]
+        units = right_block + center_block
+        for unit in units:
+            unit.pop("paragraph_index", None)
+
+        segments = _alignment_placement_segments(units)
+        self.assertEqual(len(segments), 2)
+        self.assertEqual(_classify_paragraph_block_alignment(segments[0]), "right")
+        self.assertEqual(_classify_paragraph_block_alignment(segments[1]), "center")
+
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(units, {"alignment": "justify"}, stats, collector)
+        locations = collector.items["alignment"]["locations"]
+        self.assertEqual(len(locations), 2)
+        measured = {loc.get("measured_value") for loc in locations}
+        self.assertEqual(measured, {"right", "center"})
+        whys = {loc.get("explanation") or "" for loc in locations}
+        self.assertTrue(any("right-aligned" in why for why in whys))
+        self.assertTrue(any("centered" in why for why in whys))
+        tops = sorted(float(loc["bbox"][1]) for loc in locations)
+        bottoms = sorted(float(loc["bbox"][3]) for loc in locations)
+        self.assertLess(bottoms[0], tops[1])
+
+    def test_terminal_right_then_center_line_still_segments(self):
+        """A final center line after an established right placement must segment."""
+        column = (72.0, 540.0)
+        units = [
+            _pdf_body_line(
+                "Right packed opener flush to the column right edge for this block",
+                line=0,
+                x0=220.0,
+                x1=540.0,
+                y0=100.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "Right packed mid line also flush to the column right edge here",
+                line=1,
+                x0=230.0,
+                x1=540.0,
+                y0=118.0,
+                column=column,
+            ),
+            _pdf_body_line(
+                "Centered closer with symmetric insets inside the measure band",
+                line=2,
+                x0=186.0,
+                x1=426.0,
+                y0=136.0,
+                column=column,
+            ),
+        ]
+        for unit in units:
+            unit.pop("paragraph_index", None)
+        self.assertTrue(
+            _placement_segment_break(
+                units[1],
+                units[2],
+                None,
+                width_stats=_body_line_width_stats(units),
+                prior=units[0],
+            )
+        )
+        self.assertEqual(len(_alignment_placement_segments(units)), 2)
+
     def test_highlight_cluster_does_not_bridge_placement_change(self):
         """Even a wrongly merged line list must not union left+center into one bbox."""
         column = (72.0, 540.0)
@@ -2779,6 +2969,523 @@ class RoleBasedAlignmentEligibilityTests(unittest.TestCase):
         left_cluster = _alignment_contiguous_highlight_units(merged, left_lines[0])
         self.assertTrue(all(id(unit) in left_ids for unit in left_cluster))
         self.assertFalse(any(id(unit) in center_ids for unit in left_cluster))
+
+
+class PlacementPersistenceSegmentationTests(unittest.TestCase):
+    """Rule-agnostic regressions for confirmed placement breaks (Step 1)."""
+
+    def _strip_para(self, units: list[dict]) -> list[dict]:
+        for unit in units:
+            unit.pop("paragraph_index", None)
+        return units
+
+    def test_noisy_mid_wrap_placement_flips_stay_one_block(self):
+        """One-line left/right flips mid-wrap must not shred a visual paragraph."""
+        column = (72.0, 540.0)
+        lines = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Opening left body line with enough words for flush left evidence and",
+                    line=0,
+                    x0=72.0,
+                    y0=100.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "a noisy right packed mid wrap that should not open a new unit alone",
+                    line=1,
+                    x0=220.0,
+                    x1=540.0,
+                    y0=118.0,
+                    column=column,
+                ),
+                _pdf_body_line(
+                    "then back to flush left continuation with a ragged right edge again",
+                    line=2,
+                    x0=72.0,
+                    y0=136.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "and another left continuation keeping the same visual paragraph open",
+                    line=3,
+                    x0=72.0,
+                    y0=154.0,
+                    column=column,
+                    spacing="left",
+                ),
+            ]
+        )
+        self.assertEqual(_line_placement_signature(lines[0]), "left")
+        self.assertEqual(_line_placement_signature(lines[1]), "right")
+        self.assertEqual(_line_placement_signature(lines[2]), "left")
+        # One-line flip: previous unfinished, next placement differs from the flip.
+        self.assertFalse(
+            _placement_segment_break(lines[0], lines[1], lines[2], width_stats=_body_line_width_stats(lines))
+        )
+        self.assertFalse(_starts_paragraph(lines[1], lines[0], {0: 18.0}, nxt=lines[2]))
+        paragraphs = _prose_paragraphs(lines)
+        self.assertEqual(len(paragraphs), 1)
+        measured = _classify_paragraph_block_alignment(paragraphs[0])
+        self.assertEqual(measured, "left")
+
+    def test_finished_block_then_different_placement_still_splits(self):
+        column = (72.0, 540.0)
+        left = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Finished left block opener with enough words for placement evidence and",
+                    line=0,
+                    x0=72.0,
+                    y0=100.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "Finished left block closer that ends the sentence cleanly here.",
+                    line=1,
+                    x0=72.0,
+                    y0=118.0,
+                    column=column,
+                    spacing="left",
+                ),
+            ]
+        )
+        right = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Right packed opener flush to the column right edge for this block.",
+                    line=2,
+                    x0=220.0,
+                    x1=540.0,
+                    y0=136.0,
+                    column=column,
+                ),
+                _pdf_body_line(
+                    "Right packed closer also flush to the column right edge as well.",
+                    line=3,
+                    x0=230.0,
+                    x1=540.0,
+                    y0=154.0,
+                    column=column,
+                ),
+            ]
+        )
+        units = left + right
+        paragraphs = _prose_paragraphs(units)
+        self.assertEqual(len(paragraphs), 2)
+        self.assertEqual(_classify_paragraph_block_alignment(paragraphs[0]), "left")
+        self.assertEqual(_classify_paragraph_block_alignment(paragraphs[1]), "right")
+
+    def test_short_unpunctuated_last_line_then_new_placement_splits(self):
+        """Visibly short previous line (no punctuation) still confirms a placement break."""
+        column = (72.0, 540.0)
+        units = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Full width left body line filling most of the column measure with words here",
+                    line=0,
+                    x0=72.0,
+                    x1=520.0,
+                    y0=100.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "Short tail",
+                    line=1,
+                    x0=72.0,
+                    x1=150.0,
+                    y0=118.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "Centered opener keeps symmetric insets inside the measure while wrapping",
+                    line=2,
+                    x0=186.0,
+                    x1=426.0,
+                    y0=136.0,
+                    column=column,
+                ),
+                _pdf_body_line(
+                    "Centered closer also balanced from both column edges across the band",
+                    line=3,
+                    x0=190.0,
+                    x1=422.0,
+                    y0=154.0,
+                    column=column,
+                ),
+            ]
+        )
+        width_stats = _body_line_width_stats(units)
+        self.assertTrue(
+            _placement_segment_break(units[1], units[2], units[3], width_stats=width_stats)
+        )
+        paragraphs = _prose_paragraphs(units)
+        self.assertEqual(len(paragraphs), 2)
+
+    def test_full_width_last_line_then_persistent_new_placement_splits(self):
+        """Full-width unfinished previous line still splits when the new placement persists."""
+        column = (72.0, 540.0)
+        units = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Full width left body line filling the column without a terminal mark yet",
+                    line=0,
+                    x0=72.0,
+                    x1=540.0,
+                    y0=100.0,
+                    column=column,
+                    spacing="justify",
+                ),
+                _pdf_body_line(
+                    "Centered opener keeps symmetric insets inside the measure while wrapping",
+                    line=1,
+                    x0=186.0,
+                    x1=426.0,
+                    y0=118.0,
+                    column=column,
+                ),
+                _pdf_body_line(
+                    "Centered closer also balanced from both column edges across the band",
+                    line=2,
+                    x0=190.0,
+                    x1=422.0,
+                    y0=136.0,
+                    column=column,
+                ),
+            ]
+        )
+        self.assertFalse(_line_looks_like_paragraph_end(units[0]["text"]))
+        self.assertTrue(
+            _placement_segment_break(
+                units[0], units[1], units[2], width_stats=_body_line_width_stats(units)
+            )
+        )
+        paragraphs = _prose_paragraphs(units)
+        self.assertEqual(len(paragraphs), 2)
+
+    def test_abbreviation_decimal_et_al_do_not_cause_extra_shards(self):
+        column = (72.0, 540.0)
+        self.assertFalse(
+            _line_looks_like_paragraph_end(
+                "manual review before submission with coauthors Smith et al. continuing"
+            )
+        )
+        # Trailing bibliographic markers end the clause even after ``et al.``.
+        self.assertTrue(
+            _line_looks_like_paragraph_end(
+                "manual review before submission with coauthors Smith et al. [12]"
+            )
+        )
+        self.assertTrue(
+            _line_looks_like_paragraph_end(
+                "review process continues for both audiences (Bulqiyah et al., 2021)"
+            )
+        )
+        self.assertFalse(_line_looks_like_paragraph_end("measured value reached about 3."))
+        self.assertTrue(
+            _line_looks_like_paragraph_end(
+                "This complete sentence ends with an ordinary closing word."
+            )
+        )
+        units = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Left body opener continues across the measure with ordinary wording and",
+                    line=0,
+                    x0=72.0,
+                    y0=100.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "mentions a short author form like Smith et al. before more left text",
+                    line=1,
+                    x0=72.0,
+                    y0=118.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "then keeps the same left placement on the following wrapped body line",
+                    line=2,
+                    x0=72.0,
+                    y0=136.0,
+                    column=column,
+                    spacing="left",
+                ),
+            ]
+        )
+        # Mid-line false end must not invent a placement break by itself.
+        self.assertFalse(_starts_paragraph(units[2], units[1], {0: 18.0}, nxt=None))
+        self.assertEqual(len(_prose_paragraphs(units)), 1)
+
+    def test_several_failing_blocks_of_same_kind_are_all_reported(self):
+        column = (72.0, 540.0)
+        blocks = []
+        y = 100.0
+        for block_i in range(3):
+            blocks.extend(
+                self._strip_para(
+                    [
+                        _pdf_body_line(
+                            f"Right packed block {block_i} opener flush to the column right edge.",
+                            line=block_i * 2,
+                            x0=220.0,
+                            x1=540.0,
+                            y0=y,
+                            column=column,
+                        ),
+                        _pdf_body_line(
+                            f"Right packed block {block_i} closer also flush to the right edge.",
+                            line=block_i * 2 + 1,
+                            x0=230.0,
+                            x1=540.0,
+                            y0=y + 18.0,
+                            column=column,
+                        ),
+                    ]
+                )
+            )
+            # Clear blank-line gap so same-placement blocks stay separate units.
+            y += 70.0
+        paragraphs = _prose_paragraphs(blocks)
+        self.assertEqual(len(paragraphs), 3)
+        for expected in ("left", "justify", "center"):
+            stats = CategoryStats()
+            collector = IssueCollector()
+            _check_alignment(blocks, {"alignment": expected}, stats, collector)
+            self.assertEqual(stats.failed, 3, expected)
+            self.assertEqual(len(collector.items["alignment"]["locations"]), 3, expected)
+
+    def test_different_expected_rules_score_correctly(self):
+        column = (72.0, 540.0)
+        right_block = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Right packed opener flush to the column right edge for scoring.",
+                    line=0,
+                    x0=220.0,
+                    x1=540.0,
+                    y0=100.0,
+                    column=column,
+                ),
+                _pdf_body_line(
+                    "Right packed closer also flush to the column right edge here.",
+                    line=1,
+                    x0=230.0,
+                    x1=540.0,
+                    y0=118.0,
+                    column=column,
+                ),
+            ]
+        )
+        for expected, should_fail in (("left", True), ("right", False), ("justify", True)):
+            stats = CategoryStats()
+            collector = IssueCollector()
+            _check_alignment(right_block, {"alignment": expected}, stats, collector)
+            if should_fail:
+                self.assertEqual(stats.failed, 1, expected)
+                self.assertIn("alignment", collector.items)
+            else:
+                self.assertEqual(stats.failed, 0, expected)
+                self.assertNotIn("alignment", collector.items)
+
+    def test_unset_alignment_rule_stays_ignore(self):
+        column = (72.0, 540.0)
+        units = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Left body opener with enough words for flush left placement evidence.",
+                    line=0,
+                    x0=72.0,
+                    y0=100.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "Left body closer also flush left with a ragged right edge here.",
+                    line=1,
+                    x0=72.0,
+                    y0=118.0,
+                    column=column,
+                    spacing="left",
+                ),
+            ]
+        )
+        for raw in (None, "", "IGNORE", "ignore"):
+            stats = CategoryStats()
+            collector = IssueCollector()
+            rules = {} if raw is None else {"alignment": raw}
+            _check_alignment(units, rules, stats, collector)
+            self.assertEqual(collector.result(), [])
+            self.assertFalse(stats.applicable)
+            self.assertEqual(stats.checked, 0)
+            self.assertEqual(stats.failed, 0)
+
+    def test_every_highlight_box_sits_inside_exactly_one_scored_unit(self):
+        column = (72.0, 540.0)
+        left = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Left block opener with enough words for left placement evidence on",
+                    line=0,
+                    x0=72.0,
+                    y0=100.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "this page while the continuation stays flush left ending unevenly.",
+                    line=1,
+                    x0=72.0,
+                    y0=118.0,
+                    column=column,
+                    spacing="left",
+                ),
+            ]
+        )
+        right = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Right packed opener flush to the column right edge for this block.",
+                    line=2,
+                    x0=220.0,
+                    x1=540.0,
+                    y0=136.0,
+                    column=column,
+                ),
+                _pdf_body_line(
+                    "Right packed closer also flush to the column right edge as well.",
+                    line=3,
+                    x0=230.0,
+                    x1=540.0,
+                    y0=154.0,
+                    column=column,
+                ),
+            ]
+        )
+        units = left + right
+        paragraphs = _prose_paragraphs(units)
+        self.assertEqual(len(paragraphs), 2)
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_alignment(units, {"alignment": "justify"}, stats, collector)
+        locations = collector.items["alignment"]["locations"]
+        self.assertEqual(len(locations), 2)
+        for loc in locations:
+            bbox = loc["bbox"]
+            owners = []
+            for para_i, para in enumerate(paragraphs):
+                ys = [float(u["bbox"][1]) for u in para] + [float(u["bbox"][3]) for u in para]
+                xs = [float(u["bbox"][0]) for u in para] + [float(u["bbox"][2]) for u in para]
+                if (
+                    float(bbox[1]) >= min(ys) - 1.0
+                    and float(bbox[3]) <= max(ys) + 1.0
+                    and float(bbox[0]) >= min(xs) - 1.0
+                    and float(bbox[2]) <= max(xs) + 1.0
+                ):
+                    owners.append(para_i)
+            self.assertEqual(len(owners), 1, loc)
+
+    def test_odd_layouts_produce_no_false_positives(self):
+        """Indented quote / short poetry-like lines must not shred or false-flag left."""
+        column = (72.0, 540.0)
+        # Indented quote: shared left inset, near-full continuations (not a
+        # short-then-indent paragraph boundary under the existing indent cues).
+        quote = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Indented quotation line one stays inset from the body left edge here",
+                    line=0,
+                    x0=108.0,
+                    x1=520.0,
+                    y0=100.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "Indented quotation line two also stays inset from the body left edge",
+                    line=1,
+                    x0=108.0,
+                    x1=500.0,
+                    y0=118.0,
+                    column=column,
+                    spacing="left",
+                ),
+            ]
+        )
+        poetry = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Short poetic line one",
+                    line=2,
+                    x0=72.0,
+                    x1=220.0,
+                    y0=150.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "Short poetic line two",
+                    line=3,
+                    x0=72.0,
+                    x1=210.0,
+                    y0=168.0,
+                    column=column,
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "Short poetic line three",
+                    line=4,
+                    x0=72.0,
+                    x1=230.0,
+                    y0=186.0,
+                    column=column,
+                    spacing="left",
+                ),
+            ]
+        )
+        leftover = self._strip_para(
+            [
+                _pdf_body_line(
+                    "Leftover narrow column line one stays flush in its own measure",
+                    line=5,
+                    x0=320.0,
+                    x1=540.0,
+                    y0=220.0,
+                    column=(320.0, 540.0),
+                    spacing="left",
+                ),
+                _pdf_body_line(
+                    "Leftover narrow column line two also flush in that same measure",
+                    line=6,
+                    x0=320.0,
+                    x1=520.0,
+                    y0=238.0,
+                    column=(320.0, 540.0),
+                    spacing="left",
+                ),
+            ]
+        )
+        # Same placement throughout each block — no confirmed placement break,
+        # and left-expected scoring must not invent issues on these layouts.
+        for block in (quote, poetry, leftover):
+            paragraphs = _prose_paragraphs(block)
+            self.assertEqual(len(paragraphs), 1)
+            measured = _classify_paragraph_block_alignment(paragraphs[0])
+            # Determined placements must stay left; undetermined must not be guessed.
+            if measured is not None:
+                self.assertEqual(measured, "left")
+            stats = CategoryStats()
+            collector = IssueCollector()
+            _check_alignment(block, {"alignment": "left"}, stats, collector)
+            self.assertEqual(stats.failed, 0)
+            self.assertNotIn("alignment", collector.items)
 
 
 if __name__ == "__main__":
