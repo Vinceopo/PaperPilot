@@ -1988,9 +1988,18 @@ CHAPTER_RE = re.compile(r"^(?:chapter|ch\.?)\s+(?:\d+|[ivxlcdm]+)\b", re.I)
 TABLE_CAPTION_RE = re.compile(r"^\s*table\s+\d+\b", re.I)
 FIGURE_CAPTION_RE = re.compile(r"^\s*figure\s+\d+\b", re.I)
 # "Figure 1 illustrates ..." / "Table 18 presents ..." is prose, not a caption label.
-# Lowercase continuation after the number (legacy signal).
+# Lowercase continuation after the number (legacy signal). Allow compound siblings
+# ("Table 5 & 5.1 manages…") before the lowercase narrative start.
 PROSE_REFERENCE_RE = re.compile(
-    r"^\s*(?:[Tt]able|[Ff]igure|TABLE|FIGURE)\s+\d+(?:\.\d+)*\s*(?:[:.\-\u2013]\s*)?(?=[a-z])"
+    r"^\s*(?:[Tt]able|[Ff]igure|TABLE|FIGURE)\s+\d+(?:\.\d+)*"
+    r"(?:\s*(?:&|and|/|,|;)\s*\d+(?:\.\d+)*)*"
+    r"\s*(?:[:.\-\u2013]\s*)?(?=[a-z])"
+)
+# Two+ table/figure numbers joined in one opener are body cross-refs, never a caption label.
+_CAPTION_COMPOUND_REF_RE = re.compile(
+    r"(?i)^\s*(?:tables?|figures?|fig\.?)\s+"
+    r"\d+(?:\.\d+)*"
+    r"(?:\s*(?:&|and|/|,|;)\s*\d+(?:\.\d+)*)+"
 )
 # Narrative verbs after Table/Figure N (any casing) → body reference, not a caption.
 # Also covers compound refs: "Table 7 & 7.1 presents…", "Tables 7 and 8 show…".
@@ -2010,6 +2019,9 @@ _CAPTION_NARRATIVE_VERB_RE = re.compile(
 _CAPTION_LABEL_HEAD_RE = re.compile(
     r"(?i)^\s*(?:table|figure|fig\.?)\s+(\d+(?:\.\d+)*)\b\s*[:.\-\u2013]?\s*(.*)$"
 )
+_CAPTION_COMPOUND_SIBLING_PREFIX_RE = re.compile(
+    r"(?i)^(?:\s*(?:&|and|/|,|;)\s*\d+(?:\.\d+)*)+\s*[:.\-\u2013]?\s*"
+)
 
 
 def _is_caption_prose_reference(text: str) -> bool:
@@ -2024,6 +2036,9 @@ def _is_caption_prose_reference(text: str) -> bool:
     raw = " ".join(str(text or "").split()).strip()
     if not raw:
         return False
+    # Caption labels name one object; "Table 5 & 5.1 …" / "Figure 3/3.1 …" are prose.
+    if _CAPTION_COMPOUND_REF_RE.match(raw):
+        return True
     if _CAPTION_NARRATIVE_VERB_RE.match(raw):
         return True
     match = _CAPTION_LABEL_HEAD_RE.match(raw)
@@ -2032,11 +2047,14 @@ def _is_caption_prose_reference(text: str) -> bool:
     remainder = (match.group(2) or "").strip()
     if not remainder:
         return False
-    words = remainder.split()
+    # Measure the narrative body after any compound siblings so "& 5.1" does not
+    # consume the sentence-length budget used to separate titles from prose.
+    narrative = _CAPTION_COMPOUND_SIBLING_PREFIX_RE.sub("", remainder, count=1).strip() or remainder
+    words = narrative.split()
     # Caption titles stay short labels; narrative continues as a full sentence.
     if len(words) >= 12:
         return True
-    if len(remainder) >= 80 and ("," in remainder or "." in remainder[8:]):
+    if len(narrative) >= 80 and ("," in narrative or "." in narrative[8:]):
         return True
     # Legacy lowercase-continuation signal, but only for sentence-length remainders
     # so short titles like "Table 3. sensor readings" remain caption candidates.

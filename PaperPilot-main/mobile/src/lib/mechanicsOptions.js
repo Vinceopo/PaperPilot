@@ -235,7 +235,7 @@ export function isIncompleteNumericEntry(value) {
   return text === "." || /^-?\d+\.$/.test(text) || /^-?\.$/.test(text);
 }
 
-/** Map Double / 2.0 / 1.304≈… onto a preset when close; else a clean multiple string. */
+/** Map Double / single / exact presets; keep other typed multiples as the user set them. */
 export function canonicalLineSpacing(value) {
   const raw = clean(value);
   if (!raw || raw === "IGNORE") return raw;
@@ -249,10 +249,12 @@ export function canonicalLineSpacing(value) {
   if (!match) return raw;
   const number = Number(match[0]);
   if (!(number >= 0.8 && number <= 3)) return raw;
+  // Exact preset match only (e.g. 1.50 → 1.5). Any other typed multiple is kept.
+  const tidy = Number(number.toFixed(3));
   for (const option of LINE_SPACING_OPTIONS) {
-    if (Math.abs(Number(option.value) - number) < 0.05) return option.value;
+    if (Number(option.value) === tidy) return option.value;
   }
-  return String(Number(number.toFixed(3)));
+  return String(tidy);
 }
 
 export function canonicalLandscapePages(value) {

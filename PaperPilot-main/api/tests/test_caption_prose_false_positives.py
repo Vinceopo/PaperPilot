@@ -49,6 +49,11 @@ class CaptionProseReferenceTests(unittest.TestCase):
             "Table 7 and 7.1 present the data dictionary for the entity under review.",
             "Tables 7 and 8 show the measured attributes used during validation.",
             "Figure 3/3.1 illustrates the workflow from upload to scored results.",
+            # Compound refs are prose even when the verb is outside the allowlist /
+            # the line is shorter than the sentence-length fallback.
+            "Table 5 & 5.1 manages researcher account information used to access the system",
+            "Table 9 & 9.1 stores billing identifiers for each subscribed account",
+            "Figure 2/2.1 maps upload events onto scored manuscript results",
         ]
         for text in samples:
             with self.subTest(text=text):
@@ -71,6 +76,29 @@ class CaptionProseReferenceTests(unittest.TestCase):
         types = {issue["issue_type"] for issue in collector.result()}
         self.assertNotIn("table_caption_line_structure", types)
         self.assertFalse(any("presents the data dictionary" in str(issue) for issue in collector.result()))
+
+    def test_compound_ref_without_allowlisted_verb_not_flagged(self):
+        """Compound Table/Figure openers are body refs even without known verbs."""
+        units = [
+            _unit(
+                "Table 5 & 5.1 manages researcher account information used to access the system"
+            ),
+            _unit("Table 6"),
+            _unit("ENTITY_FIELDS"),
+        ]
+        rules = {"table_layout_requirements": ["Table <number[1..n]>\nTABLE TITLE"]}
+        collector = IssueCollector()
+        _check_captions(units, rules, collector)
+        excerpts = []
+        for item in collector.items.values():
+            for loc in item.get("locations") or []:
+                excerpts.append(str(loc.get("excerpt") or ""))
+        joined = " ".join(excerpts).lower()
+        self.assertNotIn("manages researcher", joined)
+        # Real split caption can still be scored; compound prose must not.
+        self.assertFalse(
+            any("manages researcher" in str(issue).lower() for issue in collector.result())
+        )
 
     def test_real_caption_labels_are_not_prose(self):
         samples = [

@@ -22,22 +22,30 @@ describe("manual Format Fields line spacing entry", () => {
     expect(canonicalLineSpacing("1,75")).toBe("1.75");
   });
 
-  it("still maps named / near-preset values after a complete entry", () => {
+  it("still maps named / exact-preset values after a complete entry", () => {
     expect(canonicalLineSpacing("Double")).toBe("2");
     expect(canonicalLineSpacing("single")).toBe("1");
     expect(canonicalLineSpacing("2.0")).toBe("2");
-    expect(canonicalLineSpacing("1.48")).toBe("1.5");
+    expect(canonicalLineSpacing("1.50")).toBe("1.5");
+  });
+
+  it("keeps any complete custom multiple the user typed (no near-preset snap)", () => {
+    for (const value of ["0.95", "1.08", "1.23", "1.37", "1.62", "1.88", "2.25", "2.75"]) {
+      expect(canonicalLineSpacing(value)).toBe(value);
+    }
   });
 
   it("saves typed multiples into rules without forcing a preset", () => {
-    const rules = formToRules({
-      name: "School Guide",
-      spacing: "2.4",
-      headings: [],
-    });
-    expect(rules.spacing).toBe("2.4");
-    expect(rules.line_spacing).toBe(2.4);
-    expect(parseLineSpacing("2.4")).toBe(2.4);
+    for (const value of ["2.4", "1.23", "1.88"]) {
+      const rules = formToRules({
+        name: "School Guide",
+        spacing: value,
+        headings: [],
+      });
+      expect(rules.spacing).toBe(value);
+      expect(rules.line_spacing).toBe(Number(value));
+      expect(parseLineSpacing(value)).toBe(Number(value));
+    }
   });
 
   it("does not invent a line-spacing number for unrelated wording", () => {

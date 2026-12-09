@@ -3972,12 +3972,16 @@ def normalize_mechanics_rules(raw: dict | None) -> dict:
     spacing = parse_line_spacing(spacing_text) if spacing_text else None
     if spacing is None:
         spacing = parse_line_spacing(raw.get("line_spacing"))
-    # Snap near Word presets so Format Fields show Single/1.5/Double, not noisy floats.
+    # Keep whatever multiple the user set. Only tidy exact presets (1.50 → 1.5);
+    # never snap a nearby custom value onto a Word preset.
     if spacing is not None:
+        tidy = round(float(spacing), 3)
         for preset in (1.0, 1.15, 1.5, 2.0):
-            if abs(float(spacing) - preset) < 0.05:
+            if tidy == preset:
                 spacing = preset
                 break
+        else:
+            spacing = tidy
     named_spacing = bool(re.search(r"(?i)\b(?:single|double|one[\s-]+and[\s-]+a[\s-]+half)\b", spacing_text))
     if spacing_text and named_spacing:
         rules["spacing"] = spacing_text[:80]
