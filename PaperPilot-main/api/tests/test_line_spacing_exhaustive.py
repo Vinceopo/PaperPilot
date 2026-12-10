@@ -475,10 +475,13 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
                 )
             )
             if case["caption_above"]:
+                # Caption at required pitch under the body above, still above the object.
+                y += pitch
+                self.assertLess(y + size, case["obj"][1], msg=case)
                 units.append(
                     self._line(
                         "Figure 1. Caption placed above the object on this synthetic page.",
-                        case["obj"][1] - size - 2.0,
+                        y,
                         line=len(units),
                         size=size,
                         x0=x0,
@@ -518,8 +521,8 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
                         page_height=case["page_h"],
                     )
                 )
-            # Place the first body line at one required pitch below the caption
-            # (or object ink) so the new object→paragraph unit matches the rule.
+            # First body below at one required pitch under the caption (or a short
+            # object→body gap when there is no caption — undetermined, not a pair).
             if caption_y is not None:
                 y = caption_y + pitch
             else:
@@ -555,15 +558,13 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
             self.assertEqual(collector.result(), [], msg=case)
             self.assertEqual(stats.failed, 0, msg=case)
             self.assertEqual(stats.checked, stats.failed + (stats.checked - stats.failed))
-            # Intended unit change: still 2 text↔text pairs (above + below), and a
-            # separate object→paragraph gap unit when that gap matches the rule.
-            # Across-object text pairs stay excluded. Undersized object gaps are
-            # not evaluated (not pass, not fail).
-            self.assertGreaterEqual(stats.checked, 2, msg=case)
-            if case["caption_below"]:
-                self.assertEqual(stats.checked, 3, msg=case)
-            else:
-                self.assertEqual(stats.checked, 2, msg=case)
+            # Caption lines count as text↔text pairs. Across-object pairs stay out.
+            # Object→paragraph runs only when no caption covers that gap.
+            # caption_below: body↔body above + caption↔body + body↔body below = 3
+            # caption_above: body↔body + body↔caption + body↔body below = 3
+            #   (+ undetermined object→body when the ink gap is undersized)
+            self.assertEqual(stats.checked, 3, msg=case)
+            if case["caption_above"]:
                 self.assertGreaterEqual(stats.undetermined, 1, msg=case)
 
     def test_true_wrong_spacing_still_flagged_around_objects(self):
@@ -640,9 +641,218 @@ class ObjectBoundarySpacingTests(unittest.TestCase):
             collector = IssueCollector()
             _check_spacing(units, {"line_spacing": layout["rule"]}, stats, collector)
             self.assertEqual(collector.result(), [], msg=layout)
-            # 2 text↔text pairs + 1 object→paragraph unit (caption-below gap matches).
+            # body↔body above + caption↔body + body↔body below (no object→paragraph).
             self.assertEqual(stats.checked, 3, msg=layout)
             self.assertEqual(stats.failed, 0, msg=layout)
+
+    def test_caption_below_and_above_are_spacing_units(self):
+        """Caption/title lines are checked with the same Format Fields spacing rule."""
+        size = 12.0
+        rule = 1.5
+        pitch = self._pitch(size, rule)
+        # Caption below: body↔body, caption↔body, body↔body — no object→paragraph.
+        below_units = [
+            self._line("Body above one with enough words for a real spacing observation.", 90.0, line=0),
+            self._line("Body above two continues at the required leading on this page.", 90.0 + pitch, line=1),
+            self._object([72.0, 140.0, 500.0, 220.0], line=2),
+            self._line(
+                "Table 3. Caption under the figure describing the synthetic layout.",
+                222.0,
+                line=3,
+                role="caption",
+            ),
+            self._line(
+                "Body below one resumes after the caption at the required leading.",
+                222.0 + pitch,
+                line=4,
+            ),
+            self._line(
+                "Body below two stays matched to the same required leading multiple.",
+                222.0 + 2 * pitch,
+                line=5,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_spacing(below_units, {"line_spacing": rule}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        self.assertEqual(stats.checked, 3)
+        self.assertEqual(stats.failed, 0)
+        self.assertTrue(any(u.get("role") == "caption" for u in below_units))
+
+        # Caption above: body↔body, body↔caption, body↔body below; object→body still
+        # runs (no caption under the object) when that gap matches the rule.
+        y0 = 80.0
+        obj_bottom = 280.0
+        above_units = [
+            self._line("Body above one with enough words for a real spacing observation.", y0, line=0),
+            self._line("Body above two continues at the required leading on this page.", y0 + pitch, line=1),
+            self._line(
+                "Figure 4. Caption above the figure on this synthetic page layout.",
+                y0 + 2 * pitch,
+                line=2,
+                role="caption",
+            ),
+            self._object([72.0, y0 + 2 * pitch + size + 8.0, 500.0, obj_bottom], line=3),
+            self._line(
+                "Body below one resumes after the figure at the required leading.",
+                obj_bottom + pitch,
+                line=4,
+            ),
+            self._line(
+                "Body below two stays matched to the same required leading multiple.",
+                obj_bottom + 2 * pitch,
+                line=5,
+            ),
+        ]
+        stats_a = CategoryStats()
+        collector_a = IssueCollector()
+        _check_spacing(above_units, {"line_spacing": rule}, stats_a, collector_a)
+        self.assertEqual(collector_a.result(), [])
+        self.assertEqual(stats_a.checked, 4)
+        self.assertEqual(stats_a.failed, 0)
+
+    def test_multiline_caption_pairs_are_checked_once(self):
+        """Multi-line captions: label↔title and title↔body count; no object→paragraph double count."""
+        size = 12.0
+        rule = 1.5
+        pitch = self._pitch(size, rule)
+        label_y = 230.0
+        title_y = label_y + pitch
+        body_y = title_y + pitch
+        units = [
+            self._line("Body above one with enough words for a real spacing observation.", 90.0, line=0),
+            self._line("Body above two continues at the required leading on this page.", 90.0 + pitch, line=1),
+            self._object([72.0, 140.0, 500.0, 220.0], line=2),
+            self._line("Table 5.", label_y, line=3, role="caption"),
+            self._line("Measured results for the synthetic multi-line caption case.", title_y, line=4, role="caption"),
+            self._line(
+                "Body below one resumes after the caption title at required leading.",
+                body_y,
+                line=5,
+            ),
+            self._line(
+                "Body below two stays matched to the same required leading multiple.",
+                body_y + pitch,
+                line=6,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_spacing(units, {"line_spacing": rule}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        # above body↔body + label↔title + title↔body + below body↔body = 4
+        self.assertEqual(stats.checked, 4)
+        self.assertEqual(stats.failed, 0)
+
+    def test_wrong_caption_spacing_is_flagged(self):
+        """Oversized caption↔body gap uses the same line_spacing rule and points at the caption."""
+        size = 12.0
+        rule = 1.5
+        pitch = self._pitch(size, rule)
+        units = [
+            self._line("Body above one with enough words for a real spacing observation.", 90.0, line=0),
+            self._line("Body above two continues at the required leading on this page.", 90.0 + pitch, line=1),
+            self._object([72.0, 140.0, 500.0, 220.0], line=2),
+            self._line(
+                "Figure 6. Caption under the figure with an oversized gap below it.",
+                222.0,
+                line=3,
+                role="caption",
+            ),
+            self._line(
+                "Body below after an oversized blank band under the caption line.",
+                222.0 + 2 * pitch,
+                line=4,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_spacing(units, {"line_spacing": rule}, stats, collector)
+        self.assertIn("line_spacing", collector.items)
+        self.assertEqual(stats.failed, 1)
+        loc = collector.items["line_spacing"]["locations"][0]
+        self.assertIn("Figure 6", loc.get("excerpt") or "")
+        self.assertEqual(loc.get("paragraph_type"), "caption")
+        self.assertEqual(loc.get("expected_value"), "1.5")
+
+    def test_caption_still_checked_when_table_marked_or_inside_object_frame(self):
+        """Captions stay spacing units even when table detectors / frames also claim them."""
+        size = 12.0
+        rule = 1.5
+        pitch = self._pitch(size, rule)
+        # Object frame extends through the caption band (common padded table bbox).
+        obj = [72.0, 140.0, 500.0, 250.0]
+        caption_y = 230.0
+        units = [
+            self._line("Body above one with enough words for a real spacing observation.", 90.0, line=0),
+            self._line("Body above two continues at the required leading on this page.", 90.0 + pitch, line=1),
+            self._object(obj, line=2),
+            self._line(
+                "Table 9. Caption claimed by table_row and object frame still counts.",
+                caption_y,
+                line=3,
+                role="caption",
+                table_row=True,
+                source="table",
+            ),
+            self._line(
+                "Body below after an oversized blank band under the caption line.",
+                caption_y + 2 * pitch,
+                line=4,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_spacing(units, {"line_spacing": rule}, stats, collector)
+        self.assertIn("line_spacing", collector.items)
+        self.assertGreaterEqual(stats.failed, 1)
+        loc = collector.items["line_spacing"]["locations"][0]
+        self.assertIn("Table 9", loc.get("excerpt") or "")
+        self.assertEqual(loc.get("paragraph_type"), "caption")
+
+    def test_inside_object_text_never_spacing_unit(self):
+        """Text inside a table/figure is not paired; caption outside still is."""
+        size = 12.0
+        rule = 1.5
+        pitch = self._pitch(size, rule)
+        obj = [72.0, 140.0, 500.0, 240.0]
+        units = [
+            self._line("Body above one with enough words for a real spacing observation.", 90.0, line=0),
+            self._line("Body above two continues at the required leading on this page.", 90.0 + pitch, line=1),
+            self._object(obj, line=2),
+            self._line(
+                "Inner cell label must never mint a spacing issue on this page.",
+                180.0,
+                line=3,
+                x0=80.0,
+                x1=400.0,
+            ),
+            self._line(
+                "Table 7. Caption outside the object still participates in spacing.",
+                242.0,
+                line=4,
+                role="caption",
+            ),
+            self._line(
+                "Body below one resumes after the caption at the required leading.",
+                242.0 + pitch,
+                line=5,
+            ),
+        ]
+        stats = CategoryStats()
+        collector = IssueCollector()
+        _check_spacing(units, {"line_spacing": rule}, stats, collector)
+        self.assertEqual(collector.result(), [])
+        # above body↔body + caption↔body = 2 (inner cell dropped; no object→paragraph)
+        self.assertEqual(stats.checked, 2)
+        self.assertEqual(stats.failed, 0)
+        excerpts = " ".join(
+            (loc.get("excerpt") or "")
+            for issue in collector.result()
+            for loc in issue.get("locations") or []
+        )
+        self.assertNotIn("Inner cell", excerpts)
 
     def test_document_without_objects_unchanged(self):
         size = 12.0

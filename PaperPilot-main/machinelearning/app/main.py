@@ -26,7 +26,7 @@ def health() -> dict:
         "service": "paperpilot-machinelearning",
         # Bumped when pagination policy changes so deploys are easy to verify.
         "pagination_policy": "mechanics_fields",
-        "build": "2026-12-10-table-spacing-chapter-folio-v2",
+        "build": "2026-12-10-caption-line-spacing-v3",
     }
 
 

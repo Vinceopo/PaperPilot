@@ -20,6 +20,23 @@ export function isScanReady(version, manuscript) {
   return scanTargetIds(version, manuscript).ready;
 }
 
+/**
+ * Analysis completion time for "Generated" (UTC ISO from the server).
+ * Prefer completed_at. For legacy finished scans, updated_at is safe because
+ * finalize early-returns on done/failed and never rewrites that stamp afterward.
+ * Never invents the current clock.
+ */
+export function resolveGeneratedAt(scan = {}) {
+  const completed = scan?.completed_at ?? scan?.completedAt ?? scan?.generatedAt;
+  if (completed != null && String(completed).trim()) return String(completed);
+  const status = String(scan?.status || "").toLowerCase();
+  const updated = scan?.updated_at ?? scan?.updatedAt;
+  if ((status === "done" || status === "failed") && updated != null && String(updated).trim()) {
+    return String(updated);
+  }
+  return null;
+}
+
 /** Convert PDF-point bbox [x0,y0,x1,y1] or {x,y,w,h} into normalized fractions. */
 export function normalizeBbox(raw, pageWidth = 612, pageHeight = 792) {
   if (!raw) return null;
@@ -140,6 +157,16 @@ export function normalizeIssueLocation(loc = {}) {
     wordIndexRaw != null && wordIndexRaw !== "" && Number.isFinite(Number(wordIndexRaw))
       ? Math.max(0, Math.round(Number(wordIndexRaw)))
       : null;
+  const charStartRaw = loc.char_start ?? loc.charStart;
+  const charEndRaw = loc.char_end ?? loc.charEnd;
+  const charStart =
+    charStartRaw != null && charStartRaw !== "" && Number.isFinite(Number(charStartRaw))
+      ? Math.max(0, Math.round(Number(charStartRaw)))
+      : null;
+  const charEnd =
+    charEndRaw != null && charEndRaw !== "" && Number.isFinite(Number(charEndRaw))
+      ? Math.max(0, Math.round(Number(charEndRaw)))
+      : null;
 
   return {
     page,
@@ -151,6 +178,8 @@ export function normalizeIssueLocation(loc = {}) {
     pageWidth: pageWidth != null ? Number(pageWidth) : null,
     pageHeight: pageHeight != null ? Number(pageHeight) : null,
     ...(wordIndex != null ? { word_index: wordIndex, wordIndex } : {}),
+    ...(charStart != null ? { char_start: charStart, charStart } : {}),
+    ...(charEnd != null ? { char_end: charEnd, charEnd } : {}),
     ...(printedPageLabel ? { printed_page_label: printedPageLabel, printedPageLabel } : {}),
     ...(paragraphId ? { paragraph_id: paragraphId, paragraphId } : {}),
     ...(measuredX0 != null && measuredX0 !== "" ? { measured_x0: Number(measuredX0), measuredX0: Number(measuredX0) } : {}),
@@ -365,6 +394,7 @@ export function mapComplianceScanToResult(scan, meta = {}) {
     campus: meta.campus || "",
     college: meta.college || "",
     scannedAt: scan?.created_at || new Date().toISOString(),
+    generatedAt: resolveGeneratedAt(scan),
     citationStyle: meta.citationStyle || "APA",
     formatMechanicsName: String(meta.formatMechanicsName || "").trim(),
     mechanicsRules:

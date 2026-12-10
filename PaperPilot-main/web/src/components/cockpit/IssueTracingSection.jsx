@@ -7,7 +7,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import DocumentPagePreview from "./DocumentPagePreview.jsx";
 import { categoryForIssue, normalizeDetectedIssues } from "./IssuesDetectedPanel.jsx";
 import { normalizeIssueLocation } from "../../lib/scanMapper.js";
-import { isApproximateTracing } from "../../lib/documentPreviewLocate.js";
+import {
+  isApproximateTracing,
+  isMarginTarget,
+  isValidNormalizedBbox,
+  shouldUsePaginationEdge,
+} from "../../lib/documentPreviewLocate.js";
 import {
   filterIssuesByActiveRules,
   formatCount,
@@ -96,6 +101,7 @@ export default function IssueTracingSection({
   const [activeIssueId, setActiveIssueId] = useState(null);
   const [scrollTarget, setScrollTarget] = useState(null);
   const [highlight, setHighlight] = useState(null);
+  const [locateMiss, setLocateMiss] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState("all");
 
   const formatChecks = result?.formatChecks || [];
@@ -151,7 +157,17 @@ export default function IssueTracingSection({
     setActiveIssueId(null);
     setHighlight(null);
     setScrollTarget(null);
+    setLocateMiss(false);
   }, [formatChecks]);
+
+  const locationPaintable = useCallback((loc) => {
+    if (!loc) return false;
+    if (isMarginTarget(loc) || shouldUsePaginationEdge(loc)) return true;
+    // PDF fraction boxes only — DOCX preview ignores them (different coordinates).
+    if (isValidNormalizedBbox(loc.bbox)) return true;
+    if (loc.page != null && (loc.line != null || String(loc.excerpt || "").trim())) return true;
+    return false;
+  }, []);
 
   const resolveLocation = useCallback(
     (entry) => {
@@ -235,16 +251,16 @@ export default function IssueTracingSection({
         marked.bbox = null;
         if (!marked.page_region) marked.page_region = "top";
       }
-      // Pin whenever we have a page (fallback highlight still paints if line/excerpt miss).
-      const canLocate = marked.page != null;
+      setLocateMiss(false);
       setHighlight({ id: entry.id, ...marked });
-      if (canLocate) {
+      if (locationPaintable(marked)) {
         setScrollTarget({ ...marked, token: Date.now() });
       } else {
         setScrollTarget(null);
+        setLocateMiss(true);
       }
     },
-    [resolveLocation]
+    [resolveLocation, locationPaintable]
   );
 
   // Do not auto-jump to the first issue - wait until the user clicks/traces one.
@@ -304,18 +320,26 @@ export default function IssueTracingSection({
       <div className="grid gap-0 lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
         <div className="max-h-[50vh] min-h-0 overflow-hidden border-b border-slate-100 bg-[#e8ecf1] p-3 max-md:max-h-[42vh] lg:max-h-none lg:min-h-[20rem] lg:border-b-0 lg:border-r">
           {hasPreview ? (
-            <DocumentPagePreview
-              file={file}
-              loading={documentLoading}
-              documentUrl={result?.cloudinaryUrl || ""}
-              documentName={result?.documentName || ""}
-              preview={result?.documentPreview}
-              scrollTarget={scrollTarget}
-              highlight={highlight}
-              emptyLabel="Preview unavailable for this version."
-              paged
-              pageCountHint={pageCount}
-            />
+            <>
+              <DocumentPagePreview
+                file={file}
+                loading={documentLoading}
+                documentUrl={result?.cloudinaryUrl || ""}
+                documentName={result?.documentName || ""}
+                preview={result?.documentPreview}
+                scrollTarget={scrollTarget}
+                highlight={highlight}
+                emptyLabel="Preview unavailable for this version."
+                paged
+                pageCountHint={pageCount}
+                onLocateResult={({ ok }) => setLocateMiss(!ok)}
+              />
+              {locateMiss && activeIssueId ? (
+                <p className="mt-2 rounded-md border border-slate-200 bg-white/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">
+                  Location unavailable
+                </p>
+              ) : null}
+            </>
           ) : (
             <div className="grid h-full min-h-[12rem] place-items-center rounded-xl border border-dashed border-slate-300 bg-white/60 px-6 text-center text-sm text-slate-500 lg:min-h-[16rem]">
               Document preview will appear when the manuscript file or document URL is available.
@@ -374,7 +398,8 @@ export default function IssueTracingSection({
               const tone = SEVERITY[entry.severity] || SEVERITY.minor;
               const xai = consolidateXai(entry);
               const loc = resolveLocation(entry);
-              const canLocate = loc.page != null || loc.line != null || loc.bbox || loc.excerpt;
+              const canLocate = locationPaintable(loc);
+              const showUnavailable = !canLocate || (active && locateMiss);
 
               return (
                 <li key={entry.id}>
@@ -399,7 +424,7 @@ export default function IssueTracingSection({
                           {entry.category}
                         </span>
                       ) : null}
-                      {!canLocate ? (
+                      {showUnavailable ? (
                         <span className="text-[10px] font-semibold text-slate-400">
                           Location unavailable
                         </span>

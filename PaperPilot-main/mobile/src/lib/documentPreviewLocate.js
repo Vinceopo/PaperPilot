@@ -144,6 +144,22 @@ export function normalizeNeedle(value) {
 }
 
 /**
+ * True when a normalized page-fraction bbox is safe to paint on a PDF preview.
+ * DOCX HTML previews must not use these PDF fractions (different coordinate system).
+ */
+export function isValidNormalizedBbox(bbox) {
+  if (!bbox || typeof bbox !== "object") return false;
+  const x = Number(bbox.x);
+  const y = Number(bbox.y);
+  const w = Number(bbox.w ?? bbox.width);
+  const h = Number(bbox.h ?? bbox.height);
+  if (![x, y, w, h].every((n) => Number.isFinite(n))) return false;
+  if (!(w > 0) || !(h > 0)) return false;
+  if (x < -0.05 || y < -0.05 || x + w > 1.05 || y + h > 1.05) return false;
+  return true;
+}
+
+/**
  * Lowercase + collapse whitespace, remembering where each kept character
  * came from so a match can be mapped back onto the original text nodes.
  */
@@ -351,25 +367,15 @@ export function resolveDocxPageIndex(sections, target = {}, pageCountHint = 0) {
   const wanted = Math.round(Number(target.page));
   if (!Number.isFinite(wanted) || wanted < 1 || !list.length) return null;
 
-  const exactOnly = wantsWordHighlight(target);
-  const needles = excerptNeedles(target.excerpt || target.finding || "", { exactOnly });
-
+  // Prefer the stored scanner page. Cross-page excerpt rematch painted the first
+  // repeated token elsewhere — wrong when the Why text names a later occurrence.
   if (wanted <= list.length) {
-    if (needles.length) {
-      const onReported = needles.some((needle) =>
-        normalizeNeedle(sectionPlainText(list[wanted - 1])).includes(needle)
-      );
-      if (onReported) {
-        return { index: wanted - 1, pageNumber: wanted, approximate: false };
-      }
-      const rematch = findDocxPageByExcerpt(list, needles);
-      if (rematch) {
-        return { index: rematch.index, pageNumber: rematch.pageNumber, approximate: true };
-      }
-    }
+    void pageCountHint;
     return { index: wanted - 1, pageNumber: wanted, approximate: false };
   }
 
+  const exactOnly = wantsWordHighlight(target);
+  const needles = excerptNeedles(target.excerpt || target.finding || "", { exactOnly });
   const rematch = findDocxPageByExcerpt(list, needles);
   if (rematch) {
     return { index: rematch.index, pageNumber: rematch.pageNumber, approximate: true };

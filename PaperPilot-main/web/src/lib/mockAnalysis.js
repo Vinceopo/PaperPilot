@@ -114,6 +114,7 @@ export async function downloadReport(result, opts = {}) {
     campus,
     college,
     scannedAt,
+    generatedAt = null,
     formatMechanicsName = "",
     overallScore = null,
     rightPct,
@@ -202,11 +203,17 @@ export async function downloadReport(result, opts = {}) {
       })
     : new Date().toLocaleString("en-US", { timeZone: APP_TIME_ZONE });
 
-  const generatedDate = new Date().toLocaleString("en-US", {
-    dateStyle: "long",
-    timeStyle: "short",
-    timeZone: APP_TIME_ZONE,
-  });
+  // Same stored completion stamp as ScanResultsScreen — never Date.now() at export.
+  const generatedDate =
+    generatedAt != null && String(generatedAt).trim()
+      ? new Date(
+          String(generatedAt).length <= 10 ? `${generatedAt}T12:00:00` : String(generatedAt)
+        ).toLocaleString("en-US", {
+          dateStyle: "long",
+          timeStyle: String(generatedAt).length > 10 ? "short" : undefined,
+          timeZone: APP_TIME_ZONE,
+        })
+      : "Not available";
 
   // ── Document setup ────────────────────────────────────────────────────────
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "letter" });

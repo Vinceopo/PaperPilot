@@ -286,34 +286,27 @@ const SCRIPT = String.raw`
         if (Math.abs(bboxY - lineY) <= tolerance) useLine = false;
       }
       clearMarks();
-      var hasInk =
-        bbox &&
-        isFinite(Number(bbox.x)) &&
-        isFinite(Number(bbox.w)) &&
-        Number(bbox.w) > 0.015;
-      // Indent: always paint the scanner first-line/first-word box (never lineY hybrid).
-      if (indentIssue && hasInk && bboxY != null) {
-        var indentH = Math.max(0.012, Number(bbox.h) || 0.022);
+      function validBbox(box) {
+        if (!box) return false;
+        var x = Number(box.x), y = Number(box.y);
+        var w = Number(box.w != null ? box.w : box.width);
+        var h = Number(box.h != null ? box.h : box.height);
+        if (![x, y, w, h].every(isFinite)) return false;
+        if (!(w > 0) || !(h > 0)) return false;
+        if (x < -0.05 || y < -0.05 || x + w > 1.05 || y + h > 1.05) return false;
+        return true;
+      }
+      var hasInk = validBbox(bbox);
+      // Prefer the stored scanner box whenever valid (same PDF fraction space as the canvas).
+      if (hasInk && bboxY != null) {
+        var boxH = Math.max(0.012, Number(bbox.h) || 0.022);
         paintBox(pageEl, {
           top: Number(bbox.y) * 100 + "%",
           left: Number(bbox.x) * 100 + "%",
           width: Math.max(0.02, Number(bbox.w)) * 100 + "%",
-          height: indentH * 100 + "%"
+          height: boxH * 100 + "%"
         }, t.severity);
-        scrollMarkIntoView(elementTopIn(pageEl, bboxY), indentH * pageHeight);
-        return;
-      }
-      // Prefer scanner bbox ink. Line pin only moves the vertical anchor - never
-      // stretch to the next row or flood 84% of the page (blank space).
-      if (useLine && hasInk) {
-        var inkH = Math.max(0.012, Number(bbox.h) || 0.022);
-        paintBox(pageEl, {
-          top: lineY + "px",
-          left: Number(bbox.x) * 100 + "%",
-          width: Math.max(0.02, Number(bbox.w)) * 100 + "%",
-          height: inkH * 100 + "%"
-        }, t.severity);
-        scrollMarkIntoView(elementTopIn(pageEl, lineY), inkH * pageHeight);
+        scrollMarkIntoView(elementTopIn(pageEl, bboxY), boxH * pageHeight);
         return;
       }
       if (useLine) {
@@ -330,29 +323,8 @@ const SCRIPT = String.raw`
         scrollMarkIntoView(elementTopIn(pageEl, lineY), markHeight);
         return;
       }
-      if (bbox && isFinite(Number(bbox.y))) {
-        var h = Math.max(0.012, Number(bbox.h) || 0.025);
-        paintBox(pageEl, {
-          top: Number(bbox.y) * 100 + "%",
-          left: Number(bbox.x) * 100 + "%",
-          width: Math.max(0.02, Number(bbox.w) || 0.84) * 100 + "%",
-          height: h * 100 + "%"
-        }, t.severity);
-        scrollMarkIntoView(elementTopIn(pageEl, Number(bbox.y) * pageHeight), h * pageHeight);
-        return;
-      }
-      var y = 0;
-      var fallbackH = Math.max(16, Math.min(28, pageHeight * 0.028));
-      var fbLen = String(t.excerpt || "").trim().length;
-      var fbWidth = fbLen ? Math.max(28, Math.min(68, 18 + fbLen * 0.9)) : 56;
-      var fbLeft = Math.max(8, (100 - fbWidth) / 2);
-      paintBox(pageEl, {
-        top: y + "px",
-        left: fbLeft + "%",
-        width: fbWidth + "%",
-        height: fallbackH + "px"
-      }, t.severity);
-      scrollMarkIntoView(elementTopIn(pageEl, y), fallbackH);
+      // No valid stored box and no line pin — never invent a top-of-page mark.
+      void indentIssue;
     });
   }
 

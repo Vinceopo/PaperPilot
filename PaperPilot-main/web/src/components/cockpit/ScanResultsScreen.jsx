@@ -68,11 +68,11 @@ function ringStroke(score) {
   return "#B02A37";
 }
 
-function formatReportDate(value) {
-  if (!value) return "-";
+function formatReportDate(value, { missingLabel = "-" } = {}) {
+  if (value == null || value === "") return missingLabel;
   const raw = String(value);
   const d = new Date(raw.length <= 10 ? `${raw}T12:00:00` : raw);
-  if (Number.isNaN(d.getTime())) return "-";
+  if (Number.isNaN(d.getTime())) return missingLabel;
   const datePart = d.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
@@ -184,6 +184,7 @@ export default function ScanResultsScreen({
     campus,
     college,
     scannedAt,
+    generatedAt = null,
     formatMechanicsName = "",
     overallScore = null,
     rightPct,
@@ -253,7 +254,8 @@ export default function ScanResultsScreen({
 
   const versionLabel = `v${versionNumber}.0`;
   const scannedLabel = formatReportDate(scannedAt);
-  const generatedLabel = formatReportDate(new Date().toISOString());
+  // Stored completion time only — never the clock at view/export time.
+  const generatedLabel = formatReportDate(generatedAt, { missingLabel: "Not available" });
 
   return (
     <div className="space-y-5">

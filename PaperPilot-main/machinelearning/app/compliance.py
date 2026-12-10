@@ -3354,13 +3354,18 @@ def _check_fonts(units: list[dict], rules: dict, stats: CategoryStats, collector
             loc = _unit_location(unit, "Fonts")
             # Point at the word (including a lone letter) so the trace lands exactly.
             loc["excerpt"] = pin
+            # Line-local word position (not "Nth match of this token on the page").
             loc["word_index"] = word_index
+            loc["char_start"] = word_start
+            loc["char_end"] = word_end
             word_box = _estimate_word_bbox(unit, word_start, word_end)
             if word_box:
                 loc["bbox"] = word_box
                 loc["highlight_from"] = "stored_bbox"
+            elif loc.get("bbox"):
+                # Keep the known line box rather than forcing first-match text rematch.
+                loc["highlight_from"] = "stored_bbox"
             else:
-                # Drop full-line bbox so the preview can locate by excerpt word only.
                 loc.pop("bbox", None)
                 loc["highlight_from"] = "word_excerpt"
             if not color_ok:
@@ -4639,7 +4644,13 @@ def _is_title_page_unit(unit: dict) -> bool:
 
 
 def _spacing_looks_like_table_text(unit: dict) -> bool:
-    """Table-marked units plus geometric row lookalikes from indent detection."""
+    """Table-marked units plus geometric row lookalikes from indent detection.
+
+    Caption/title lines are never treated as cell text here — they must stay in
+    the line-spacing stream even when table detectors also mark them.
+    """
+    if _is_spacing_caption_or_title(unit):
+        return False
     if _is_table_unit(unit):
         return True
     try:
@@ -4659,7 +4670,7 @@ def _spacing_pair_skippable(unit: dict, below: dict) -> bool:
         return True
     # WHY: any table cell (not only table↔table pairs) must stay out of body spacing.
     # Previously only both-table pairs were skipped, so unmarked/wrapped cells still
-    # produced line-spacing false positives.
+    # produced line-spacing false positives. Captions are exempt (see helper).
     if _spacing_looks_like_table_text(unit) or _spacing_looks_like_table_text(below):
         return True
     # Pure drawings / empty figure boxes have no typographic leading.
@@ -4790,7 +4801,12 @@ def _text_inside_spacing_object(unit: dict, objects: list[list[float]]) -> bool:
 
 
 def _is_spacing_caption_or_title(unit: dict) -> bool:
-    """Figure/table captions and titles are not body line-spacing units."""
+    """True for figure/table caption or title lines (role or label pattern).
+
+    Captions stay ``role=caption`` and still participate in line-spacing pairs.
+    Used so object→paragraph does not double-count a gap already covered by a
+    caption↔neighbor text pair.
+    """
     if (unit.get("role") or "") == "caption":
         return True
     text = (unit.get("text") or "").strip()
@@ -4799,47 +4815,6 @@ def _is_spacing_caption_or_title(unit: dict) -> bool:
     if _is_caption_prose_reference(text):
         return False
     return bool(FIGURE_CAPTION_RE.match(text) or TABLE_CAPTION_RE.match(text))
-
-
-def _spacing_caption_adjacent_to_object(
-    unit: dict,
-    objects: list[list[float]],
-    page_text_units: list[dict],
-) -> bool:
-    """True when a caption/title is the nearest text above or below a page object.
-
-    Structural neighbor only: same column as the object, and no other text line
-    on the page sits between the caption and that object.
-    """
-    if not objects or not _has_box(unit) or not _is_spacing_caption_or_title(unit):
-        return False
-    box = [float(v) for v in unit["bbox"][:4]]
-    for obj in objects:
-        if box[2] <= obj[0] or box[0] >= obj[2]:
-            continue
-        # Overlapping the object vertically counts as attached.
-        if not (box[3] <= obj[1] or box[1] >= obj[3]):
-            return True
-        below = box[1] >= obj[3] - 0.5
-        above = box[3] <= obj[1] + 0.5
-        if not (below or above):
-            continue
-        blocked = False
-        for other in page_text_units:
-            if other is unit or not _has_box(other):
-                continue
-            other_box = [float(v) for v in other["bbox"][:4]]
-            if other_box[2] <= obj[0] or other_box[0] >= obj[2]:
-                continue
-            if below and obj[3] < other_box[1] < box[1]:
-                blocked = True
-                break
-            if above and box[3] < other_box[1] < obj[1]:
-                blocked = True
-                break
-        if not blocked:
-            return True
-    return False
 
 
 def _looks_like_post_object_paragraph_text(text: str) -> bool:
@@ -4951,10 +4926,7 @@ def _object_gap_anchor_bottom(
     for unit in units:
         if int(unit.get("page_index") or 0) != page or not _has_box(unit):
             continue
-        text = (unit.get("text") or "").strip()
-        if _is_caption_prose_reference(text):
-            continue
-        if (unit.get("role") or "") != "caption":
+        if not _is_spacing_caption_or_title(unit):
             continue
         box = [float(v) for v in unit["bbox"][:4]]
         if box[2] <= obj[0] or box[0] >= obj[2]:
@@ -5120,7 +5092,11 @@ def _check_object_to_paragraph_spacing(
     stats: CategoryStats,
     collector: IssueCollector,
 ) -> None:
-    """Measure object→first-body gap; flag only when clearly larger than rule + tolerance."""
+    """Measure object→first-body gap when no caption already covers that gap.
+
+    Caption↔neighbor leading is counted as a normal consecutive text pair. This
+    path runs only when the gap under an object has no caption/title involved.
+    """
     objects = _substantial_objects_for_paragraph_gap(units, page, objects)
     if not objects:
         return
@@ -5130,6 +5106,9 @@ def _check_object_to_paragraph_spacing(
         bottom, anchor, status = _object_gap_anchor_bottom(obj, units, page)
         if status != "ok" or bottom is None:
             stats.observe_undetermined(1)
+            continue
+        # Caption already in the text-pair stream covers this gap once — skip.
+        if anchor is not None and _is_spacing_caption_or_title(anchor):
             continue
         below = _first_prose_line_below_object(
             obj, units, page, after_y=bottom, page_objects=ordered
@@ -5218,9 +5197,9 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
                 _observe_spacing(unit, measured, primary, stats, collector)
         return
 
-    # PDF: consecutive text lines per page. Figures/images/tables are boundaries —
-    # never measure across an object (that counted the object's height as leading).
-    # Text inside an object and object captions/titles are excluded.
+    # PDF: consecutive text lines per page (body, headings, captions, lists).
+    # Figures/images/tables are boundaries — never measure across an object, and
+    # never score text inside one. Caption/title lines stay in the pair stream.
     by_page: dict[int, list[dict]] = defaultdict(list)
     objects_by_page: dict[int, list[list[float]]] = {}
     page_text_candidates: dict[int, list[dict]] = defaultdict(list)
@@ -5251,15 +5230,17 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
     for page, candidates in page_text_candidates.items():
         objects = objects_by_page.get(page) or []
         for unit in candidates:
+            # Captions/titles always stay in the stream (same Format Fields spacing rule).
+            # Table/object filters otherwise swallow them when frames overlap the label.
+            if _is_spacing_caption_or_title(unit):
+                by_page[page].append(unit)
+                continue
             # Drop table cell text from the stream so body↔body pairs form across the
             # object and are rejected by the between-object boundary (not by cell padding).
             if id(unit) in spacing_table_refs or _spacing_looks_like_table_text(unit):
                 continue
             # Cell / in-figure labels: inside the object → never a spacing unit.
             if _text_inside_spacing_object(unit, objects):
-                continue
-            # Caption/title next to an object: never pair with neighbors as body leading.
-            if _spacing_caption_adjacent_to_object(unit, objects, candidates):
                 continue
             by_page[page].append(unit)
     for page, page_units in by_page.items():
@@ -5275,7 +5256,12 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
                 continue
             # WHY: text-only pairing dropped drawings, so last-above↔first-below
             # spanned the figure and minted a false line-spacing multiple.
-            if _spacing_object_between_lines(unit, below, objects):
+            # Caption under a padded table/figure frame: the object bbox often
+            # overlaps the caption band and the gap below it — still measure
+            # caption↔next text (do not treat that frame as "between" them).
+            if _spacing_object_between_lines(unit, below, objects) and not _is_spacing_caption_or_title(
+                unit
+            ):
                 continue
             actual = _pdf_spacing_multiple(unit, below, allow_large=True)
             if actual is None:
@@ -5286,7 +5272,7 @@ def _check_spacing(units: list[dict], rules: dict, stats: CategoryStats, collect
                 stats.observe(True)
                 continue
             _observe_spacing(unit, measured, primary, stats, collector)
-        # Separate unit: object → first body paragraph below (same page/column).
+        # Object→body only when no caption already covers that gap as a text pair.
         _check_object_to_paragraph_spacing(
             units, page, objects, allowed, primary, stats, collector
         )

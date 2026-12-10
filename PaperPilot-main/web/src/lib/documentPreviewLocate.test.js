@@ -4,6 +4,7 @@ import {
   findPdfWordItem,
   isApproximateTracing,
   isIndentationIssue,
+  isValidNormalizedBbox,
   pageAlign,
   pageRegion,
   pickBestRects,
@@ -188,14 +189,28 @@ describe("resolveDocxPageIndex", () => {
     expect(resolveDocxPageIndex(sections, { page: 9, excerpt: "" }, 9)).toBeNull();
   });
 
-  it("rematches by excerpt when the reported page drifted on a large DOCX", () => {
+  it("keeps the stored page even when the excerpt also appears elsewhere", () => {
+    // Cross-page first-match rematch used to steal highlights onto the wrong sheet.
     expect(
       resolveDocxPageIndex(sections, {
         page: 1,
         excerpt: "CHAPTER I INTRODUCTION",
         highlight_from: "word_excerpt",
       })
-    ).toEqual({ index: 1, pageNumber: 2, approximate: true });
+    ).toEqual({ index: 0, pageNumber: 1, approximate: false });
+  });
+});
+
+describe("isValidNormalizedBbox", () => {
+  it("accepts in-page fraction boxes with positive size", () => {
+    expect(isValidNormalizedBbox({ x: 0.1, y: 0.2, w: 0.01, h: 0.02 })).toBe(true);
+  });
+
+  it("rejects empty, NaN, or off-page boxes", () => {
+    expect(isValidNormalizedBbox({ x: 0.1, y: 0.2, w: 0, h: 0.02 })).toBe(false);
+    expect(isValidNormalizedBbox({ x: 0.1, y: 0.2, w: 0.01, h: NaN })).toBe(false);
+    expect(isValidNormalizedBbox({ x: 0.9, y: 0.2, w: 0.3, h: 0.02 })).toBe(false);
+    expect(isValidNormalizedBbox(null)).toBe(false);
   });
 });
 
@@ -281,6 +296,26 @@ describe("findPdfWordItem", () => {
     const hit = findPdfWordItem([lineA, lineB], "research", 138);
     expect(hit.top).toBe(138);
     expect(hit.left).toBeGreaterThan(200);
+  });
+
+  it("does not treat word_index as Nth page occurrence", () => {
+    // Detection word_index is line-local; using it as occurrence index painted the wrong twin.
+    const hit = findPdfWordItem([lineA, lineB], "research", 120, 1);
+    expect(hit.top).toBe(120);
+  });
+
+  it("returns null when the same token repeats with no Y/X pin", () => {
+    // Number(null)===0 must not count as a Y pin (that picked the first twin).
+    expect(findPdfWordItem([lineA, lineB], "research", null)).toBeNull();
+  });
+
+  it("disambiguates same-row repeats with targetLeft from a stored bbox", () => {
+    const twins = [
+      { str: "data", left: 70, top: 100, width: 30, height: 12 },
+      { str: "data", left: 200, top: 100, width: 30, height: 12 },
+    ];
+    const hit = findPdfWordItem(twins, "data", 100, { targetLeft: 200 });
+    expect(hit.left).toBe(200);
   });
 
   it("flags single-word font excerpts for word highlighting", () => {

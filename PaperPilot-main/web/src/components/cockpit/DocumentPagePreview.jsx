@@ -19,6 +19,7 @@ import {
   fitPageScale,
   hitPaint,
   isMarginTarget,
+  isValidNormalizedBbox,
   onePageHeight,
   marginRegion,
   marginSide,
@@ -354,7 +355,7 @@ function PdfFrame({ src, page, frameHeight = 0 }) {
   );
 }
 
-function PdfFilePreview({ file, scrollTarget, highlight, paged, fillHeight = false }) {
+function PdfFilePreview({ file, scrollTarget, highlight, paged, fillHeight = false, onLocateResult }) {
   const [url, setUrl] = useState(() => (paged ? "" : blobUrlForPdfFile(file)));
   const [pagedSource, setPagedSource] = useState(null);
 
@@ -397,6 +398,7 @@ function PdfFilePreview({ file, scrollTarget, highlight, paged, fillHeight = fal
         highlight={highlight}
         allowNativeFallback={false}
         fillHeight={fillHeight}
+        onLocateResult={onLocateResult}
       />
     );
   }
@@ -413,7 +415,14 @@ function PdfFilePreview({ file, scrollTarget, highlight, paged, fillHeight = fal
   return <PdfFrame src={url} page={scrollTarget?.page ?? highlight?.page} />;
 }
 
-function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback = true, fillHeight = false }) {
+function PdfPagedPreview({
+  source,
+  scrollTarget,
+  highlight,
+  allowNativeFallback = true,
+  fillHeight = false,
+  onLocateResult,
+}) {
   const scrollerRef = useRef(null);
   const pdfRef = useRef(null);
   const lineYsRef = useRef(new Map());
@@ -622,13 +631,24 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
   }, [pages]);
 
   useEffect(() => {
+    const report = (ok) => {
+      if (typeof onLocateResult === "function") onLocateResult({ ok: Boolean(ok) });
+    };
     const scroller = scrollerRef.current;
     if (!scroller || !pages.length) return;
     const target = targetFrom(scrollTarget, highlight);
     // Never invent page 1 when the issue has no page pin.
-    if (target.page == null) return;
+    if (target.page == null) {
+      setMark(null);
+      if (scrollTarget || highlight) report(false);
+      return;
+    }
     const wanted = Math.round(Number(target.page));
-    if (!Number.isFinite(wanted) || wanted < 1) return;
+    if (!Number.isFinite(wanted) || wanted < 1) {
+      setMark(null);
+      report(false);
+      return;
+    }
     // Prefer the exact scanner page - do not clamp a high page onto the last sheet.
     let pageNumber = wanted;
     let pageEl = scroller.querySelector(`[data-page="${pageNumber}"]`);
@@ -637,28 +657,22 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
       pageNumber = Math.min(pages.length, wanted);
       pageEl = scroller.querySelector(`[data-page="${pageNumber}"]`);
     }
-    if (!pageEl) return;
+    if (!pageEl) {
+      setMark(null);
+      report(false);
+      return;
+    }
     const ys = lineYsRef.current.get(pageNumber) || [];
     const bbox = target.bbox;
     const pageHeight = pageEl.clientHeight;
     const pageWidth = pageEl.clientWidth || 1;
-    const bboxY =
-      bbox && Number.isFinite(Number(bbox.y)) ? Number(bbox.y) * pageHeight : null;
+    const hasInkBox = isValidNormalizedBbox(bbox);
+    const bboxY = hasInkBox ? Number(bbox.y) * pageHeight : null;
     const paintPlan = resolveIssuePaintPlan(target);
-    const indentIssue = paintPlan.indent;
     const wordHighlight = paintPlan.wordHighlight;
-    const hasInkBox =
-      bbox &&
-      Number.isFinite(Number(bbox.x)) &&
-      Number.isFinite(Number(bbox.w)) &&
-      Number(bbox.w) > 0.015 &&
-      Number.isFinite(Number(bbox.y));
     // Prefer scanner ink bbox whenever present (fonts, captions, figures, indent).
-    // Line-only Y drifts when pdf.js text rows disagree with PyMuPDF line_index
-    // (drawings counted as lines) and paints the wrong cell — e.g. "2 Weeks".
-    // Word-level font findings prefer pdf.js text-item boxes over a full-line bbox.
     // Indent always prefers stored first-line/first-word bbox (see resolveIssuePaintPlan).
-    const preferBbox = paintPlan.preferBbox || (hasInkBox && !wordHighlight);
+    const preferBbox = paintPlan.preferBbox || hasInkBox;
     const y =
       preferBbox && bboxY != null
         ? bboxY
@@ -680,12 +694,12 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
         severity: target.severity,
       });
       scrollToPageRegion(scroller, pageEl, side);
+      report(true);
       return;
     }
     let markHeight;
-    // Word-level findings: prefer the scanner word bbox (exact glyph box from ML/API).
-    // Only fall back to pdf.js text matching when that bbox is missing.
-    if (hasInkBox && wordHighlight) {
+    // Prefer the scanner bbox (exact glyph/line box from ML/API) whenever valid.
+    if (hasInkBox) {
       const boxH = Math.max(0.012, Number(bbox.h) || 0.022);
       markHeight = boxH * pageHeight;
       setMark({
@@ -698,17 +712,15 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
         height: `${boxH * 100}%`,
       });
       scrollMarkIntoView(scroller, elementTopIn(scroller, pageEl, Number(bbox.y) * pageHeight), markHeight);
+      report(true);
       return;
     }
-    // Whole-word only: XAI excerpt is the full token (e.g. "Research" or a lone letter)
-    // and never a longer soft-wrapped run that merely contains the word.
+    // Whole-word rematch only when no stored box exists. Never treat word_index as
+    // Nth page occurrence — pass stored X when available (here: none).
     const wordItem = wordHighlight
-      ? findPdfWordItem(
-          textItemsRef.current.get(pageNumber) || [],
-          target.excerpt,
-          y ?? bboxY,
-          target.word_index ?? target.wordIndex
-        )
+      ? findPdfWordItem(textItemsRef.current.get(pageNumber) || [], target.excerpt, y ?? bboxY, {
+          targetLeft: null,
+        })
       : null;
     if (wordItem) {
       markHeight = Math.max(12, Number(wordItem.height) || 16);
@@ -722,46 +734,13 @@ function PdfPagedPreview({ source, scrollTarget, highlight, allowNativeFallback 
         height: `${markHeight}px`,
       });
       scrollMarkIntoView(scroller, elementTopIn(scroller, pageEl, Number(wordItem.top)), markHeight);
+      report(true);
       return;
     }
-    if (hasInkBox) {
-      const boxH = Math.max(0.012, Number(bbox.h) || 0.022);
-      markHeight = boxH * pageHeight;
-      setMark({
-        page: pageNumber,
-        kind: "box",
-        severity: target.severity,
-        top: `${Number(bbox.y) * 100}%`,
-        left: `${Number(bbox.x) * 100}%`,
-        width: `${Math.max(0.02, Number(bbox.w)) * 100}%`,
-        height: `${boxH * 100}%`,
-      });
-    } else if (indentIssue) {
-      // Indent without bbox: do not invent a line-based mark.
-      setMark(null);
-      return;
-    } else {
-      markHeight = Math.max(16, Math.min(28, pageHeight * 0.028));
-      const excerptLen = String(target.excerpt || "").trim().length;
-      // Short word excerpts: keep the mark narrow instead of a half-page band.
-      const widthPct = excerptLen
-        ? wordHighlight
-          ? Math.max(6, Math.min(28, 4 + excerptLen * 1.1))
-          : Math.max(28, Math.min(68, 18 + excerptLen * 0.9))
-        : 56;
-      const leftPct = Math.max(8, (100 - widthPct) / 2);
-      setMark({
-        page: pageNumber,
-        kind: "box",
-        severity: target.severity,
-        top: `${y}px`,
-        left: `${leftPct}%`,
-        width: `${widthPct}%`,
-        height: `${markHeight}px`,
-      });
-    }
-    scrollMarkIntoView(scroller, elementTopIn(scroller, pageEl, y), markHeight);
-  }, [scrollTarget, highlight, pages, linesReady, frameHeight]);
+    // No valid stored box and rematch unresolved/ambiguous — never invent a band.
+    setMark(null);
+    report(false);
+  }, [scrollTarget, highlight, pages, linesReady, frameHeight, onLocateResult]);
 
   if (error) {
     // Manuscript preview must stay on the tracing-style canvas view — never Chrome’s PDF toolbar.
@@ -1063,18 +1042,8 @@ function locateDocxBox(
     }
   }
 
-  // If the reported page is out of sync, search the whole document once.
-  if (!allCandidates.length && needles.length && sections.length > radius * 2) {
-    for (const needle of needles) {
-      for (let page = 1; page <= sections.length; page += 1) {
-        const ranges = textRangesIn(sections[page - 1], needle);
-        for (const range of ranges) {
-          const rects = rangeToRects(range, scroller);
-          if (rects.length) allCandidates.push({ page, rects, needleLen: needle.length });
-        }
-      }
-    }
-  }
+  // Cross-page excerpt rematch is disabled: a repeated token on another sheet
+  // must not steal the highlight from the stored page/line.
 
   if (allCandidates.length) {
     // Prefer longer needle matches on the reported page, then disambiguate by line.
@@ -1088,7 +1057,12 @@ function locateDocxBox(
             bestNeedle.map((item) => item.rects),
             estimate.top
           )
-        : bestNeedle[0].rects;
+        : bestNeedle.length === 1
+          ? bestNeedle[0].rects
+          : paragraphStart
+            ? bestNeedle[0].rects
+            : null;
+    if (!best) return estimate || null;
     const boxed = pack(best);
     if (boxed) {
       // Indent: keep the start-of-paragraph excerpt even when the line estimate drifted.
@@ -1113,21 +1087,10 @@ function locateDocxBox(
   return estimate;
 }
 
-/** Always leave a visible mark on the target page when line/excerpt locate fails. */
-function fallbackDocxBox(pageEl, line, scroller, { paragraphStart = false } = {}) {
-  if (!pageEl) return null;
-  const byLine = lineCountBox(pageEl, line, scroller, { paragraphStart });
-  if (byLine) return byLine;
-  const body = docxBody(pageEl);
-  const rect = body.getBoundingClientRect();
-  const base = contentBox(scroller, rect);
-  // Thin band near the top of the page body - never flood the whole sheet.
-  const height = Math.max(18, Math.min(36, base.height * 0.04 || 24));
-  return {
-    rects: [{ top: base.top + 8, left: base.left, width: Math.max(base.width, 24), height }],
-    top: base.top + 8,
-    height,
-  };
+/** Line-only locate for DOCX when excerpt rematch fails (no invented top-of-page band). */
+function lineOnlyDocxBox(pageEl, line, scroller, { paragraphStart = false } = {}) {
+  if (!pageEl || line == null || line === "") return null;
+  return lineCountBox(pageEl, line, scroller, { paragraphStart });
 }
 
 function paintBoxes(scroller, rects, severity) {
@@ -1145,7 +1108,15 @@ function paintBoxes(scroller, rects, severity) {
   });
 }
 
-function DocxFilePreview({ file, scrollTarget, highlight, paged, pageCountHint = 0, fillHeight = false }) {
+function DocxFilePreview({
+  file,
+  scrollTarget,
+  highlight,
+  paged,
+  pageCountHint = 0,
+  fillHeight = false,
+  onLocateResult,
+}) {
   const hostRef = useRef(null);
   const scrollRef = useRef(null);
   const [busy, setBusy] = useState(true);
@@ -1251,20 +1222,33 @@ function DocxFilePreview({ file, scrollTarget, highlight, paged, pageCountHint =
   }, [file, paged, pageCountHint]);
 
   useEffect(() => {
+    const report = (ok) => {
+      if (typeof onLocateResult === "function") onLocateResult({ ok: Boolean(ok) });
+    };
     const root = hostRef.current;
     const scroller = scrollRef.current;
     if (!root || !scroller || busy) return;
     const target = targetFrom(scrollTarget, highlight);
     // Never invent page 1 when the issue has no page pin.
-    if (target.page == null) return;
+    if (target.page == null) {
+      clearIssueMarks(scroller);
+      if (scrollTarget || highlight) report(false);
+      return;
+    }
     const sections = [...root.querySelectorAll(".docx-wrapper > section")];
     if (!sections.length) return;
     clearIssueMarks(scroller);
     const resolved = resolveDocxPageIndex(sections, target, pageCountHint || pagesReady);
-    if (!resolved) return;
+    if (!resolved) {
+      report(false);
+      return;
+    }
     const { index, pageNumber } = resolved;
     const pageEl = sections[index];
-    if (!pageEl) return;
+    if (!pageEl) {
+      report(false);
+      return;
+    }
 
     if (isMarginTarget(target) || shouldUsePaginationEdge(target)) {
       const side = isMarginTarget(target) ? resolveEdgeSide(target) : pageRegion(target);
@@ -1275,28 +1259,34 @@ function DocxFilePreview({ file, scrollTarget, highlight, paged, pageCountHint =
       paintMarginHit(pageEl, side, target.severity, align);
       if (paged) scrollToPageRegion(scroller, pageEl, side);
       else pageEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      report(true);
       return;
     }
 
-    const searchRadius =
-      sections.length < Math.max(8, Number(pageCountHint) || 0) * 0.7 ? sections.length : 3;
+    // DOCX HTML layout is not the PDF point/fraction coordinate system — never paint
+    // a stored PDF bbox here. Stay on the stored page; rematch only within that sheet.
     const paintPlan = resolveIssuePaintPlan(target);
     const paragraphStart = paintPlan.paragraphStart;
     const exactOnly = paintPlan.exactOnly;
     const box =
       locateDocxBox(sections, pageNumber, target.line, target.excerpt || target.finding, scroller, {
-        searchRadius,
+        searchRadius: 0,
         paragraphStart,
         exactOnly,
-      }) || fallbackDocxBox(pageEl, target.line, scroller, { paragraphStart });
-    if (!box) return;
+      }) || lineOnlyDocxBox(pageEl, target.line, scroller, { paragraphStart });
+    if (!box) {
+      // No invent: wrong first-match / top-of-page bands removed on purpose.
+      report(false);
+      return;
+    }
     paintBoxes(scroller, box.rects, target.severity);
+    report(true);
     if (paged) {
       scrollMarkIntoView(scroller, box.top, box.height);
       return;
     }
     scroller.querySelector(".pp-issue-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [scrollTarget, highlight, busy, frameHeight, paged, pageCountHint, pagesReady]);
+  }, [scrollTarget, highlight, busy, frameHeight, paged, pageCountHint, pagesReady, onLocateResult]);
 
   // Single scrollport only (same as PDF paged preview). A wrapper + inner
   // overflow-y-auto pair reintroduced a second scrollbar in Mechanics preview.
@@ -1467,7 +1457,16 @@ function TextPagesPreview({ pages, scrollTarget, highlight, emptyLabel, paged, f
   );
 }
 
-function DocxUrlPreview({ url, name, scrollTarget, highlight, paged, pageCountHint = 0, fillHeight = false }) {
+function DocxUrlPreview({
+  url,
+  name,
+  scrollTarget,
+  highlight,
+  paged,
+  pageCountHint = 0,
+  fillHeight = false,
+  onLocateResult,
+}) {
   const [file, setFile] = useState(null);
   const [error, setError] = useState("");
 
@@ -1515,6 +1514,7 @@ function DocxUrlPreview({ url, name, scrollTarget, highlight, paged, pageCountHi
       paged={paged}
       pageCountHint={pageCountHint}
       fillHeight={fillHeight}
+      onLocateResult={onLocateResult}
     />
   );
 }
@@ -1537,6 +1537,7 @@ export default function DocumentPagePreview({
   fillHeight = false,
   loading = false,
   pageCountHint = 0,
+  onLocateResult,
 }) {
   const safeDocumentUrl = isPresignedUploadUrl(documentUrl) ? "" : documentUrl;
   const kind = fileKind(file) || fileKind({ name: documentName }) || urlKind(safeDocumentUrl);
@@ -1558,6 +1559,7 @@ export default function DocumentPagePreview({
         highlight={highlight}
         paged={paged}
         fillHeight={fillHeight}
+        onLocateResult={onLocateResult}
       />
     );
   }
@@ -1570,6 +1572,7 @@ export default function DocumentPagePreview({
           highlight={highlight}
           allowNativeFallback={false}
           fillHeight={fillHeight}
+          onLocateResult={onLocateResult}
         />
       );
     }
@@ -1584,6 +1587,7 @@ export default function DocumentPagePreview({
         paged={paged}
         pageCountHint={pageCountHint}
         fillHeight={fillHeight}
+        onLocateResult={onLocateResult}
       />
     );
   }
@@ -1597,6 +1601,7 @@ export default function DocumentPagePreview({
         paged={paged}
         pageCountHint={pageCountHint}
         fillHeight={fillHeight}
+        onLocateResult={onLocateResult}
       />
     );
   }

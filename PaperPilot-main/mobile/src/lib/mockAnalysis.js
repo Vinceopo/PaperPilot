@@ -152,11 +152,17 @@ export async function downloadReport(result, opts = {}) {
       })
     : new Date().toLocaleString("en-US", { timeZone: APP_TIME_ZONE });
 
-  const generatedDate = new Date().toLocaleString("en-US", {
-    dateStyle: "long",
-    timeStyle: "short",
-    timeZone: APP_TIME_ZONE,
-  });
+  const generatedAt = result.generatedAt ?? result.completed_at ?? null;
+  const generatedDate =
+    generatedAt != null && String(generatedAt).trim()
+      ? new Date(
+          String(generatedAt).length <= 10 ? `${generatedAt}T12:00:00` : String(generatedAt)
+        ).toLocaleString("en-US", {
+          dateStyle: "long",
+          timeStyle: String(generatedAt).length > 10 ? "short" : undefined,
+          timeZone: APP_TIME_ZONE,
+        })
+      : "Not available";
 
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "letter" });
   const PW = doc.internal.pageSize.getWidth();

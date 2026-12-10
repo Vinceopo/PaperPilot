@@ -144,6 +144,24 @@ export function normalizeNeedle(value) {
 }
 
 /**
+ * True when a normalized page-fraction bbox is safe to paint on a PDF preview.
+ * Rejects empty/inverted/NaN boxes and anything clearly outside the page.
+ * DOCX HTML previews must not use these PDF fractions (different coordinate system).
+ */
+export function isValidNormalizedBbox(bbox) {
+  if (!bbox || typeof bbox !== "object") return false;
+  const x = Number(bbox.x);
+  const y = Number(bbox.y);
+  const w = Number(bbox.w ?? bbox.width);
+  const h = Number(bbox.h ?? bbox.height);
+  if (![x, y, w, h].every((n) => Number.isFinite(n))) return false;
+  if (!(w > 0) || !(h > 0)) return false;
+  // Allow a small overflow for measurement padding; reject clearly off-page boxes.
+  if (x < -0.05 || y < -0.05 || x + w > 1.05 || y + h > 1.05) return false;
+  return true;
+}
+
+/**
  * Lowercase + collapse whitespace, remembering where each kept character
  * came from so a match can be mapped back onto the original text nodes.
  */
@@ -318,27 +336,15 @@ export function resolveDocxPageIndex(sections, target = {}, pageCountHint = 0) {
   const wanted = Math.round(Number(target.page));
   if (!Number.isFinite(wanted) || wanted < 1 || !list.length) return null;
 
-  const exactOnly = wantsWordHighlight(target);
-  const needles = excerptNeedles(target.excerpt || target.finding || "", { exactOnly });
-
+  // Prefer the stored scanner page. Cross-page excerpt rematch painted the first
+  // repeated token elsewhere — wrong when the Why text names a later occurrence.
   if (wanted <= list.length) {
-    // Trust the scanner page only when the excerpt is actually on that sheet.
-    // Large DOCX files with estimated pagination often drift by many pages.
-    if (needles.length) {
-      const onReported = needles.some((needle) =>
-        normalizeNeedle(sectionPlainText(list[wanted - 1])).includes(needle)
-      );
-      if (onReported) {
-        return { index: wanted - 1, pageNumber: wanted, approximate: false };
-      }
-      const rematch = findDocxPageByExcerpt(list, needles);
-      if (rematch) {
-        return { index: rematch.index, pageNumber: rematch.pageNumber, approximate: true };
-      }
-    }
+    void pageCountHint;
     return { index: wanted - 1, pageNumber: wanted, approximate: false };
   }
 
+  const exactOnly = wantsWordHighlight(target);
+  const needles = excerptNeedles(target.excerpt || target.finding || "", { exactOnly });
   const rematch = findDocxPageByExcerpt(list, needles);
   if (rematch) {
     return { index: rematch.index, pageNumber: rematch.pageNumber, approximate: true };
@@ -462,10 +468,20 @@ export function slicePdfItemBox(item, start, length) {
  * Match a whole-word excerpt to a tight pdf.js box near the scanner Y.
  * Never paint a longer soft-wrapped run just because it contains the word
  * (e.g. "Research" must not become "students' … and research com").
+ * `word_index` from detection is the word's position on its line — never the
+ * Nth page occurrence — so it is not used here. Pass `targetLeft` (preview px)
+ * from a stored bbox when the same token repeats on one line.
  */
-export function findPdfWordItem(items, excerpt, estimateY = null, wordIndex = null) {
+export function findPdfWordItem(items, excerpt, estimateY = null, options = null) {
   const needle = String(excerpt || "").replace(/\s+/g, " ").trim().toLowerCase();
   if (!needle || !Array.isArray(items) || !items.length) return null;
+
+  // Legacy 4th-arg number was misread as occurrence index; ignore bare numbers.
+  const opts = options && typeof options === "object" && !Array.isArray(options) ? options : {};
+  const targetLeft =
+    opts.targetLeft != null && opts.targetLeft !== "" && Number.isFinite(Number(opts.targetLeft))
+      ? Number(opts.targetLeft)
+      : null;
 
   const normalized = (items || [])
     .map((item) => ({
@@ -539,28 +555,37 @@ export function findPdfWordItem(items, excerpt, estimateY = null, wordIndex = nu
     return (Number(a.left) || 0) - (Number(b.left) || 0);
   });
 
-  const wantedIndex =
-    wordIndex != null && wordIndex !== "" && Number.isFinite(Number(wordIndex))
-      ? Math.max(0, Math.round(Number(wordIndex)))
-      : null;
+  const pickUniqueNearest = (pool, axis, target) => {
+    if (!pool.length) return null;
+    if (pool.length === 1) return pool[0];
+    const scored = pool
+      .map((item) => ({ item, dist: Math.abs((Number(item[axis]) || 0) - target) }))
+      .sort((a, b) => a.dist - b.dist);
+    const best = scored[0];
+    const second = scored[1];
+    // Ambiguous twins on the same line/page → no highlight rather than a wrong one.
+    if (second && Math.abs(best.dist - second.dist) <= 2) return null;
+    return best.item;
+  };
 
-  if (Number.isFinite(Number(estimateY))) {
+  // Number(null) === 0 — treat null/"" as missing so we do not pin to y=0.
+  const hasEstimateY =
+    estimateY != null && estimateY !== "" && Number.isFinite(Number(estimateY));
+  if (hasEstimateY) {
     const target = Number(estimateY);
     const rowSlack = Math.max(14, Math.max(...ranked.map((item) => Number(item.height) || 16)) * 1.5);
     const near = ranked.filter((item) => Math.abs((Number(item.top) || 0) - target) <= rowSlack);
     const pool = near.length ? near : ranked;
-    if (wantedIndex != null && wantedIndex < pool.length) return pool[wantedIndex];
-    return pool.reduce((best, item) => {
-      const dBest = Math.abs((Number(best.top) || 0) - target);
-      const dItem = Math.abs((Number(item.top) || 0) - target);
-      if (dItem < dBest) return item;
-      if (dItem > dBest) return best;
-      return (Number(item.left) || 0) < (Number(best.left) || 0) ? item : best;
-    });
+    if (targetLeft != null) {
+      const byLeft = pickUniqueNearest(pool, "left", targetLeft);
+      if (byLeft) return byLeft;
+    }
+    return pickUniqueNearest(pool, "top", target);
   }
 
-  if (wantedIndex != null && wantedIndex < ranked.length) return ranked[wantedIndex];
-  return ranked[0];
+  if (targetLeft != null) return pickUniqueNearest(ranked, "left", targetLeft);
+  // No line/Y pin and no stored X — refuse first-match guessing.
+  return ranked.length === 1 ? ranked[0] : null;
 }
 
 /** True when the scanner / XAI payload points at a single word rather than a line band. */

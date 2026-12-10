@@ -188,8 +188,39 @@ def _reference(path: str):
 
 
 def init_db() -> None:
-    """Warm Firebase Admin; RTDB needs no schema migration."""
+    """Warm Firebase Admin; RTDB fields are schemaless (completed_at is nullable)."""
     firebase_admin_app()
+
+
+def backfill_completed_at_for_owner(owner_uid: str) -> int:
+    """Safe migration: set completed_at once from updated_at when missing.
+
+    Only touches finished scans (done/failed) that have no completed_at.
+    Never overwrites an existing completed_at. Returns how many rows were patched.
+    """
+    uid = str(owner_uid or "").strip()
+    if not uid:
+        return 0
+    scan_ids = _reference(f"{ROOT}/compliance_scans/{uid}").get(shallow=True) or {}
+    if not isinstance(scan_ids, dict):
+        return 0
+    patched = 0
+    for scan_id in scan_ids:
+        base = f"{ROOT}/compliance_scans/{uid}/{scan_id}"
+        status = str(_reference(f"{base}/status").get() or "").strip().lower()
+        if status not in {"done", "failed"}:
+            continue
+        existing = _reference(f"{base}/completed_at").get()
+        if existing:
+            continue
+        # Verified: done/failed scans do not rewrite updated_at after finalize
+        # (finalize early-returns; ml_requeue only runs while status is running).
+        stamp = _reference(f"{base}/updated_at").get() or _reference(f"{base}/created_at").get()
+        if not stamp:
+            continue
+        _reference(base).update({"completed_at": stamp})
+        patched += 1
+    return patched
 
 
 def _sanitize_assist_items(raw) -> list[dict]:
@@ -2228,6 +2259,8 @@ def create_pending_scan(
         "status": "running",
         "created_at": created,
         "updated_at": created,
+        # Nullable until finalize_scan_from_ml / persist_scan sets it once.
+        "completed_at": None,
     }
     _reference(f"{ROOT}/compliance_scans/{owner_uid}/{scan_id}").set(scan)
     return get_scan(owner_uid, scan_id) or scan
@@ -2273,12 +2306,16 @@ def finalize_scan_from_ml(
     version_id = row.get("manuscript_version_id") or ""
     mechanics_id = row.get("mechanics_id") or ""
 
+    # Completion stamp is set once here; early-return above keeps it immutable.
+    completed_at = row.get("completed_at") or updated
+
     if failed:
         row.update(
             {
                 "status": "failed",
                 "error": error or "The analysis could not finish. No scan was used. Run the scan again.",
                 "updated_at": updated,
+                "completed_at": completed_at,
             }
         )
         _reference(f"{ROOT}/compliance_scans/{owner_uid}/{scan_id}").update(row)
@@ -2304,6 +2341,7 @@ def finalize_scan_from_ml(
             "pagination": result.get("pagination") or {},
             "version_number": version_number or None,
             "updated_at": updated,
+            "completed_at": completed_at,
             "error": None,
         }
     )
@@ -2366,6 +2404,7 @@ def persist_scan(
         "version_number": version_number or None,
         "created_at": created,
         "updated_at": created,
+        "completed_at": created,
     }
     if extra:
         scan.update(extra)
@@ -2470,6 +2509,8 @@ def get_scan(owner_uid: str, scan_id: str) -> dict | None:
         "sections": section_items,
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
+        # Nullable until the analysis finishes; never invent a clock value here.
+        "completed_at": row.get("completed_at"),
         "error": row.get("error"),
         "result_json_url": artifact_url,
     }
