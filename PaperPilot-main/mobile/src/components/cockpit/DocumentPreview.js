@@ -41,9 +41,11 @@ export default function DocumentPreview({
 }) {
   const local = namedFile(file);
   const hint = Math.max(0, Math.round(Number(pageCountHint) || Number(preview?.page_count) || 0));
+  // Key on the document identity only — pageCountHint is passed through configure()
+  // and must not remount the WebView when a later page count arrives.
   return (
     <TraceDocumentViewer
-      key={[local?.uri || preview?.cloudinary_url || "empty", paged ? "paged" : "scroll", hint].join(":")}
+      key={[local?.uri || preview?.cloudinary_url || "empty", paged ? "paged" : "scroll"].join(":")}
       file={local}
       documentUrl={local ? "" : preview?.cloudinary_url || ""}
       documentName={local?.name || preview?.filename || ""}
@@ -60,37 +62,64 @@ export default function DocumentPreview({
   );
 }
 
-/** Framed preview card: uppercase label, right-side status, body, optional busy overlay and footer. */
+/** Framed preview card: uppercase label, right-side status, body, optional busy/error overlay and footer. */
 export function PreviewPanel({
   label,
   status,
   statusTone = "muted",
   overlayTitle,
   overlayBody,
+  errorTitle,
+  errorBody,
+  onRetry,
   footer,
   height = 460,
   children,
 }) {
+  const showError = Boolean(errorTitle);
+  const showBusy = Boolean(overlayTitle) && !showError;
   return (
     <View style={styles.panel}>
       <View style={styles.panelHead}>
         <Text style={styles.panelLabel}>{label}</Text>
         {status ? (
-          <Text style={[styles.panelStatus, statusTone === "accent" && styles.panelStatusAccent]}>{status}</Text>
+          <Text
+            style={[
+              styles.panelStatus,
+              statusTone === "accent" && styles.panelStatusAccent,
+              statusTone === "error" && styles.panelStatusError,
+            ]}
+          >
+            {status}
+          </Text>
         ) : null}
       </View>
-      <View style={[styles.panelBody, { height }]} pointerEvents={overlayTitle ? "box-none" : "auto"}>
+      <View
+        style={[styles.panelBody, { height }]}
+        pointerEvents={showBusy || showError ? "box-none" : "auto"}
+      >
         <View
-          style={overlayTitle ? styles.previewLocked : styles.previewFill}
-          pointerEvents={overlayTitle ? "none" : "auto"}
+          style={showBusy || showError ? styles.previewLocked : styles.previewFill}
+          pointerEvents={showBusy || showError ? "none" : "auto"}
         >
           {children}
         </View>
-        {overlayTitle ? (
+        {showBusy ? (
           <View style={styles.overlay} pointerEvents="auto">
             <DocumentLoader size={112} />
             <Text style={styles.overlayTitle}>{overlayTitle}</Text>
             {overlayBody ? <Text style={styles.overlayBody}>{overlayBody}</Text> : null}
+          </View>
+        ) : null}
+        {showError ? (
+          <View style={styles.overlay} pointerEvents="auto">
+            <Text style={styles.overlayTitle}>{errorTitle}</Text>
+            {errorBody ? <Text style={styles.overlayBody}>{errorBody}</Text> : null}
+            {onRetry ? (
+              <Text style={styles.retryLink} onPress={onRetry} accessibilityRole="button">
+                Retry
+              </Text>
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -128,6 +157,7 @@ const styles = StyleSheet.create({
   },
   panelStatus: { flexShrink: 1, fontSize: 10, fontWeight: "600", color: colors.muted, textAlign: "right" },
   panelStatusAccent: { color: "#0d9488" },
+  panelStatusError: { color: "#be123c" },
   panelBody: { position: "relative", overflow: "hidden", minHeight: 0 },
   previewFill: { flex: 1, minHeight: 0 },
   previewLocked: { flex: 1, minHeight: 0, overflow: "hidden" },
@@ -142,6 +172,13 @@ const styles = StyleSheet.create({
   },
   overlayTitle: { fontSize: 14, fontWeight: "700", color: "#1e293b", textAlign: "center" },
   overlayBody: { maxWidth: 256, fontSize: 11, lineHeight: 17, color: colors.slate, textAlign: "center" },
+  retryLink: {
+    marginTop: 4,
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#059669",
+    textDecorationLine: "underline",
+  },
   panelFooter: {
     borderTopWidth: 1,
     borderTopColor: "rgba(226,232,240,0.8)",

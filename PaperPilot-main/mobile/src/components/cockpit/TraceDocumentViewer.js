@@ -1,16 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { File, Paths } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
 import { colors } from "../../theme";
 import { buildDocumentPages, lineMatchesHighlight } from "../../lib/documentPages";
-import { TRACE_VIEWER_HTML } from "./traceViewerHtml";
+import { loadPdfWorkerSource } from "./loadPdfWorkerSource";
+import { buildTraceViewerHtml } from "./traceViewerHtml";
 
 /** Keep inject payloads small so the RN ↔ WebView bridge does not drop chunks. */
 const CHUNK = 48 * 1024;
 /** If the WebView never posts ready/error, fall back instead of hanging on Opening… */
 const READY_TIMEOUT_MS = 25000;
+
+let cachedViewerHtml = null;
 
 const HIT = {
   critical: { bg: "rgba(244, 63, 94, 0.42)", edge: "#e11d48" },
@@ -215,6 +218,9 @@ export default function TraceDocumentViewer({
   const canRender = Boolean(kind && (file?.uri || documentUrl));
   const [failed, setFailed] = useState(!canRender);
   const [ready, setReady] = useState(false);
+  const [viewerHtml, setViewerHtml] = useState(cachedViewerHtml);
+  const [bootError, setBootError] = useState("");
+  const [bootKey, setBootKey] = useState(0);
   const [frameHeight, setFrameHeight] = useState(Math.max(0, Math.round(Number(hostHeight) || 0)));
   const webRef = useRef(null);
   const sendingRef = useRef(false);
@@ -224,16 +230,55 @@ export default function TraceDocumentViewer({
   onReadyRef.current = onReady;
   onErrorRef.current = onError;
 
+  const retryBoot = useCallback(() => {
+    cachedViewerHtml = null;
+    setViewerHtml(null);
+    setBootError("");
+    setFailed(!canRender);
+    setReady(false);
+    setBootKey((n) => n + 1);
+    sendIdRef.current += 1;
+  }, [canRender]);
+
   useEffect(() => {
     const next = Math.max(0, Math.round(Number(hostHeight) || 0));
     setFrameHeight((current) => (Math.abs(current - next) > 1 ? next : current));
   }, [hostHeight]);
 
+  // Load bundled pdf.worker once, then build the WebView HTML (main-thread fake worker).
+  useEffect(() => {
+    let cancelled = false;
+    if (cachedViewerHtml) {
+      setViewerHtml(cachedViewerHtml);
+      setBootError("");
+      return undefined;
+    }
+    setBootError("");
+    setViewerHtml(null);
+    (async () => {
+      try {
+        const workerSource = await loadPdfWorkerSource();
+        if (cancelled) return;
+        const html = buildTraceViewerHtml(workerSource);
+        cachedViewerHtml = html;
+        setViewerHtml(html);
+      } catch {
+        if (cancelled) return;
+        setBootError("Could not load the document viewer.");
+        onErrorRef.current?.();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [bootKey]);
+
+  // pageCountHint is configure()-only — do not remount/reset when it arrives later.
   useEffect(() => {
     setFailed(!canRender);
     setReady(false);
     sendIdRef.current += 1;
-  }, [canRender, file?.uri, documentUrl, kind, paged, pageCountHint]);
+  }, [canRender, file?.uri, documentUrl, kind, paged, bootKey]);
 
   useEffect(() => {
     if (!failed) return;
@@ -241,13 +286,13 @@ export default function TraceDocumentViewer({
   }, [failed, file?.uri, documentUrl]);
 
   useEffect(() => {
-    if (failed || ready) return undefined;
+    if (failed || ready || bootError || !viewerHtml) return undefined;
     const timer = setTimeout(() => {
       setFailed(true);
       onErrorRef.current?.();
     }, READY_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [failed, ready, file?.uri, documentUrl]);
+  }, [failed, ready, bootError, viewerHtml, file?.uri, documentUrl, bootKey]);
 
   useEffect(() => {
     if (!ready || !highlight) return;
@@ -323,29 +368,60 @@ export default function TraceDocumentViewer({
     }
   }
 
-  if (failed) {
+  if (bootError) {
     return (
-      <TextTrace
-        preview={preview}
-        pageCount={pageCount}
-        formatChecks={formatChecks}
-        highlight={highlight}
-        emptyLabel={emptyLabel}
-        fillHeight={fillHeight}
-      />
+      <View style={[styles.center, fillHeight ? styles.webWrapFlex : null]}>
+        <Text style={styles.muted}>{bootError}</Text>
+        <Pressable onPress={retryBoot} style={styles.retryBtn} accessibilityRole="button">
+          <Text style={styles.retryText}>Retry</Text>
+        </Pressable>
+      </View>
     );
   }
 
-  const wrapStyle =
-    frameHeight > 0
-      ? [styles.webWrap, { height: frameHeight }]
-      : [styles.webWrap, styles.webWrapFlex];
+  if (!viewerHtml) {
+    return (
+      <View style={[styles.center, fillHeight ? styles.webWrapFlex : null]}>
+        <Text style={styles.muted}>Opening original document…</Text>
+      </View>
+    );
+  }
+
+  if (failed) {
+    return (
+      <View style={fillHeight ? styles.webWrapFlex : null}>
+        <TextTrace
+          preview={preview}
+          pageCount={pageCount}
+          formatChecks={formatChecks}
+          highlight={highlight}
+          emptyLabel={emptyLabel}
+          fillHeight={fillHeight}
+        />
+        <Pressable onPress={retryBoot} style={styles.retryBtnInline} accessibilityRole="button">
+          <Text style={styles.retryText}>Retry original preview</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  // Explicit pixel height when the host provides one. Avoid flex + height:"100%"
+  // inside overflow-clipped parents — on Android that can composite a black surface
+  // over the whole results screen.
+  const sized = frameHeight > 0;
+  const wrapStyle = sized
+    ? [styles.webWrap, { height: frameHeight }]
+    : [styles.webWrap, styles.webWrapFlex];
+  const webStyle = sized
+    ? [styles.webSized, { height: frameHeight }]
+    : styles.webFlex;
 
   return (
     <View style={wrapStyle} collapsable={false}>
       <WebView
+        key={`trace-web-${bootKey}`}
         ref={webRef}
-        source={{ html: TRACE_VIEWER_HTML, baseUrl: "https://cdn.jsdelivr.net/" }}
+        source={{ html: viewerHtml, baseUrl: "https://cdn.jsdelivr.net/" }}
         originWhitelist={["*"]}
         onMessage={onMessage}
         onError={() => {
@@ -361,20 +437,38 @@ export default function TraceDocumentViewer({
         scrollEnabled={false}
         bounces={false}
         nestedScrollEnabled
-        androidLayerType="hardware"
-        style={styles.web}
-        containerStyle={styles.web}
+        androidLayerType="software"
+        style={webStyle}
+        containerStyle={webStyle}
       />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  webWrap: { width: "100%", minHeight: 0, backgroundColor: "#e8ecf1", overflow: "hidden" },
+  webWrap: { width: "100%", minHeight: 0, backgroundColor: "#e8ecf1" },
   webWrapFlex: { flex: 1 },
-  web: { flex: 1, width: "100%", height: "100%", backgroundColor: "#e8ecf1" },
-  center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 20 },
+  webSized: { width: "100%", backgroundColor: "#e8ecf1" },
+  webFlex: { flex: 1, width: "100%", backgroundColor: "#e8ecf1" },
+  center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 20, gap: 12 },
   muted: { fontSize: 12, color: colors.muted, textAlign: "center" },
+  retryBtn: {
+    marginTop: 4,
+    borderRadius: 8,
+    backgroundColor: "#059669",
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  retryBtnInline: {
+    alignSelf: "center",
+    marginTop: 8,
+    marginBottom: 8,
+    borderRadius: 8,
+    backgroundColor: "#059669",
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  retryText: { fontSize: 12, fontWeight: "700", color: colors.white },
   textScrollerFill: { flex: 1 },
   textContent: { padding: 12, gap: 16 },
   textPage: {

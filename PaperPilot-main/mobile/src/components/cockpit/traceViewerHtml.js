@@ -289,19 +289,19 @@ const SCRIPT = String.raw`
   function openPdf(data) {
     var lib = window.pdfjsLib;
     if (!lib) return fail("pdfjs");
+    // Main-thread mode: the bundled worker was loaded as a normal <script>, which
+    // sets globalThis.pdfjsWorker.WorkerMessageHandler. pdf.js then uses its fake
+    // worker path — no blob: Worker and no CDN workerSrc.
+    if (!window.pdfjsWorker || !window.pdfjsWorker.WorkerMessageHandler) {
+      return fail("pdf-worker");
+    }
     return waitForWidth()
       .then(function () {
-        return withTimeout(fetch("${PDFJS}/pdf.worker.min.js"), 12000, "pdf-worker")
-          .then(function (res) { return res.text(); })
-          .then(function (src) {
-            lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
-          })
-          .catch(function () {
-            lib.GlobalWorkerOptions.workerSrc = "${PDFJS}/pdf.worker.min.js";
-          });
-      })
-      .then(function () {
-        return withTimeout(lib.getDocument({ data: data }).promise, 20000, "pdf-document");
+        return withTimeout(
+          lib.getDocument({ data: data, isEvalSupported: false }).promise,
+          20000,
+          "pdf-document"
+        );
       })
       .then(function (pdf) {
         state.pdf = pdf;
@@ -885,7 +885,14 @@ const SCRIPT = String.raw`
 })();
 `;
 
-export const TRACE_VIEWER_HTML = `<!DOCTYPE html>
+/**
+ * @param {string} pdfWorkerSource classic pdf.worker.min.js (3.11.174) source text
+ */
+export function buildTraceViewerHtml(pdfWorkerSource = "") {
+  const workerScript = pdfWorkerSource
+    ? `<script>\n${pdfWorkerSource}\n</script>`
+    : "";
+  return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8" />
@@ -910,6 +917,7 @@ export const TRACE_VIEWER_HTML = `<!DOCTYPE html>
 <script src="${JSZIP}"></script>
 <script src="${DOCX_PREVIEW}"></script>
 <script src="${PDFJS}/pdf.min.js"></script>
+${workerScript}
 </head>
 <body>
   <div id="scroller">
@@ -923,3 +931,7 @@ export const TRACE_VIEWER_HTML = `<!DOCTYPE html>
   <script>${SCRIPT}</script>
 </body>
 </html>`;
+}
+
+/** @deprecated Prefer buildTraceViewerHtml(workerSource) so the worker is bundled. */
+export const TRACE_VIEWER_HTML = buildTraceViewerHtml("");

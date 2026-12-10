@@ -354,27 +354,6 @@ function ScanResultBody({ navigation }) {
         </Text>
       </View>
 
-      <View style={{ gap: 12 }}>
-        <View style={styles.dualRow}>
-          <Text style={[styles.dualLabel, { color: "#047857" }]}>Compliant</Text>
-          <Text style={[styles.dualLabel, { color: "#be123c" }]}>Non-Compliant</Text>
-        </View>
-        <View style={styles.shareBar}>
-          {hasValue(shownRight) || hasValue(shownWrong) ? (
-            <>
-              <View style={[styles.shareSeg, { flex: compliantShare || 0.0001, backgroundColor: "#047857" }]} />
-              <View style={[styles.shareSeg, { flex: nonCompliantShare || 0.0001, backgroundColor: "#be123c" }]} />
-            </>
-          ) : null}
-        </View>
-        {scoringConsistency && !scoringConsistency.ok ? (
-          <Text style={styles.consistencyWarn} accessibilityRole="alert">
-            These results failed an internal consistency check. Re-run the analysis before relying on
-            them.
-          </Text>
-        ) : null}
-      </View>
-
       <View style={styles.card}>
         <Text style={styles.cardKicker}>Overall compliance score</Text>
         <View style={styles.overallScoreLine}>
@@ -412,6 +391,27 @@ function ScanResultBody({ navigation }) {
             <Text style={[styles.statLabel, { color: "#f43f5e" }]}>Non-Compliant Units</Text>
           </View>
         </View>
+      </View>
+
+      <View style={{ gap: 12 }}>
+        <View style={styles.dualRow}>
+          <Text style={[styles.dualLabel, { color: "#047857" }]}>Compliant</Text>
+          <Text style={[styles.dualLabel, { color: "#be123c" }]}>Non-Compliant</Text>
+        </View>
+        <View style={styles.shareBar}>
+          {hasValue(shownRight) || hasValue(shownWrong) ? (
+            <>
+              <View style={[styles.shareSeg, { flex: compliantShare || 0.0001, backgroundColor: "#047857" }]} />
+              <View style={[styles.shareSeg, { flex: nonCompliantShare || 0.0001, backgroundColor: "#be123c" }]} />
+            </>
+          ) : null}
+        </View>
+        {scoringConsistency && !scoringConsistency.ok ? (
+          <Text style={styles.consistencyWarn} accessibilityRole="alert">
+            These results failed an internal consistency check. Re-run the analysis before relying on
+            them.
+          </Text>
+        ) : null}
       </View>
 
       <View style={styles.card}>

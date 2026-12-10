@@ -221,7 +221,11 @@ export default function UploadScreen({ navigation }) {
   const [preview, setPreview] = useState(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [mechPreviewReady, setMechPreviewReady] = useState(false);
+  const [mechPreviewError, setMechPreviewError] = useState(false);
+  const [mechPreviewKey, setMechPreviewKey] = useState(0);
   const [msPreviewReady, setMsPreviewReady] = useState(false);
+  const [msPreviewError, setMsPreviewError] = useState(false);
+  const [msPreviewKey, setMsPreviewKey] = useState(0);
   const [titleOpen, setTitleOpen] = useState(false);
   const [titleMode, setTitleMode] = useState("new");
   const [existingId, setExistingId] = useState("");
@@ -267,6 +271,7 @@ export default function UploadScreen({ navigation }) {
     setPreview(null);
     setPreviewBusy(false);
     setMsPreviewReady(false);
+    setMsPreviewError(false);
     setMsError("");
     setMsSuccess("");
     setMsTitle("");
@@ -274,13 +279,16 @@ export default function UploadScreen({ navigation }) {
     setTitleError("");
   }, [uploadCancelKey]);
 
+  // Reset viewer ready/error only when the file changes — not when page_count arrives.
   useEffect(() => {
     setMechPreviewReady(false);
-  }, [mechFile?.uri, extractMeta?.page_count]);
+    setMechPreviewError(false);
+  }, [mechFile?.uri]);
 
   useEffect(() => {
     setMsPreviewReady(false);
-  }, [msFile?.uri, preview?.page_count]);
+    setMsPreviewError(false);
+  }, [msFile?.uri]);
 
   // Keep Format Fields in sync with the selected saved mechanics.
   useEffect(() => {
@@ -637,6 +645,7 @@ export default function UploadScreen({ navigation }) {
     const requestId = ++previewRequest.current;
     setPreview(null);
     setPreviewBusy(true);
+    setMsPreviewError(false);
     try {
       const data = await onPreviewManuscript(file);
       if (previewRequest.current !== requestId) return;
@@ -647,6 +656,20 @@ export default function UploadScreen({ navigation }) {
     } finally {
       if (previewRequest.current === requestId) setPreviewBusy(false);
     }
+  }
+
+  function retryManuscriptPreview() {
+    if (!msFile) return;
+    setMsPreviewError(false);
+    setMsPreviewReady(false);
+    setMsPreviewKey((n) => n + 1);
+    void loadPreview(msFile);
+  }
+
+  function retryMechanicsPreview() {
+    setMechPreviewError(false);
+    setMechPreviewReady(false);
+    setMechPreviewKey((n) => n + 1);
   }
 
   function rejectManuscript(file, kind) {
@@ -1111,36 +1134,50 @@ export default function UploadScreen({ navigation }) {
                         label="Mechanics preview"
                         height={previewPanelHeight}
                         status={
-                          !mechPreviewReady
-                            ? "Opening…"
-                            : isPdfFile(mechFile) && extractMeta.page_count
-                              ? `${extractMeta.page_count} page${extractMeta.page_count === 1 ? "" : "s"} · scroll to read`
-                              : "Original document · scroll to read"
+                          mechPreviewError
+                            ? "Preview failed"
+                            : !mechPreviewReady
+                              ? "Opening…"
+                              : isPdfFile(mechFile) && extractMeta.page_count
+                                ? `${extractMeta.page_count} page${extractMeta.page_count === 1 ? "" : "s"} · scroll to read`
+                                : "Original document · scroll to read"
                         }
-                        statusTone={!mechPreviewReady ? "accent" : "muted"}
-                        overlayTitle={!mechPreviewReady ? "Opening mechanics preview…" : ""}
-                        overlayBody={
-                          !mechPreviewReady
-                            ? "Please wait while your format guide is prepared for display."
+                        statusTone={mechPreviewError ? "error" : !mechPreviewReady ? "accent" : "muted"}
+                        overlayTitle=""
+                        errorTitle={mechPreviewError ? "Could not open mechanics preview" : ""}
+                        errorBody={
+                          mechPreviewError
+                            ? "The document viewer timed out or failed to load. You can retry or continue with Format Fields."
                             : ""
                         }
+                        onRetry={mechPreviewError ? retryMechanicsPreview : undefined}
                         footer={
-                          !mechPreviewReady
-                            ? "Preparing live preview of your format guide…"
-                            : "Live preview of your uploaded format guide — scroll to see pages below."
+                          mechPreviewError
+                            ? "Preview unavailable — retry or continue editing Format Fields."
+                            : !mechPreviewReady
+                              ? "Preparing live preview of your format guide…"
+                              : "Live preview of your uploaded format guide — scroll to see pages below."
                         }
                       >
-                        <DocumentPreview
-                          file={mechFile}
-                          preview={extractMeta}
-                          emptyLabel="No mechanics preview available yet."
-                          paged
-                          fillHeight
-                          pageCountHint={extractMeta.page_count || 0}
-                          hostHeight={previewHostHeight}
-                          onReady={() => setMechPreviewReady(true)}
-                          onError={() => setMechPreviewReady(true)}
-                        />
+                        <View key={mechPreviewKey} style={{ flex: 1 }}>
+                          <DocumentPreview
+                            file={mechFile}
+                            preview={extractMeta}
+                            emptyLabel="No mechanics preview available yet."
+                            paged
+                            fillHeight
+                            pageCountHint={extractMeta.page_count || 0}
+                            hostHeight={previewHostHeight}
+                            onReady={() => {
+                              setMechPreviewError(false);
+                              setMechPreviewReady(true);
+                            }}
+                            onError={() => {
+                              setMechPreviewError(true);
+                              setMechPreviewReady(true);
+                            }}
+                          />
+                        </View>
                       </PreviewPanel>
                     ) : null}
 
@@ -1261,44 +1298,83 @@ export default function UploadScreen({ navigation }) {
                     status={
                       msUploading
                         ? "Uploading…"
-                        : msPreparing || !msPreviewReady
+                        : msPreparing
                           ? "Preparing…"
-                          : preview?.page_count && isPdfFile(msFile)
-                            ? `${preview.page_count} page${preview.page_count === 1 ? "" : "s"} · scroll to read`
-                            : "Original document · scroll to read"
+                          : msPreviewError
+                            ? "Preview failed"
+                            : !msPreviewReady
+                              ? "Opening…"
+                              : preview?.page_count && isPdfFile(msFile)
+                                ? `${preview.page_count} page${preview.page_count === 1 ? "" : "s"} · scroll to read`
+                                : "Original document · scroll to read"
                     }
-                    statusTone={msUploading || msPreparing || !msPreviewReady ? "accent" : "muted"}
+                    statusTone={
+                      msPreviewError
+                        ? "error"
+                        : msUploading || msPreparing || !msPreviewReady
+                          ? "accent"
+                          : "muted"
+                    }
                     overlayTitle={
                       msUploading
                         ? "Uploading manuscript…"
-                        : msPreparing || !msPreviewReady
+                        : msPreparing
                           ? "Opening manuscript preview…"
                           : ""
                     }
                     overlayBody={
                       msUploading
                         ? "Please wait while your academic document is saved. The upload button unlocks when this finishes."
-                        : "Please wait while your academic document is prepared for display."
+                        : msPreparing
+                          ? "Please wait while your academic document is prepared for display."
+                          : ""
+                    }
+                    errorTitle={
+                      msPreviewError && !msUploading && !msPreparing
+                        ? "Could not open manuscript preview"
+                        : ""
+                    }
+                    errorBody={
+                      msPreviewError && !msUploading && !msPreparing
+                        ? "The document viewer timed out or failed to load. Retry, or continue to File Details and Analyse."
+                        : ""
+                    }
+                    onRetry={
+                      msPreviewError && !msUploading && !msPreparing
+                        ? retryManuscriptPreview
+                        : undefined
                     }
                     footer={
                       msUploading
                         ? "Uploading in progress - stay on this page until it completes."
-                        : msPreparing || !msPreviewReady
+                        : msPreparing
                           ? "Preparing live preview of your academic document…"
-                          : "Live preview of your uploaded manuscript - scroll to see pages below."
+                          : msPreviewError
+                            ? "Preview unavailable — retry or continue with Analyse."
+                            : !msPreviewReady
+                              ? "Opening live preview of your academic document…"
+                              : "Live preview of your uploaded manuscript - scroll to see pages below."
                     }
                   >
-                    <DocumentPreview
-                      file={msFile}
-                      preview={preview}
-                      emptyLabel="No manuscript preview available yet."
-                      paged
-                      fillHeight
-                      pageCountHint={preview?.page_count || 0}
-                      hostHeight={previewHostHeight}
-                      onReady={() => setMsPreviewReady(true)}
-                      onError={() => setMsPreviewReady(true)}
-                    />
+                    <View key={msPreviewKey} style={{ flex: 1 }}>
+                      <DocumentPreview
+                        file={msFile}
+                        preview={preview}
+                        emptyLabel="No manuscript preview available yet."
+                        paged
+                        fillHeight
+                        pageCountHint={preview?.page_count || 0}
+                        hostHeight={previewHostHeight}
+                        onReady={() => {
+                          setMsPreviewError(false);
+                          setMsPreviewReady(true);
+                        }}
+                        onError={() => {
+                          setMsPreviewError(true);
+                          setMsPreviewReady(true);
+                        }}
+                      />
+                    </View>
                   </PreviewPanel>
                 ) : null}
 

@@ -458,8 +458,29 @@ export function deleteManuscriptVersion({ manuscriptId, versionId } = {}) {
   );
 }
 
-export function previewManuscript({ uri, name, mimeType }) {
-  return postUploadedDocument("/manuscripts/preview", { uri, name, mimeType }, "manuscript.pdf");
+/**
+ * Local-only manuscript preview metadata (matches web localManuscriptPreview).
+ * Does not upload or call /manuscripts/preview — DocumentPreview renders the
+ * picked file in the WebView. Real upload still happens on confirm via
+ * uploadManuscriptVersion → /manuscripts/versions.
+ */
+export async function previewManuscript({ uri, name, mimeType }) {
+  void uri;
+  const filename = displayFilename(name, mimeType, "manuscript.pdf");
+  const lower = String(filename || "").toLowerCase();
+  const type = String(mimeType || "").toLowerCase();
+  const fileType =
+    lower.endsWith(".docx") || type.includes("wordprocessingml") ? "docx" : "pdf";
+  return {
+    filename,
+    file_type: fileType,
+    text_preview: "",
+    char_count: 0,
+    page_count: 0,
+    pages: [],
+    cloudinary_url: "",
+    public_url: "",
+  };
 }
 
 export async function uploadManuscriptVersion({ file, mechanicsId, title, manuscriptId }) {
