@@ -5,6 +5,7 @@ import Svg, { Circle, Path } from "react-native-svg";
 import { useAppData } from "../context/AppDataContext";
 import { colors } from "../theme";
 import AppShell from "../components/shell/AppShell";
+import { PaperPilotMark } from "../components/shell/PaperPilotLogo";
 import IssuesDetectedPanel from "../components/cockpit/IssuesDetectedPanel";
 import TraceDocumentViewer from "../components/cockpit/TraceDocumentViewer";
 import PrimaryButton from "../components/ui/PrimaryButton";
@@ -18,7 +19,6 @@ import {
   formatPct,
   formatScore,
   hasValue,
-  plural,
   reconcileDisplayedUnits,
   resolveCategoryUnitDisplays,
   roundSharesToTotal,
@@ -30,14 +30,39 @@ import {
 import { isApproximateTracing } from "../lib/documentPreviewLocate";
 import { APP_TIME_ZONE } from "../lib/timeZone";
 
+/** Match web ScanResultsScreen score bands. */
 function scoreBand(score) {
   if (!hasValue(score))
     return { label: "NOT EVALUATED", text: "#64748b", ring: "#cbd5e1", border: "#e2e8f0", bg: "#f8fafc" };
   if (score >= 80)
-    return { label: "GOOD STANDING", text: "#059669", ring: "#16bfa8", border: "#a7f3d0", bg: "#ecfdf5" };
+    return { label: "GOOD STANDING", text: "#157347", ring: "#157347", border: "#b7e4c7", bg: "#eaf7ef" };
   if (score >= 50)
-    return { label: "UNDER REVIEW", text: "#d97706", ring: "#f59e0b", border: "#fde68a", bg: "#fffbeb" };
-  return { label: "ATTENTION REQUIRED", text: "#e11d48", ring: "#ef4444", border: "#fecdd3", bg: "#fff1f2" };
+    return { label: "UNDER REVIEW", text: "#B57200", ring: "#B57200", border: "#f0d9a0", bg: "#fff8e8" };
+  return { label: "ATTENTION REQUIRED", text: "#B02A37", ring: "#B02A37", border: "#f0c2c7", bg: "#fdf0f1" };
+}
+
+function formatReportDate(value) {
+  if (!value) return "-";
+  const raw = String(value);
+  const d = new Date(raw.length <= 10 ? `${raw}T12:00:00` : raw);
+  if (Number.isNaN(d.getTime())) return "-";
+  try {
+    const datePart = d.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      timeZone: APP_TIME_ZONE,
+    });
+    if (raw.length <= 10) return datePart;
+    const timePart = d.toLocaleTimeString("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone: APP_TIME_ZONE,
+    });
+    return `${datePart} · ${timePart}`;
+  } catch {
+    return "-";
+  }
 }
 
 function ringStroke(score) {
@@ -125,11 +150,11 @@ function CategoryScoreCard({
 
 function DownloadIcon() {
   return (
-    <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+    <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
       <Path
-        d="M12 4v12m0 0 4-4m-4 4-4-4M4 20h16"
+        d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M7.5 12l4.5 4.5m0 0l4.5-4.5M12 16.5V3"
         stroke={colors.white}
-        strokeWidth={2}
+        strokeWidth={2.5}
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -210,7 +235,6 @@ function ScanResultBody({ navigation }) {
     citationStyle = "APA",
     formatMechanicsName = "",
     overallScore = null,
-    overallCategories = null,
     rightPct,
     wrongPct,
     scoreBreakdown = [],
@@ -251,7 +275,9 @@ function ScanResultBody({ navigation }) {
   const compliantUnits = hasValue(totalUnits)
     ? Math.max(0, Math.round(Number(totalUnits)) - nonCompliantUnits)
     : null;
-  const formatLabel = String(formatMechanicsName || "").trim() || citationStyle || "Format mechanics";
+  // Format Mechanics profile name only — never fall back to citation style (same as web).
+  void citationStyle;
+  const formatLabel = String(formatMechanicsName || "").trim() || "Format mechanics";
   // Bar shares only - percent numbers are not shown in the public results UI.
   const fromOverallUnits =
     hasValue(totalUnits) && totalUnits > 0 && hasValue(nonCompliantUnits)
@@ -270,14 +296,9 @@ function ScanResultBody({ navigation }) {
     ? evaluatedCards.reduce((sum, row) => sum + Number(row.displayScore), 0) / evaluatedCards.length
     : overallScore;
   const overallBand = scoreBand(overallFromCards);
-  const scannedDate = scannedAt
-    ? new Date(scannedAt).toLocaleDateString("en-US", {
-        year: "numeric",
-        month: "long",
-        day: "numeric",
-        timeZone: APP_TIME_ZONE,
-      })
-    : "-";
+  const evaluatedOverall = hasValue(overallFromCards);
+  const scannedLabel = formatReportDate(scannedAt);
+  const generatedLabel = formatReportDate(new Date().toISOString());
 
   const versionLabel = `v${scanFlow.versionNumber || 1}.0`;
   const hasPreview = Boolean(scanFlow.file || cloudinaryUrl || documentPreview);
@@ -303,109 +324,114 @@ function ScanResultBody({ navigation }) {
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.scroll}>
-      <View style={styles.hero}>
-        <View style={styles.heroTopRow}>
-          <View style={styles.heroLinks}>
-            <Pressable onPress={() => openReferenceTracing(null)} hitSlop={6}>
-              <Text style={styles.heroTrace}>Open reference tracing</Text>
-            </Pressable>
-          </View>
-          <Pressable
-            onPress={onDownload}
-            disabled={scanFlow.downloadBusy}
-            style={({ pressed }) => [
-              styles.downloadBtnTop,
-              pressed && { backgroundColor: "#f1f5f9" },
-              scanFlow.downloadBusy && { opacity: 0.5 },
-            ]}
-          >
-            <DownloadIcon />
-            <Text style={styles.downloadTextTop}>
-              {scanFlow.downloadBusy ? "Generating PDF…" : `Download · ${versionLabel}`}
-            </Text>
-          </Pressable>
+      {/* Web-matched header: brand lockup + download */}
+      <View style={styles.brandRow}>
+        <View style={styles.brandLockup}>
+          <PaperPilotMark size={40} />
+          <Text style={styles.brandWord}>PAPERPILOT</Text>
+          <Text style={styles.brandResults}>* RESULTS</Text>
         </View>
-        {scanFlow.downloadError ? (
-          <Text style={styles.downloadError} accessibilityRole="alert">
-            {scanFlow.downloadError}
+        <Pressable
+          onPress={onDownload}
+          disabled={scanFlow.downloadBusy}
+          style={({ pressed }) => [
+            styles.downloadBtn,
+            pressed && { backgroundColor: colors.accentHover },
+            scanFlow.downloadBusy && { opacity: 0.5 },
+          ]}
+        >
+          <DownloadIcon />
+          <Text style={styles.downloadText}>
+            {scanFlow.downloadBusy ? "Generating PDF…" : `Download full report · ${versionLabel}`}
           </Text>
-        ) : null}
-        <Text style={styles.scope}>SCOPE: FORMATTING ONLY</Text>
-        <Text style={styles.heroTitle}>{documentTitle}</Text>
-        {campus || college ? (
-          <Text style={styles.heroSub}>{[college, campus].filter(Boolean).join(" · ")}</Text>
-        ) : null}
-        <View style={styles.metaTable}>
-          <View style={styles.metaRow}>
-            <Text style={styles.metaKey}>Scanned</Text>
-            <Text style={styles.metaValue}>{scannedDate}</Text>
+        </Pressable>
+      </View>
+      {scanFlow.downloadError ? (
+        <Text style={styles.downloadError} accessibilityRole="alert">
+          {scanFlow.downloadError}
+        </Text>
+      ) : null}
+
+      {/* Meta strip — Document / Format / Scanned / Generated */}
+      <View style={styles.metaCard}>
+        <View style={styles.metaGrid}>
+          <View style={styles.metaCell}>
+            <Text style={styles.metaLabel}>Document</Text>
+            <Text style={styles.metaValue} numberOfLines={2}>
+              {documentTitle}
+              <Text style={styles.metaVersion}> {versionLabel}</Text>
+            </Text>
+            {campus || college ? (
+              <Text style={styles.metaSub} numberOfLines={1}>
+                {[college, campus].filter(Boolean).join(" · ")}
+              </Text>
+            ) : null}
           </View>
-          <View style={styles.metaRow}>
-            <Text style={styles.metaKey}>Version</Text>
-            <Text style={styles.metaVersion}>{versionLabel}</Text>
+          <View style={styles.metaCell}>
+            <Text style={styles.metaLabel}>Format mechanics</Text>
+            <Text style={styles.metaValue} numberOfLines={2}>
+              {formatLabel}
+            </Text>
           </View>
-          <View style={styles.metaRow}>
-            <Text style={styles.metaKey}>Format mechanics</Text>
-            <Text style={styles.metaValue}>{formatLabel}</Text>
+          <View style={styles.metaCell}>
+            <Text style={styles.metaLabel}>Scanned</Text>
+            <Text style={styles.metaValue}>{scannedLabel}</Text>
+          </View>
+          <View style={styles.metaCell}>
+            <Text style={styles.metaLabel}>Generated</Text>
+            <Text style={styles.metaValue}>{generatedLabel}</Text>
           </View>
         </View>
-        <Text style={styles.heroNote}>
-          Structure and content are not evaluated - results reflect formatting compliance only.
-        </Text>
       </View>
 
+      {/* Overall score + share bar + unit tiles (one card, like web) */}
       <View style={styles.card}>
         <Text style={styles.cardKicker}>Overall compliance score</Text>
         <View style={styles.overallScoreLine}>
           <Text style={[styles.overallScoreValue, { color: overallBand.text }]}>
-            {formatScore(overallFromCards, 0)}
+            {evaluatedOverall ? formatScore(overallFromCards, 0) : "-"}
           </Text>
-          {hasValue(overallFromCards) ? (
+          {evaluatedOverall ? (
             <Text style={[styles.overallScorePct, { color: overallBand.text }]}>%</Text>
           ) : null}
         </View>
-        <View style={[styles.bandPill, { alignSelf: "flex-start", marginTop: 12, backgroundColor: overallBand.bg, borderColor: overallBand.border }]}>
+        <View
+          style={[
+            styles.bandPill,
+            { alignSelf: "flex-start", marginTop: 12, backgroundColor: overallBand.bg, borderColor: overallBand.border },
+          ]}
+        >
           <Text style={[styles.bandText, { color: overallBand.text }]}>{overallBand.label}</Text>
         </View>
-        <Text style={[styles.circleHint, { textAlign: "left", marginTop: 8 }]}>
-          Based on filled Format Fields only — not a full publisher-template match.
-        </Text>
-        <Text style={[styles.circleHint, { textAlign: "left", marginTop: 4 }]}>
-          {evaluatedCards.length
-            ? `Average of the ${evaluatedCards.length} measured ${plural(evaluatedCards.length, "category", "categories")}`
-            : Array.isArray(overallCategories) && overallCategories.length
-              ? `Average of the ${overallCategories.length} measured ${plural(overallCategories.length, "category", "categories")}`
-              : "Average of categories that were actually measured"}
-        </Text>
-        <View style={[styles.statGrid, { marginTop: 16 }]}>
-          <View style={[styles.stat, { backgroundColor: "#f8fafc" }]}>
-            <Text style={[styles.statNum, { color: "#334155" }]}>{formatCount(totalUnits)}</Text>
-            <Text style={[styles.statLabel, { color: "#64748b" }]}>Total Units</Text>
-          </View>
-          <View style={[styles.stat, { backgroundColor: "#ecfdf5" }]}>
-            <Text style={[styles.statNum, { color: "#059669" }]}>{formatCount(compliantUnits)}</Text>
-            <Text style={[styles.statLabel, { color: "#10b981" }]}>Compliant Units</Text>
-          </View>
-          <View style={[styles.stat, { backgroundColor: "#fff1f2" }]}>
-            <Text style={[styles.statNum, { color: "#e11d48" }]}>{formatCount(nonCompliantUnits)}</Text>
-            <Text style={[styles.statLabel, { color: "#f43f5e" }]}>Non-Compliant Units</Text>
-          </View>
-        </View>
-      </View>
 
-      <View style={{ gap: 12 }}>
         <View style={styles.dualRow}>
-          <Text style={[styles.dualLabel, { color: "#047857" }]}>Compliant</Text>
-          <Text style={[styles.dualLabel, { color: "#be123c" }]}>Non-Compliant</Text>
+          <Text style={[styles.dualLabel, { color: "#157347" }]}>Compliant</Text>
+          <Text style={[styles.dualLabel, { color: "#B02A37" }]}>Non-Compliant</Text>
         </View>
         <View style={styles.shareBar}>
           {hasValue(shownRight) || hasValue(shownWrong) ? (
             <>
-              <View style={[styles.shareSeg, { flex: compliantShare || 0.0001, backgroundColor: "#047857" }]} />
-              <View style={[styles.shareSeg, { flex: nonCompliantShare || 0.0001, backgroundColor: "#be123c" }]} />
+              <View style={[styles.shareSeg, { flex: compliantShare || 0.0001, backgroundColor: "#157347" }]} />
+              <View style={[styles.shareSeg, { flex: nonCompliantShare || 0.0001, backgroundColor: "#B02A37" }]} />
             </>
           ) : null}
         </View>
+
+        <View style={styles.statGrid}>
+          <View style={styles.stat}>
+            <Text style={[styles.statNum, { color: "#1e293b" }]}>{formatCount(totalUnits)}</Text>
+            <Text style={styles.statLabel}>Total Units</Text>
+          </View>
+          <View style={styles.stat}>
+            <Text style={[styles.statNum, { color: "#157347" }]}>{formatCount(compliantUnits)}</Text>
+            <Text style={styles.statLabel}>Compliant Units</Text>
+          </View>
+          <View style={styles.stat}>
+            <Text style={[styles.statNum, { color: "#B02A37" }]}>{formatCount(nonCompliantUnits)}</Text>
+            <Text style={styles.statLabel}>Non-Compliant Units</Text>
+          </View>
+        </View>
+
         {scoringConsistency && !scoringConsistency.ok ? (
           <Text style={styles.consistencyWarn} accessibilityRole="alert">
             These results failed an internal consistency check. Re-run the analysis before relying on
@@ -415,7 +441,7 @@ function ScanResultBody({ navigation }) {
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.cardKicker}>Score Breakdown</Text>
+        <Text style={styles.breakdownTitle}>Score Breakdown</Text>
         <View style={styles.catGrid}>
           {categoryCards.map((item) => (
             <CategoryScoreCard
@@ -435,28 +461,22 @@ function ScanResultBody({ navigation }) {
 
       {/* assistFindings still computed server-side; public results UI hidden */}
 
-      <View style={styles.previewCard}>
-        <View style={styles.previewHead}>
-          <View style={{ flex: 1, minWidth: 180 }}>
-            <Text style={styles.previewTitle}>Document preview</Text>
-            <Text style={styles.previewSub}>
-              Starts on page 1. Scroll to read every page, or trace an issue to jump to it.
+      {/* Issue tracing & XAI — preview + findings (web IssueTracingSection, stacked on mobile) */}
+      <View style={styles.tracingCard}>
+        <View style={styles.tracingHead}>
+          <Text style={styles.tracingTitle}>Issue tracing & XAI</Text>
+          <Text style={styles.tracingSub}>
+            Select a finding to open it in the manuscript. Category issue counts match Score Breakdown
+            above.
+          </Text>
+          {isApproximateTracing(pagination) ? (
+            <Text style={styles.approxNote}>
+              Approximate locations - this Word file was scanned without exact page breaks. Highlights
+              may be off by a page. For precise tracing, upload a PDF of the same manuscript.
             </Text>
-            {isApproximateTracing(pagination) ? (
-              <Text style={styles.approxNote}>
-                Approximate locations - this Word file was scanned without exact page breaks.
-                Highlights may be near the issue. For precise tracing, upload a PDF of the same
-                manuscript.
-              </Text>
-            ) : null}
-          </View>
-          <Pressable
-            onPress={() => openReferenceTracing(null)}
-            style={({ pressed }) => [styles.traceBtn, pressed && { backgroundColor: "#047857" }]}
-          >
-            <Text style={styles.traceBtnText}>Trace issues in document</Text>
-          </Pressable>
+          ) : null}
         </View>
+
         {hasPreview ? (
           <View style={styles.previewBody}>
             <View style={styles.previewFrame}>
@@ -477,32 +497,36 @@ function ScanResultBody({ navigation }) {
               />
             </View>
           </View>
-        ) : null}
-      </View>
-
-      <View>
-        <View style={styles.issuesHead}>
-          <View style={{ flex: 1, minWidth: 200 }}>
-            <Text style={styles.issuesTitle}>Issue tracing</Text>
-            <Text style={styles.issuesSub}>
-              Tap a finding to open the document at that location. Nothing jumps until you choose.
+        ) : (
+          <View style={styles.previewEmpty}>
+            <Text style={styles.previewEmptyText}>
+              Document preview will appear when the manuscript file or document URL is available.
             </Text>
           </View>
-          {issueTypes > 0 ? (
-            <Text style={styles.issuesBadge}>
-              {issueTypes} issue type{issueTypes === 1 ? "" : "s"}
-            </Text>
-          ) : null}
-        </View>
-        <IssuesDetectedPanel
-          formatChecks={formatChecks}
-          pageCount={pageCount}
-          pagination={pagination}
-          mechanicsRules={mechanicsRules}
-          onTraceIssue={(entry) => openReferenceTracing(entry)}
-        />
-      </View>
+        )}
 
+        <View style={styles.issuesBlock}>
+          <View style={styles.issuesHead}>
+            <View style={{ flex: 1, minWidth: 160 }}>
+              <Text style={styles.issuesTitle}>
+                {issueTypes > 0
+                  ? `${issueTypes} issue type${issueTypes === 1 ? "" : "s"}`
+                  : "Findings"}
+              </Text>
+              <Text style={styles.issuesSub}>
+                Tap to jump to the matching page and line when location data is available.
+              </Text>
+            </View>
+          </View>
+          <IssuesDetectedPanel
+            formatChecks={formatChecks}
+            pageCount={pageCount}
+            pagination={pagination}
+            mechanicsRules={mechanicsRules}
+            onTraceIssue={(entry) => openReferenceTracing(entry)}
+          />
+        </View>
+      </View>
     </ScrollView>
   );
 }
@@ -525,58 +549,73 @@ const styles = StyleSheet.create({
     color: colors.muted,
     textAlign: "center",
   },
-  hero: { borderRadius: 12, backgroundColor: "#172033", padding: 20 },
-  heroTopRow: {
+  brandRow: {
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 10,
-    marginBottom: 8,
+    gap: 12,
   },
-  heroLinks: { flexDirection: "row", flexWrap: "wrap", gap: 14 },
-  heroTrace: { fontSize: 11, fontWeight: "600", color: "#cbd5e1" },
-  downloadBtnTop: {
+  brandLockup: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, flex: 1, minWidth: 180 },
+  brandWord: {
+    fontSize: 18,
+    fontWeight: "700",
+    letterSpacing: 1.2,
+    color: "#172033",
+  },
+  brandResults: {
+    fontSize: 13,
+    fontWeight: "600",
+    letterSpacing: 1.4,
+    color: "#4a5568",
+  },
+  downloadBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "rgba(148,163,184,0.45)",
-    backgroundColor: "rgba(255,255,255,0.08)",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  downloadTextTop: { fontSize: 11, fontWeight: "700", color: "#e2e8f0" },
-  scope: {
-    alignSelf: "flex-start",
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: "rgba(22,191,168,0.4)",
-    backgroundColor: "rgba(22,191,168,0.1)",
+    gap: 8,
     borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 3,
+    borderWidth: 1,
+    borderColor: "#bfeee5",
+    backgroundColor: colors.accent,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  downloadText: { fontSize: 11, fontWeight: "700", color: colors.white },
+  downloadError: { fontSize: 12, color: "#f43f5e" },
+  metaCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.white,
+    paddingHorizontal: 18,
+    paddingVertical: 16,
+    shadowColor: "#0f172a",
+    shadowOpacity: 0.04,
+    shadowRadius: 2,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
+  },
+  metaGrid: { flexDirection: "row", flexWrap: "wrap", gap: 16 },
+  metaCell: { width: "45%", flexGrow: 1, minWidth: 140 },
+  metaLabel: {
     fontSize: 10,
     fontWeight: "700",
-    letterSpacing: 1.5,
-    color: colors.accent,
+    letterSpacing: 1.4,
+    textTransform: "uppercase",
+    color: "#94a3b8",
   },
-  heroTitle: { marginTop: 8, fontSize: 20, lineHeight: 26, fontWeight: "700", color: colors.white },
-  heroSub: { marginTop: 4, fontSize: 14, color: "#94a3b8" },
-  metaTable: { marginTop: 16, gap: 4 },
-  metaRow: { flexDirection: "row" },
-  metaKey: { width: 96, fontSize: 12, color: "#64748b" },
-  metaValue: { flex: 1, fontSize: 12, fontWeight: "500", color: "#e2e8f0" },
-  metaVersion: { flex: 1, fontSize: 12, color: "#94a3b8" },
-  heroNote: { marginTop: 16, fontSize: 12, lineHeight: 17, color: "#64748b" },
+  metaValue: { marginTop: 4, fontSize: 13, fontWeight: "700", color: "#0f172a" },
+  metaVersion: { fontWeight: "600", color: "#64748b" },
+  metaSub: { marginTop: 2, fontSize: 11, color: "#64748b" },
   dualRow: {
+    marginTop: 20,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
-  dualLabel: { fontSize: 13, fontWeight: "700" },
+  dualLabel: { fontSize: 13, fontWeight: "600" },
   shareBar: {
+    marginTop: 10,
     height: 6,
     borderRadius: 999,
     overflow: "hidden",
@@ -585,6 +624,7 @@ const styles = StyleSheet.create({
   },
   shareSeg: { height: "100%" },
   consistencyWarn: {
+    marginTop: 12,
     overflow: "hidden",
     borderWidth: 1,
     borderColor: "#fde68a",
@@ -623,109 +663,73 @@ const styles = StyleSheet.create({
   catCopy: { flex: 1, minWidth: 0 },
   catTitle: { fontSize: 14, fontWeight: "700", color: "#1e293b" },
   catDetail: { marginTop: 2, fontSize: 11, lineHeight: 15, color: "#64748b" },
-  statNote: { marginTop: 8, fontSize: 10, lineHeight: 14, color: "#94a3b8" },
-  overallScoreLine: { flexDirection: "row", alignItems: "flex-end", gap: 2 },
+  overallScoreLine: { flexDirection: "row", alignItems: "flex-end", gap: 2, marginTop: 8 },
   overallScoreValue: { fontSize: 48, fontWeight: "800", fontVariant: ["tabular-nums"], lineHeight: 52 },
   overallScorePct: { fontSize: 24, fontWeight: "800", fontVariant: ["tabular-nums"], paddingBottom: 6 },
   card: {
-    borderRadius: 12,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
     padding: 20,
     shadowColor: "#0f172a",
-    shadowOpacity: 0.05,
+    shadowOpacity: 0.04,
     shadowRadius: 2,
     shadowOffset: { width: 0, height: 1 },
     elevation: 1,
   },
-  cardHeadRow: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 12 },
   cardKicker: {
     fontSize: 10,
     fontWeight: "700",
-    letterSpacing: 1.8,
+    letterSpacing: 1.6,
     textTransform: "uppercase",
     color: "#94a3b8",
   },
-  cardAside: { fontSize: 10, fontWeight: "500", color: "#94a3b8" },
-  circleWrap: { alignItems: "center", gap: 16, paddingVertical: 16 },
-  circleCenter: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  circleValue: { fontSize: 30, fontWeight: "800", color: "#1e293b" },
-  circleOutOf: {
-    fontSize: 10,
-    fontWeight: "600",
-    letterSpacing: 1.5,
-    textTransform: "uppercase",
-    color: "#94a3b8",
-  },
-  bandPill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 6 },
-  bandText: { fontSize: 11, fontWeight: "700", letterSpacing: 0.8 },
-  circleHint: { fontSize: 12, color: "#94a3b8", textAlign: "center" },
+  breakdownTitle: { fontSize: 17, fontWeight: "700", color: "#0f172a" },
+  bandPill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 4 },
+  bandText: { fontSize: 10, fontWeight: "700", letterSpacing: 0.8, textTransform: "uppercase" },
   statGrid: { marginTop: 16, flexDirection: "row", gap: 8 },
-  stat: { flex: 1, borderRadius: 8, padding: 12, alignItems: "center" },
-  statNum: { fontSize: 24, fontWeight: "800" },
-  statLabel: {
-    marginTop: 2,
-    fontSize: 10,
-    fontWeight: "700",
-    letterSpacing: 0.8,
-    textTransform: "uppercase",
-  },
-  tagRow: { marginTop: 16, flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  tag: {
-    overflow: "hidden",
+  stat: {
+    flex: 1,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border,
-    backgroundColor: "#f8fafc",
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    fontSize: 11,
-    fontWeight: "500",
-    color: "#475569",
-  },
-  tagPass: { borderColor: "#a7f3d0", backgroundColor: "#ecfdf5", color: "#047857" },
-  downloadError: { marginTop: 12, fontSize: 12, color: "#f43f5e" },
-  downloadBtn: {
-    marginTop: 20,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    borderRadius: 12,
-    backgroundColor: "#172033",
     paddingVertical: 12,
+    paddingHorizontal: 8,
+    alignItems: "center",
+    backgroundColor: colors.white,
   },
-  downloadText: { fontSize: 12, fontWeight: "700", color: colors.white },
-  previewCard: {
+  statNum: { fontSize: 20, fontWeight: "800", fontVariant: ["tabular-nums"] },
+  statLabel: {
+    marginTop: 2,
+    fontSize: 9,
+    fontWeight: "700",
+    letterSpacing: 0.6,
+    textTransform: "uppercase",
+    color: "#64748b",
+    textAlign: "center",
+  },
+  tracingCard: {
     overflow: "hidden",
-    borderRadius: 12,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
+    shadowColor: "#0f172a",
+    shadowOpacity: 0.04,
+    shadowRadius: 2,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
   },
-  previewHead: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
+  tracingHead: {
     borderBottomWidth: 1,
     borderBottomColor: "#f1f5f9",
     backgroundColor: "#f8fffd",
-    paddingHorizontal: 20,
+    paddingHorizontal: 18,
     paddingVertical: 12,
   },
-  previewTitle: { fontSize: 14, fontWeight: "700", color: "#1e293b" },
-  previewSub: { marginTop: 2, fontSize: 11, lineHeight: 16, color: "#64748b" },
+  tracingTitle: { fontSize: 14, fontWeight: "700", color: "#1e293b" },
+  tracingSub: { marginTop: 4, fontSize: 11, lineHeight: 16, color: "#64748b" },
   approxNote: {
     marginTop: 8,
     fontSize: 11,
@@ -738,33 +742,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
-  traceBtn: {
-    borderRadius: 8,
-    backgroundColor: "#059669",
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-  },
-  traceBtnText: { fontSize: 11, fontWeight: "700", color: colors.white },
   previewBody: { backgroundColor: "#e8ecf1", padding: 12 },
   previewFrame: { height: 520, overflow: "hidden", borderRadius: 8, backgroundColor: "#e8ecf1" },
+  previewEmpty: {
+    minHeight: 180,
+    margin: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: "#cbd5e1",
+    backgroundColor: "rgba(255,255,255,0.6)",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 20,
+  },
+  previewEmptyText: { fontSize: 13, lineHeight: 18, color: "#64748b", textAlign: "center" },
+  issuesBlock: { backgroundColor: colors.white, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 8 },
   issuesHead: {
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "flex-end",
     justifyContent: "space-between",
     gap: 8,
-    marginBottom: 12,
+    marginBottom: 10,
+    paddingHorizontal: 4,
   },
   issuesTitle: { fontSize: 14, fontWeight: "700", color: "#1e293b" },
-  issuesSub: { marginTop: 2, fontSize: 12, lineHeight: 17, color: "#94a3b8" },
-  issuesBadge: {
-    overflow: "hidden",
-    backgroundColor: "#ffe4e6",
-    color: "#be123c",
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    fontSize: 12,
-    fontWeight: "700",
-  },
+  issuesSub: { marginTop: 2, fontSize: 11, lineHeight: 16, color: "#94a3b8" },
 });
