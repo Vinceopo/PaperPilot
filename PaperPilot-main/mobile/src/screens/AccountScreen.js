@@ -23,7 +23,6 @@ import { colors } from "../theme";
 import AppShell from "../components/shell/AppShell";
 import AuthFeatureCard from "../components/auth/AuthFeatureCard";
 import OtpStep from "../components/auth/OtpStep";
-import BackToDashboardButton from "../components/ui/BackToDashboardButton";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
 import KeyboardAwareScrollView from "../components/ui/KeyboardAwareScrollView";
 import { useKeyboardScroll } from "../components/ui/KeyboardScrollContext";
@@ -198,14 +197,6 @@ function PwField({ label, value, onChangeText, show, onToggle }) {
           <EyeIcon size={16} off={show} />
         </Pressable>
       </View>
-    </View>
-  );
-}
-
-function BackLink({ onPress, label = "Back to account" }) {
-  return (
-    <View style={styles.backLink}>
-      <BackToDashboardButton onPress={onPress} label={label} />
     </View>
   );
 }
@@ -455,99 +446,99 @@ export default function AccountScreen({ navigation }) {
 
     if (view === "edit") {
       return (
-        <>
-          <BackLink onPress={handleCancelEdit} />
-          <View style={styles.formCard}>
-            <Text style={styles.formTitle}>Edit profile</Text>
-            <Text style={styles.formSubtitle}>Changes take effect immediately after saving.</Text>
-            <View style={styles.formFields}>
+        <AuthFeatureCard
+          mode="card"
+          icon="user"
+          title="Edit profile"
+          subtitle="Changes take effect immediately after saving."
+        >
+          <View style={styles.formFields}>
+            <Field
+              label="First name"
+              value={form.firstName}
+              onChangeText={setField("firstName")}
+              error={form.firstName ? firstErr : ""}
+            />
+            <Field
+              label="Middle name"
+              value={form.middleName}
+              onChangeText={setField("middleName")}
+              optional
+              error={middleErr}
+            />
+            <Field
+              label="Last name"
+              value={form.lastName}
+              onChangeText={setField("lastName")}
+              error={form.lastName ? lastErr : ""}
+            />
+            {canEditUsername ? (
               <Field
-                label="First name"
-                value={form.firstName}
-                onChangeText={setField("firstName")}
-                error={form.firstName ? firstErr : ""}
+                label="Username"
+                value={form.username}
+                onChangeText={setField("username")}
+                placeholder="e.g. vince.opo"
+                maxLength={20}
+                autoCapitalize="none"
+                hint="Required. 3-20 characters; letters, numbers, underscore, or period. Blank is not allowed."
+                error={userErr}
               />
-              <Field
-                label="Middle name"
-                value={form.middleName}
-                onChangeText={setField("middleName")}
-                optional
-                error={middleErr}
-              />
-              <Field
-                label="Last name"
-                value={form.lastName}
-                onChangeText={setField("lastName")}
-                error={form.lastName ? lastErr : ""}
-              />
-              {canEditUsername ? (
-                <Field
-                  label="Username"
-                  value={form.username}
-                  onChangeText={setField("username")}
-                  placeholder="e.g. vince.opo"
-                  maxLength={20}
-                  autoCapitalize="none"
-                  hint="Required. 3-20 characters; letters, numbers, underscore, or period. Blank is not allowed."
-                  error={userErr}
-                />
-              ) : null}
-              <Field
-                label="Mobile number"
-                value={form.contactNumber}
-                onChangeText={(text) => {
-                  setForm((p) => ({ ...p, contactNumber: digitsOnly(text, 11) }));
-                  setSaveError("");
-                  setSaveSuccess(false);
-                }}
-                optional
-                keyboardType="number-pad"
-                maxLength={11}
-                placeholder="0912xxxxxxx"
-                hint="Example: 0912xxxxxxx - 11 digits, starts with 09."
-                error={mobileErr}
-              />
+            ) : null}
+            <Field
+              label="Mobile number"
+              value={form.contactNumber}
+              onChangeText={(text) => {
+                setForm((p) => ({ ...p, contactNumber: digitsOnly(text, 11) }));
+                setSaveError("");
+                setSaveSuccess(false);
+              }}
+              optional
+              keyboardType="number-pad"
+              maxLength={11}
+              placeholder="0912xxxxxxx"
+              hint="Example: 0912xxxxxxx - 11 digits, starts with 09."
+              error={mobileErr}
+            />
 
-              <View style={styles.field}>
-                <Text style={styles.fieldLabel}>Email address</Text>
-                <View style={styles.readOnlyWrap}>
-                  <Text style={styles.readOnlyText} numberOfLines={1}>
-                    {email}
-                  </Text>
-                  {emailVerified ? (
-                    <View style={styles.verifiedBadge}>
-                      <Text style={styles.verifiedText}>✓ Verified</Text>
-                    </View>
-                  ) : null}
-                </View>
-                <Text style={styles.fieldHint}>Email cannot be changed from this screen.</Text>
+            <View style={styles.field}>
+              <Text style={styles.fieldLabel}>Email address</Text>
+              <View style={styles.readOnlyWrap}>
+                <Text style={styles.readOnlyText} numberOfLines={1}>
+                  {email}
+                </Text>
+                {emailVerified ? (
+                  <View style={styles.verifiedBadge}>
+                    <Text style={styles.verifiedText}>✓ Verified</Text>
+                  </View>
+                ) : null}
               </View>
-            </View>
-
-            {saveError ? <Text style={styles.errorText}>{saveError}</Text> : null}
-            {saveSuccess ? <Text style={styles.successText}>✓ Saved!</Text> : null}
-
-            <View style={styles.formActions}>
-              <Pressable
-                onPress={handleCancelEdit}
-                style={({ pressed }) => [styles.cancelBtn, pressed && styles.cancelBtnPressed]}
-              >
-                <Text style={styles.cancelText}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                onPress={handleSaveEdit}
-                disabled={!isDirty || saving || editInvalid}
-                style={({ pressed }) => [
-                  styles.saveBtn,
-                  pressed && styles.saveBtnPressed,
-                  (!isDirty || saving || editInvalid) && styles.btnDisabled,
-                ]}
-              >
-                <Text style={styles.saveText}>{saving ? "Saving…" : "Save changes"}</Text>
-              </Pressable>
+              <Text style={styles.fieldHint}>Email cannot be changed from this screen.</Text>
             </View>
           </View>
-        </>
+
+          {saveError ? <Text style={styles.errorText}>{saveError}</Text> : null}
+          {saveSuccess ? <Text style={styles.successText}>✓ Saved!</Text> : null}
+
+          <View style={styles.formActions}>
+            <Pressable
+              onPress={handleCancelEdit}
+              style={({ pressed }) => [styles.cancelBtn, pressed && styles.cancelBtnPressed]}
+            >
+              <Text style={styles.cancelText}>Cancel</Text>
+            </Pressable>
+            <Pressable
+              onPress={handleSaveEdit}
+              disabled={!isDirty || saving || editInvalid}
+              style={({ pressed }) => [
+                styles.saveBtn,
+                pressed && styles.saveBtnPressed,
+                (!isDirty || saving || editInvalid) && styles.btnDisabled,
+              ]}
+            >
+              <Text style={styles.saveText}>{saving ? "Saving…" : "Save changes"}</Text>
+            </Pressable>
+          </View>
+        </AuthFeatureCard>
       );
     }
 
@@ -561,7 +552,7 @@ export default function AccountScreen({ navigation }) {
         <>
           <AuthFeatureCard
             mode="card"
-            icon="mail"
+            icon="lock"
             title="Confirm your email"
             subtitle="Enter the email you use to sign in. We will send a 6-digit verification code there before you can set a new password."
           >
@@ -623,25 +614,23 @@ export default function AccountScreen({ navigation }) {
         setSendOtpError("");
       };
       return (
-        <>
-          <BackLink onPress={back} />
-          <View style={styles.formCard}>
-            <Text style={styles.formTitle}>Verify your identity</Text>
-            <Text style={styles.formSubtitle}>
-              Enter the 6-digit code we sent to your email before setting a new password.
-            </Text>
-            <OtpStep
-              email={email}
-              purpose="reset_password"
-              expiresIn={otpMeta?.expires_in || 300}
-              resendIn={otpMeta?.resend_in || 30}
-              devCode={otpMeta?.dev_code || ""}
-              onVerified={handleOtpVerified}
-              onBack={back}
-              backLabel="Use a different email"
-            />
-          </View>
-        </>
+        <AuthFeatureCard
+          mode="card"
+          icon="shield"
+          title="Verify your identity"
+          subtitle="Enter the 6-digit code we sent to your email before setting a new password."
+        >
+          <OtpStep
+            email={email}
+            purpose="reset_password"
+            expiresIn={otpMeta?.expires_in || 300}
+            resendIn={otpMeta?.resend_in || 30}
+            devCode={otpMeta?.dev_code || ""}
+            onVerified={handleOtpVerified}
+            onBack={back}
+            backLabel="Use a different email"
+          />
+        </AuthFeatureCard>
       );
     }
 
@@ -652,45 +641,53 @@ export default function AccountScreen({ navigation }) {
         { ok: /[0-9]/.test(pw.newPw), label: "One number" },
       ];
       return (
-        <>
-          <BackLink onPress={() => setView("summary")} />
-          <View style={styles.formCard}>
-            <Text style={styles.formTitle}>Set new password</Text>
-            <Text style={styles.formSubtitle}>Your identity has been verified. Choose a strong new password.</Text>
-            <View style={styles.formFields}>
-              <PwField
-                label="New password"
-                value={pw.newPw}
-                onChangeText={(text) => {
-                  setPw((p) => ({ ...p, newPw: text }));
-                  setPwError("");
-                }}
-                show={pwShow.newPw}
-                onToggle={() => setPwShow((s) => ({ ...s, newPw: !s.newPw }))}
-              />
-              <PwField
-                label="Confirm new password"
-                value={pw.confirm}
-                onChangeText={(text) => {
-                  setPw((p) => ({ ...p, confirm: text }));
-                  setPwError("");
-                }}
-                show={pwShow.confirm}
-                onToggle={() => setPwShow((s) => ({ ...s, confirm: !s.confirm }))}
-              />
-              {pw.newPw.length > 0 ? (
-                <View style={styles.hints}>
-                  {hints.map(({ ok, label }) => (
-                    <Text key={label} style={[styles.hintText, ok && styles.hintOk]}>
-                      {ok ? "✓" : "○"} {label}
-                    </Text>
-                  ))}
-                </View>
-              ) : null}
-            </View>
+        <AuthFeatureCard
+          mode="card"
+          icon="lock"
+          title="Set new password"
+          subtitle="Your identity has been verified. Choose a strong new password."
+        >
+          <View style={styles.formFields}>
+            <PwField
+              label="New password"
+              value={pw.newPw}
+              onChangeText={(text) => {
+                setPw((p) => ({ ...p, newPw: text }));
+                setPwError("");
+              }}
+              show={pwShow.newPw}
+              onToggle={() => setPwShow((s) => ({ ...s, newPw: !s.newPw }))}
+            />
+            <PwField
+              label="Confirm new password"
+              value={pw.confirm}
+              onChangeText={(text) => {
+                setPw((p) => ({ ...p, confirm: text }));
+                setPwError("");
+              }}
+              show={pwShow.confirm}
+              onToggle={() => setPwShow((s) => ({ ...s, confirm: !s.confirm }))}
+            />
+            {pw.newPw.length > 0 ? (
+              <View style={styles.hints}>
+                {hints.map(({ ok, label }) => (
+                  <Text key={label} style={[styles.hintText, ok && styles.hintOk]}>
+                    {ok ? "✓" : "○"} {label}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+          </View>
 
-            {pwError ? <Text style={styles.errorText}>{pwError}</Text> : null}
+          {pwError ? <Text style={styles.errorText}>{pwError}</Text> : null}
 
+          <View style={styles.confirmActions}>
+            <Pressable
+              onPress={() => setView("summary")}
+              style={({ pressed }) => [styles.cancelBtn, pressed && styles.cancelBtnPressed]}
+            >
+              <Text style={styles.cancelText}>Cancel</Text>
+            </Pressable>
             <Pressable
               onPress={handleSetPassword}
               disabled={pwBusy || !pw.newPw || !pw.confirm}
@@ -703,7 +700,7 @@ export default function AccountScreen({ navigation }) {
               <Text style={styles.saveText}>{pwBusy ? "Updating…" : "Set new password"}</Text>
             </Pressable>
           </View>
-        </>
+        </AuthFeatureCard>
       );
     }
 
@@ -837,15 +834,13 @@ export default function AccountScreen({ navigation }) {
     );
   }
 
-  const isCenteredFlow = view === "pwEmail" || view === "pwOtp" || view === "pwNew";
+  const isCenteredFlow = view === "edit" || view === "pwEmail" || view === "pwOtp" || view === "pwNew";
 
   return (
     <AppShell active="account" breadcrumb="Dashboard / Settings" title="Account Settings">
       <KeyboardAwareScrollView
         style={styles.root}
-        contentContainerStyle={
-          isCenteredFlow ? styles.centeredScroll : view === "edit" ? styles.scroll : styles.summaryScroll
-        }
+        contentContainerStyle={isCenteredFlow ? styles.centeredScroll : styles.summaryScroll}
         bounces={false}
       >
         {renderBody()}
@@ -864,7 +859,6 @@ const cardShadow = {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.pageBg },
-  scroll: { padding: 16, paddingBottom: 40 },
   summaryScroll: {
     flexGrow: 1,
     padding: 12,
@@ -1068,23 +1062,12 @@ const styles = StyleSheet.create({
   },
   errorText: { marginTop: 12, fontSize: 12, color: "#f43f5e" },
   successText: { marginTop: 12, fontSize: 12, fontWeight: "600", color: "#059669" },
-  backLink: { marginBottom: 16 },
-  formCard: {
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    padding: 24,
-    ...cardShadow,
-  },
-  formTitle: { fontSize: 18, fontWeight: "700", color: "#1e293b" },
-  formSubtitle: { marginTop: 2, fontSize: 12, lineHeight: 17, color: colors.muted },
-  formFields: { marginTop: 24, gap: 16 },
+  formFields: { gap: 16 },
   confirmFields: { gap: 12 },
   confirmActions: {
     marginTop: 20,
     flexDirection: "row",
-    justifyContent: "flex-end",
+    alignItems: "center",
     gap: 10,
   },
   confirmSendBtn: {
@@ -1152,5 +1135,11 @@ const styles = StyleSheet.create({
   hints: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   hintText: { fontSize: 11, fontWeight: "600", color: colors.muted },
   hintOk: { color: "#059669" },
-  setPwBtn: { marginTop: 16, borderRadius: 12, backgroundColor: colors.accent, paddingVertical: 12, ...cardShadow },
+  setPwBtn: {
+    flex: 1,
+    borderRadius: 12,
+    backgroundColor: colors.accent,
+    paddingVertical: 12,
+    ...cardShadow,
+  },
 });

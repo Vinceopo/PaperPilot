@@ -6,8 +6,7 @@ import { useAppData } from "../context/AppDataContext";
 import { colors } from "../theme";
 import AppShell from "../components/shell/AppShell";
 import { PaperPilotMark } from "../components/shell/PaperPilotLogo";
-import IssuesDetectedPanel from "../components/cockpit/IssuesDetectedPanel";
-import TraceDocumentViewer from "../components/cockpit/TraceDocumentViewer";
+import IssueTracingSection from "../components/cockpit/IssueTracingSection";
 import PrimaryButton from "../components/ui/PrimaryButton";
 import {
   CATEGORY_STATUS_LABEL,
@@ -27,7 +26,6 @@ import {
   countTracedIssuesByCategory,
   tracedCountForCategory,
 } from "../lib/tracedIssues";
-import { isApproximateTracing } from "../lib/documentPreviewLocate";
 import { APP_TIME_ZONE } from "../lib/timeZone";
 
 /** Match web ScanResultsScreen score bands. */
@@ -241,17 +239,12 @@ function ScanResultBody({ navigation }) {
     mechanicsRules = null,
     formatChecks = [],
     pageCount = 0,
-    pagination = null,
-    cloudinaryUrl = "",
-    documentName = "",
-    documentPreview = null,
     unitsChecked,
     unitsPassed,
     unitsFailed,
     scoringConsistency = null,
   } = result;
 
-  const issueTypes = formatChecks.filter((c) => c.result === "FAIL" || c.result === "REVIEW").length;
   const activeBreakdown = filterScoreBreakdownByRules(scoreBreakdown, mechanicsRules);
   const categoryDisplays = resolveCategoryUnitDisplays(activeBreakdown);
   // Single source of truth shared with Issue Tracing (same expand + filter pipeline).
@@ -301,7 +294,6 @@ function ScanResultBody({ navigation }) {
   const generatedLabel = formatReportDate(new Date().toISOString());
 
   const versionLabel = `v${scanFlow.versionNumber || 1}.0`;
-  const hasPreview = Boolean(scanFlow.file || cloudinaryUrl || documentPreview);
 
   async function onDownload() {
     const report = await scanFlow.downloadReport();
@@ -309,17 +301,15 @@ function ScanResultBody({ navigation }) {
       // Share sheet already presented the PDF (same report as web).
       return;
     }
+    if (report?.error) {
+      Alert.alert("Download failed", report.error);
+      return;
+    }
     if (scanFlow.downloadError) {
       Alert.alert("Download failed", scanFlow.downloadError);
       return;
     }
     if (report?.summary) Alert.alert("Analysis report", report.summary);
-  }
-
-  function openReferenceTracing(entry = null) {
-    // Open the tracer without auto-jump unless the user picked a specific issue.
-    scanFlow.openDocumentTrace(entry || null);
-    navigation.navigate("DocumentReference");
   }
 
   return (
@@ -461,72 +451,13 @@ function ScanResultBody({ navigation }) {
 
       {/* assistFindings still computed server-side; public results UI hidden */}
 
-      {/* Issue tracing & XAI — preview + findings (web IssueTracingSection, stacked on mobile) */}
-      <View style={styles.tracingCard}>
-        <View style={styles.tracingHead}>
-          <Text style={styles.tracingTitle}>Issue tracing & XAI</Text>
-          <Text style={styles.tracingSub}>
-            Select a finding to open it in the manuscript. Category issue counts match Score Breakdown
-            above.
-          </Text>
-          {isApproximateTracing(pagination) ? (
-            <Text style={styles.approxNote}>
-              Approximate locations - this Word file was scanned without exact page breaks. Highlights
-              may be off by a page. For precise tracing, upload a PDF of the same manuscript.
-            </Text>
-          ) : null}
-        </View>
-
-        {hasPreview ? (
-          <View style={styles.previewBody}>
-            <View style={styles.previewFrame}>
-              <TraceDocumentViewer
-                key={scanFlow.file?.uri || cloudinaryUrl || "empty"}
-                file={scanFlow.file}
-                documentUrl={cloudinaryUrl}
-                documentName={documentName || scanFlow.file?.name || ""}
-                preview={documentPreview}
-                pageCount={pageCount}
-                formatChecks={formatChecks}
-                highlight={null}
-                emptyLabel="Preview unavailable for this version."
-                paged
-                fillHeight
-                pageCountHint={pageCount || 0}
-                hostHeight={520}
-              />
-            </View>
-          </View>
-        ) : (
-          <View style={styles.previewEmpty}>
-            <Text style={styles.previewEmptyText}>
-              Document preview will appear when the manuscript file or document URL is available.
-            </Text>
-          </View>
-        )}
-
-        <View style={styles.issuesBlock}>
-          <View style={styles.issuesHead}>
-            <View style={{ flex: 1, minWidth: 160 }}>
-              <Text style={styles.issuesTitle}>
-                {issueTypes > 0
-                  ? `${issueTypes} issue type${issueTypes === 1 ? "" : "s"}`
-                  : "Findings"}
-              </Text>
-              <Text style={styles.issuesSub}>
-                Tap to jump to the matching page and line when location data is available.
-              </Text>
-            </View>
-          </View>
-          <IssuesDetectedPanel
-            formatChecks={formatChecks}
-            pageCount={pageCount}
-            pagination={pagination}
-            mechanicsRules={mechanicsRules}
-            onTraceIssue={(entry) => openReferenceTracing(entry)}
-          />
-        </View>
-      </View>
+      <IssueTracingSection
+        result={result}
+        file={scanFlow.file}
+        issueTotal={traced.total}
+        tracedByCategory={traced.byCategory}
+        previewHostHeight={420}
+      />
     </ScrollView>
   );
 }
@@ -709,64 +640,4 @@ const styles = StyleSheet.create({
     color: "#64748b",
     textAlign: "center",
   },
-  tracingCard: {
-    overflow: "hidden",
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    shadowColor: "#0f172a",
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    shadowOffset: { width: 0, height: 1 },
-    elevation: 1,
-  },
-  tracingHead: {
-    borderBottomWidth: 1,
-    borderBottomColor: "#f1f5f9",
-    backgroundColor: "#f8fffd",
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-  },
-  tracingTitle: { fontSize: 14, fontWeight: "700", color: "#1e293b" },
-  tracingSub: { marginTop: 4, fontSize: 11, lineHeight: 16, color: "#64748b" },
-  approxNote: {
-    marginTop: 8,
-    fontSize: 11,
-    lineHeight: 16,
-    color: "#92400e",
-    backgroundColor: "#fffbeb",
-    borderWidth: 1,
-    borderColor: "#fde68a",
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  previewBody: { backgroundColor: "#e8ecf1", padding: 12 },
-  previewFrame: { height: 520, overflow: "hidden", borderRadius: 8, backgroundColor: "#e8ecf1" },
-  previewEmpty: {
-    minHeight: 180,
-    margin: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderStyle: "dashed",
-    borderColor: "#cbd5e1",
-    backgroundColor: "rgba(255,255,255,0.6)",
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 20,
-  },
-  previewEmptyText: { fontSize: 13, lineHeight: 18, color: "#64748b", textAlign: "center" },
-  issuesBlock: { backgroundColor: colors.white, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 8 },
-  issuesHead: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "flex-end",
-    justifyContent: "space-between",
-    gap: 8,
-    marginBottom: 10,
-    paddingHorizontal: 4,
-  },
-  issuesTitle: { fontSize: 14, fontWeight: "700", color: "#1e293b" },
-  issuesSub: { marginTop: 2, fontSize: 11, lineHeight: 16, color: "#94a3b8" },
 });

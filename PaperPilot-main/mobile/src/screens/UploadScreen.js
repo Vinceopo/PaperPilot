@@ -1560,6 +1560,17 @@ export default function UploadScreen({ navigation }) {
             {uploadTargets.length > 0 ? (
               <View style={styles.modeRow}>
                 <Pressable
+                  style={[styles.modeBtn, titleMode === "new" && styles.modeBtnActive]}
+                  onPress={() => {
+                    setTitleMode("new");
+                    setTitleError("");
+                  }}
+                >
+                  <Text style={[styles.modeBtnText, titleMode === "new" && styles.modeBtnTextActive]}>
+                    New title
+                  </Text>
+                </Pressable>
+                <Pressable
                   style={[styles.modeBtn, titleMode === "existing" && styles.modeBtnActive]}
                   onPress={() => {
                     setTitleMode("existing");
@@ -1569,17 +1580,6 @@ export default function UploadScreen({ navigation }) {
                 >
                   <Text style={[styles.modeBtnText, titleMode === "existing" && styles.modeBtnTextActive]}>
                     Use an existing title
-                  </Text>
-                </Pressable>
-                <Pressable
-                  style={[styles.modeBtn, titleMode === "new" && styles.modeBtnActive]}
-                  onPress={() => {
-                    setTitleMode("new");
-                    setTitleError("");
-                  }}
-                >
-                  <Text style={[styles.modeBtnText, titleMode === "new" && styles.modeBtnTextActive]}>
-                    New title
                   </Text>
                 </Pressable>
               </View>

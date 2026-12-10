@@ -10,6 +10,7 @@ import KeyboardAwareScrollView, { keyboardAwareStyles } from "../ui/KeyboardAwar
  * Password Changed, and similar auth flows (matches web AuthFeatureCard).
  *
  * mode="page" — full-viewport centered card (pre-login screens)
+ * mode="card" — card only (in-app Account / embedded flows; matches web overlay face)
  */
 
 function FeatureIcon({ name, size = 24, color = colors.accent }) {

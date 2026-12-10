@@ -124,7 +124,13 @@ function MyManuscriptsSkeleton() {
         <SkeletonPulse opacity={pulse} style={{ height: 40, width: 104, borderRadius: 10 }} />
       </View>
 
-      <View style={styles.skeletonList}>
+      <View style={styles.listPanel}>
+        <View style={styles.listHeader}>
+          <SkeletonPulse opacity={pulse} style={{ height: 10, flex: 1 }} />
+          <SkeletonPulse opacity={pulse} style={{ height: 10, width: 36 }} />
+          <SkeletonPulse opacity={pulse} style={{ height: 10, width: 72 }} />
+          <SkeletonPulse opacity={pulse} style={{ height: 10, width: 72 }} />
+        </View>
         {Array.from({ length: 5 }, (_, i) => (
           <View key={i} style={styles.skeletonRow}>
             <View style={{ flex: 1, gap: 8 }}>
@@ -135,6 +141,14 @@ function MyManuscriptsSkeleton() {
             <SkeletonPulse opacity={pulse} style={{ height: 28, width: 72, borderRadius: 999 }} />
           </View>
         ))}
+        <View style={styles.listFooter}>
+          <SkeletonPulse opacity={pulse} style={{ height: 10, width: 140 }} />
+          <View style={{ flexDirection: "row", gap: 4 }}>
+            <SkeletonPulse opacity={pulse} style={{ height: 30, width: 30, borderRadius: 8 }} />
+            <SkeletonPulse opacity={pulse} style={{ height: 30, width: 30, borderRadius: 8 }} />
+            <SkeletonPulse opacity={pulse} style={{ height: 30, width: 30, borderRadius: 8 }} />
+          </View>
+        </View>
       </View>
     </View>
   );
@@ -396,7 +410,14 @@ export default function ManuscriptsScreen({ navigation }) {
           </View>
         </View>
 
-        <View style={styles.listWrap}>
+        <View style={styles.listPanel}>
+          <View style={styles.listHeader}>
+            <Text style={[styles.listHeaderCell, styles.listHeaderTitle]}>Manuscript</Text>
+            <Text style={[styles.listHeaderCell, styles.listHeaderScore]}>Score</Text>
+            <Text style={[styles.listHeaderCell, styles.listHeaderStatus]}>Status</Text>
+            <Text style={[styles.listHeaderCell, styles.listHeaderActions]}>Actions</Text>
+          </View>
+
           {pageRows.length === 0 ? (
             <View style={styles.emptyCard}>
               <Text style={styles.emptyText}>
@@ -410,105 +431,104 @@ export default function ManuscriptsScreen({ navigation }) {
               const tone = bandTone(row.band);
               const meta = formatMeta(row);
               return (
-                <View key={row.id} style={styles.msCard}>
+                <View key={row.id} style={styles.msRow}>
                   <View style={[styles.bandBar, { backgroundColor: tone.bar }]} />
                   <Pressable
                     onPress={() => setViewId(row.id)}
-                    style={({ pressed }) => [styles.msCardBody, pressed && styles.msCardPressed]}
+                    style={({ pressed }) => [styles.msRowBody, pressed && styles.msRowPressed]}
                     accessibilityRole="button"
                     accessibilityLabel={`View ${row.title}`}
                   >
-                    <Text style={styles.rowTitle} numberOfLines={2}>
-                      {row.title}
-                    </Text>
-                    {meta ? (
-                      <Text style={styles.rowMeta} numberOfLines={1}>
-                        {meta}
+                    <View style={styles.msTitleCol}>
+                      <Text style={styles.rowTitle} numberOfLines={2}>
+                        {row.title}
                       </Text>
-                    ) : null}
+                      {meta ? (
+                        <Text style={styles.rowMeta} numberOfLines={1}>
+                          {meta}
+                        </Text>
+                      ) : null}
+                    </View>
 
-                    <View style={styles.msFooter}>
-                      <View style={styles.msBadges}>
-                        <View
-                          style={[
-                            styles.scoreCircle,
-                            { backgroundColor: tone.pillBg, borderColor: tone.pillBorder },
-                          ]}
-                        >
-                          <Text style={[styles.scoreCircleText, { color: tone.pillText }]}>
-                            {formatScore(row.latestScore, 0)}
-                          </Text>
-                        </View>
-                        <View
-                          style={[styles.pill, { backgroundColor: tone.pillBg, borderColor: tone.pillBorder }]}
-                        >
-                          <Text style={[styles.statusPillText, { color: tone.pillText }]}>
-                            {row.band.label}
-                          </Text>
-                        </View>
-                      </View>
+                    <View
+                      style={[
+                        styles.scoreCircle,
+                        { backgroundColor: tone.pillBg, borderColor: tone.pillBorder },
+                      ]}
+                    >
+                      <Text style={[styles.scoreCircleText, { color: tone.pillText }]}>
+                        {formatScore(row.latestScore, 0)}
+                      </Text>
+                    </View>
 
-                      <View style={styles.actionsCell}>
-                        <Pressable
-                          onPress={() => setViewId(row.id)}
-                          style={({ pressed }) => [styles.viewBtn, pressed && styles.viewBtnPressed]}
-                          accessibilityLabel={`View ${row.title}`}
-                        >
-                          <Text style={styles.viewText}>View</Text>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => {
-                            setDeleteError("");
-                            setDeleteId(row.id);
-                          }}
-                          style={({ pressed }) => [styles.trashBtn, pressed && styles.trashBtnPressed]}
-                          accessibilityLabel={`Delete ${row.title}`}
-                        >
-                          {({ pressed }) => (
-                            <TrashIcon size={15} color={pressed ? "#e11d48" : colors.slate} />
-                          )}
-                        </Pressable>
-                      </View>
+                    <View
+                      style={[styles.pill, { backgroundColor: tone.pillBg, borderColor: tone.pillBorder }]}
+                    >
+                      <Text style={[styles.statusPillText, { color: tone.pillText }]}>
+                        {row.band.label}
+                      </Text>
+                    </View>
+
+                    <View style={styles.actionsCell}>
+                      <Pressable
+                        onPress={() => setViewId(row.id)}
+                        style={({ pressed }) => [styles.viewBtn, pressed && styles.viewBtnPressed]}
+                        accessibilityLabel={`View ${row.title}`}
+                      >
+                        <Text style={styles.viewText}>View</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          setDeleteError("");
+                          setDeleteId(row.id);
+                        }}
+                        style={({ pressed }) => [styles.trashBtn, pressed && styles.trashBtnPressed]}
+                        accessibilityLabel={`Delete ${row.title}`}
+                      >
+                        {({ pressed }) => (
+                          <TrashIcon size={15} color={pressed ? "#e11d48" : colors.slate} />
+                        )}
+                      </Pressable>
                     </View>
                   </Pressable>
                 </View>
               );
             })
           )}
-        </View>
 
-        <View style={styles.footer}>
-          <Text style={styles.showing}>
-            Showing {pageRows.length} of {filtered.length} manuscripts
-            {filtered.length !== items.length ? ` (filtered from ${items.length})` : ""}
-          </Text>
+          <View style={styles.listFooter}>
+            <Text style={styles.showing}>
+              Showing {pageRows.length} of {filtered.length} manuscripts
+              {filtered.length !== items.length ? ` (filtered from ${items.length})` : ""}
+            </Text>
 
-          <View style={styles.pager}>
-            <Pressable
-              disabled={safePage <= 1}
-              onPress={() => setPage((p) => Math.max(1, p - 1))}
-              style={[styles.pageArrow, safePage <= 1 && styles.pageDisabled]}
-              accessibilityLabel="Previous page"
-            >
-              <ChevronLeftIcon size={16} />
-            </Pressable>
-            {Array.from({ length: pageCount }, (_, i) => i + 1).map((n) => (
+            <View style={styles.pager}>
               <Pressable
-                key={n}
-                onPress={() => setPage(n)}
-                style={[styles.pageNum, n === safePage ? styles.pageNumActive : styles.pageNumIdle]}
+                disabled={safePage <= 1}
+                onPress={() => setPage((p) => Math.max(1, p - 1))}
+                style={[styles.pageArrow, safePage <= 1 && styles.pageDisabled]}
+                accessibilityLabel="Previous page"
               >
-                <Text style={[styles.pageNumText, n === safePage && styles.pageNumTextActive]}>{n}</Text>
+                <ChevronLeftIcon size={16} />
               </Pressable>
-            ))}
-            <Pressable
-              disabled={safePage >= pageCount}
-              onPress={() => setPage((p) => Math.min(pageCount, p + 1))}
-              style={[styles.pageArrow, safePage >= pageCount && styles.pageDisabled]}
-              accessibilityLabel="Next page"
-            >
-              <ChevronRightIcon size={16} />
-            </Pressable>
+              {Array.from({ length: pageCount }, (_, i) => i + 1).map((n) => (
+                <Pressable
+                  key={n}
+                  onPress={() => setPage(n)}
+                  style={[styles.pageNum, n === safePage ? styles.pageNumActive : styles.pageNumIdle]}
+                >
+                  <Text style={[styles.pageNumText, n === safePage && styles.pageNumTextActive]}>{n}</Text>
+                </Pressable>
+              ))}
+              <Pressable
+                disabled={safePage >= pageCount}
+                onPress={() => setPage((p) => Math.min(pageCount, p + 1))}
+                style={[styles.pageArrow, safePage >= pageCount && styles.pageDisabled]}
+                accessibilityLabel="Next page"
+              >
+                <ChevronRightIcon size={16} />
+              </Pressable>
+            </View>
           </View>
         </View>
 
@@ -572,14 +592,6 @@ const styles = StyleSheet.create({
   skeletonSyncText: { fontSize: 11, fontWeight: "600", color: colors.muted },
   skeletonPulse: { backgroundColor: "rgba(226,232,240,0.9)", borderRadius: 6 },
   skeletonToolbar: { marginTop: 12, flexDirection: "row", alignItems: "center", gap: 8 },
-  skeletonList: {
-    marginTop: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    overflow: "hidden",
-  },
   skeletonRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -701,34 +713,58 @@ const styles = StyleSheet.create({
   },
   uploadBtnPressed: { backgroundColor: "#1E293B" },
   uploadText: { fontSize: 11, fontWeight: "700", color: colors.white },
-  listWrap: { marginTop: 12, gap: 8 },
-  emptyCard: {
-    borderRadius: 10,
+  listPanel: {
+    marginTop: 12,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
+    overflow: "hidden",
+    ...cardShadow,
+  },
+  listHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: "#f1f5f9",
+    backgroundColor: "#F8FAFC",
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  listHeaderCell: {
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.4,
+    textTransform: "uppercase",
+    color: colors.muted,
+  },
+  listHeaderTitle: { flex: 1 },
+  listHeaderScore: { width: 36, textAlign: "center" },
+  listHeaderStatus: { width: 72, textAlign: "center" },
+  listHeaderActions: { width: 72, textAlign: "right" },
+  emptyCard: {
     paddingHorizontal: 16,
     paddingVertical: 36,
-    ...cardShadow,
   },
   emptyText: { fontSize: 13, color: colors.muted, textAlign: "center" },
-  msCard: {
+  msRow: {
     position: "relative",
-    overflow: "hidden",
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#f1f5f9",
     backgroundColor: colors.white,
-    ...cardShadow,
   },
-  msCardPressed: { backgroundColor: "#f8fafc" },
-  msCardBody: {
+  msRowPressed: { backgroundColor: "#f8fafc" },
+  msRowBody: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     paddingLeft: 14,
     paddingRight: 10,
-    paddingTop: 10,
-    paddingBottom: 10,
-    gap: 6,
+    paddingTop: 12,
+    paddingBottom: 12,
   },
+  msTitleCol: { flex: 1, minWidth: 0, gap: 4 },
   bandBar: {
     position: "absolute",
     top: 0,
@@ -738,14 +774,6 @@ const styles = StyleSheet.create({
   },
   rowTitle: { fontSize: 14, fontWeight: "700", color: "#0F1729" },
   rowMeta: { fontSize: 11, color: colors.muted, lineHeight: 15 },
-  msFooter: {
-    marginTop: 2,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  msBadges: { flex: 1, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
   scoreCircle: {
     width: 28,
     height: 28,
@@ -756,14 +784,16 @@ const styles = StyleSheet.create({
   },
   scoreCircleText: { fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
   pill: {
-    alignSelf: "flex-start",
+    width: 72,
+    alignItems: "center",
     borderWidth: 1,
     borderRadius: 999,
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     paddingVertical: 2,
   },
-  statusPillText: { fontSize: 9, fontWeight: "700", letterSpacing: 0.4 },
+  statusPillText: { fontSize: 9, fontWeight: "700", letterSpacing: 0.4, textAlign: "center" },
   actionsCell: {
+    width: 72,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-end",
@@ -774,8 +804,19 @@ const styles = StyleSheet.create({
   viewText: { fontSize: 12, fontWeight: "600", color: "#475569" },
   trashBtn: { width: 32, height: 32, borderRadius: 6, alignItems: "center", justifyContent: "center" },
   trashBtnPressed: { backgroundColor: "#fff1f2" },
-  footer: { marginTop: 12, gap: 12 },
-  showing: { fontSize: 11, color: colors.slate },
+  listFooter: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    borderTopWidth: 1,
+    borderTopColor: "#f1f5f9",
+    backgroundColor: "#F8FAFC",
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  showing: { flexShrink: 1, fontSize: 11, color: colors.slate },
   pager: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 },
   pageArrow: {
     width: 30,

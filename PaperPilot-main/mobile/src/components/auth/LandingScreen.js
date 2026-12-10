@@ -33,7 +33,7 @@ export default function LandingScreen({ onGetStarted, onSignIn }) {
               download clear compliance reports.
             </Text>
 
-            <PrimaryButton title="Get started" onPress={onGetStarted} style={styles.cta} />
+            <PrimaryButton title="Get Started" onPress={onGetStarted} style={styles.cta} />
 
             <Pressable onPress={onSignIn} accessibilityRole="button" hitSlop={8}>
               <Text style={styles.signInRow}>
@@ -109,7 +109,7 @@ const styles = StyleSheet.create({
   cta: {
     alignSelf: "stretch",
     marginTop: 20,
-    borderRadius: 999,
+    borderRadius: 10,
     minHeight: 52,
   },
   signInRow: {

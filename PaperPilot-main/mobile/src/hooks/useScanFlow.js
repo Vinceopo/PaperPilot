@@ -188,8 +188,9 @@ export function useScanFlow({
     try {
       return await downloadReportFn(result, { versionNumber });
     } catch (err) {
-      setDownloadError(err?.message || "The report could not be downloaded. Try again in a moment.");
-      return null;
+      const message = err?.message || "The report could not be downloaded. Try again in a moment.";
+      setDownloadError(message);
+      return { error: message };
     } finally {
       setDownloadBusy(false);
     }

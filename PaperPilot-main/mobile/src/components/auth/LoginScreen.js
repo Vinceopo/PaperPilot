@@ -136,13 +136,18 @@ export default function LoginScreen({
     <Text style={styles.footer}>
       Don't have an account?{" "}
       <Text style={styles.footerLink} onPress={onGoToRegister}>
-        Sign up
+        Create an account
       </Text>
     </Text>
   );
 
   return (
-    <AuthShell variant="login" title="Login" footer={footer}>
+    <AuthShell
+      variant="login"
+      title="Welcome back"
+      subtitle="Sign in to continue reviewing manuscripts."
+      footer={footer}
+    >
       <View style={styles.form}>
         <FloatingLabelInput
           label="Email or Username"
@@ -187,7 +192,7 @@ export default function LoginScreen({
         {notice && !formError ? <Text style={styles.notice}>{notice}</Text> : null}
 
         <PrimaryButton
-          title={busy ? "Please wait…" : "Login"}
+          title={busy ? "Please wait…" : "Sign in to PaperPilot"}
           onPress={onSubmit}
           busy={busy}
           style={styles.submit}
@@ -223,7 +228,7 @@ const styles = StyleSheet.create({
   notice: { fontSize: 14, lineHeight: 20, color: colors.accentText },
   submit: {
     height: 52,
-    borderRadius: 999,
+    borderRadius: 10,
     paddingVertical: 0,
     minHeight: 52,
   },

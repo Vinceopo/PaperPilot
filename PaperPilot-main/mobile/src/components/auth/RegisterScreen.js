@@ -185,7 +185,7 @@ export default function RegisterScreen({ onGoToLogin, onRegistered }) {
     <AuthShell
       variant="register"
       title="Create your account"
-      subtitle="Save scores and reports in one place."
+      subtitle="Join PaperPilot to save scores and reports."
       footer={loginFooter}
     >
       <View style={styles.form}>
@@ -217,6 +217,7 @@ export default function RegisterScreen({ onGoToLogin, onRegistered }) {
             autoCapitalize: "none",
             autoCorrect: false,
             maxLength: 20,
+            hint: "3-20 chars: letters, numbers, _ or .",
           })}
         />
         <View>
@@ -323,10 +324,10 @@ const styles = StyleSheet.create({
   termsLink: { fontWeight: "600", color: colors.accent, textDecorationLine: "underline" },
   termsError: { marginTop: 4, fontSize: 12, lineHeight: 15, color: colors.rose },
   submit: {
-    height: 44,
-    borderRadius: 999,
+    height: 48,
+    borderRadius: 10,
     paddingVertical: 0,
-    minHeight: 44,
+    minHeight: 48,
   },
   footer: { marginTop: 16, textAlign: "center", fontSize: 13, lineHeight: 18, color: colors.slate },
   footerLink: { fontWeight: "700", color: colors.accent },

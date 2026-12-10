@@ -109,8 +109,67 @@ export async function analyzeDocument(file, mechanicsId, documentId, opts = {}) 
 /**
  * Generates the same PDF report as web and opens the share sheet so the user
  * can save it on-device (Android/iOS have no browser download).
+ * Hermes/RN lack browser atob/btoa; jsPDF binds them at import time, so polyfill first.
  */
+function ensureJsPdfGlobals() {
+  const g = globalThis;
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+
+  if (typeof g.btoa !== "function") {
+    g.btoa = (input) => {
+      const str = String(input);
+      let out = "";
+      for (let i = 0; i < str.length; i += 3) {
+        const a = str.charCodeAt(i);
+        const b = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+        const c = i + 2 < str.length ? str.charCodeAt(i + 2) : 0;
+        const triplet = (a << 16) | (b << 8) | c;
+        out += alphabet[(triplet >> 18) & 63];
+        out += alphabet[(triplet >> 12) & 63];
+        out += i + 1 < str.length ? alphabet[(triplet >> 6) & 63] : "=";
+        out += i + 2 < str.length ? alphabet[triplet & 63] : "=";
+      }
+      return out;
+    };
+  }
+
+  if (typeof g.atob !== "function") {
+    g.atob = (input) => {
+      const str = String(input).replace(/[=]+$/, "");
+      let out = "";
+      for (let i = 0; i < str.length; i += 4) {
+        const enc1 = alphabet.indexOf(str.charAt(i));
+        const enc2 = alphabet.indexOf(str.charAt(i + 1));
+        const enc3 = alphabet.indexOf(str.charAt(i + 2));
+        const enc4 = alphabet.indexOf(str.charAt(i + 3));
+        const triplet = (enc1 << 18) | (enc2 << 12) | ((enc3 & 63) << 6) | (enc4 & 63);
+        out += String.fromCharCode((triplet >> 16) & 255);
+        if (enc3 !== 64 && str.charAt(i + 2)) out += String.fromCharCode((triplet >> 8) & 255);
+        if (enc4 !== 64 && str.charAt(i + 3)) out += String.fromCharCode(triplet & 255);
+      }
+      return out;
+    };
+  }
+}
+
+function bytesToBase64(bytes) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const triplet = (a << 16) | (b << 8) | c;
+    out += alphabet[(triplet >> 18) & 63];
+    out += alphabet[(triplet >> 12) & 63];
+    out += i + 1 < bytes.length ? alphabet[(triplet >> 6) & 63] : "=";
+    out += i + 2 < bytes.length ? alphabet[triplet & 63] : "=";
+  }
+  return out;
+}
+
 export async function downloadReport(result, opts = {}) {
+  ensureJsPdfGlobals();
   const { jsPDF } = await import("jspdf");
   const { default: autoTable } = await import("jspdf-autotable");
 
@@ -533,10 +592,11 @@ export async function downloadReport(result, opts = {}) {
     doc.text(`Page ${p} of ${totalPages}`, PW - MR, PH - 8, { align: "right" });
   }
 
-  const safeTitle = String(documentTitle).replace(/[^a-z0-9]/gi, "_").slice(0, 40) || "manuscript";
+  const safeTitle = String(documentTitle).replace(/[^a-z0-9]+/gi, "_").slice(0, 40) || "manuscript";
   const filename = `paperpilot-report-${safeTitle}-${versionLabel}.pdf`;
-  const dataUri = doc.output("datauristring");
-  const base64 = String(dataUri).split(",")[1] || "";
+  const arrayBuffer = doc.output("arraybuffer");
+  const bytes = arrayBuffer instanceof ArrayBuffer ? new Uint8Array(arrayBuffer) : null;
+  const base64 = bytes && bytes.length ? bytesToBase64(bytes) : "";
   if (!base64) {
     throw new Error("The PDF report could not be generated.");
   }
@@ -546,18 +606,25 @@ export async function downloadReport(result, opts = {}) {
     throw new Error("This device cannot save files for sharing.");
   }
   const uri = `${dir}${filename}`;
-  await FileSystem.writeAsStringAsync(uri, base64, {
-    encoding: FileSystem.EncodingType.Base64,
-  });
+  const encoding = FileSystem.EncodingType?.Base64 ?? "base64";
+  await FileSystem.writeAsStringAsync(uri, base64, { encoding });
 
-  if (await Sharing.isAvailableAsync()) {
+  if (!(await Sharing.isAvailableAsync())) {
+    throw new Error("Sharing is not available on this device. The report was generated but could not be saved.");
+  }
+
+  try {
     await Sharing.shareAsync(uri, {
       mimeType: "application/pdf",
       dialogTitle: "Save PaperPilot report",
       UTI: "com.adobe.pdf",
     });
-  } else {
-    throw new Error("Sharing is not available on this device. The report was generated but could not be saved.");
+  } catch (err) {
+    const msg = String(err?.message || err || "");
+    // Share sheet dismissed — PDF was still written; treat as success.
+    if (!/cancel|cancelled|canceled|dismiss/i.test(msg)) {
+      throw err;
+    }
   }
 
   return {

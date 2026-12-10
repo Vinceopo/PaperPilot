@@ -15,14 +15,14 @@ const COPY = {
   login: {
     headlineBefore: "Format Compliance ",
     headlineAccent: "Made Simple.",
-    sub: "Check manuscripts against formatting rules and get instant, citation-aware feedback.",
+    sub: "Check manuscripts against journal rules and get instant, citation-aware feedback.",
     quote: QUOTE,
   },
   register: {
     headlineBefore: "Your next submission, ",
     headlineAccent: "done right.",
-    sub: "Save reviews, track scores, and ship camera-ready papers faster.",
-    quote: null,
+    sub: "Create an account to save reviews, track format scores, and ship camera-ready papers faster.",
+    quote: QUOTE,
   },
   forgot: {
     headlineBefore: "Back to your ",
